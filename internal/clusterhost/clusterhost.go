@@ -220,6 +220,8 @@ type Options struct {
 
 // Host is the running cluster side of a voter.
 type Host struct {
+	// Node is the Raft node. Raft-only (ADR 0037): membership, replication and
+	// snapshots need it; the jobs and the API use cluster.Coordinator instead.
 	Node        *cluster.Node
 	Authority   *clusterpki.Authority
 	Cert        *clusterpki.NodeCert

@@ -25,7 +25,7 @@ const defaultFlappingInterval = time.Minute
 // FlappingWatcherOptions configures the leader job that ends flapping periods.
 type FlappingWatcherOptions struct {
 	State store.State
-	// Cluster proposes the commands; a *cluster.Node satisfies it.
+	// Cluster proposes the commands; cluster.Coordinator satisfies it.
 	Cluster Applier
 	// IsLeader reports whether this node may propose commands; only the leader runs the check.
 	IsLeader func() bool
