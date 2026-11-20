@@ -1157,16 +1157,6 @@ type Metrics interface {
 	InsertHeartbeats(ctx context.Context, hbs []Heartbeat) (int, error)
 	// LastSeq returns the highest stored seq of a stream (0 if none).
 	LastSeq(ctx context.Context, nodeID, incarnation string) (uint64, error)
-
-	// StreamPositions returns the position of every stream known locally.
-	StreamPositions(ctx context.Context) ([]StreamPosition, error)
-	// AdvanceStreamPosition raises a stream's position to seq; a lower seq is
-	// ignored. Anti-entropy calls it after storing a page fetched from a peer
-	// whose position covers it.
-	AdvanceStreamPosition(ctx context.Context, pos StreamPosition) error
-	// HeartbeatsAfter returns up to limit heartbeats of one stream with
-	// afterSeq < seq <= untilSeq in seq order, and whether more follow.
-	HeartbeatsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]Heartbeat, bool, error)
 	ListHeartbeats(ctx context.Context, tenantID string, q HeartbeatQuery) (HeartbeatPage, error)
 	// LatestHeartbeats returns up to limit of the newest heartbeats of a
 	// monitor, newest first; nodeID empty = all nodes.
@@ -1209,4 +1199,21 @@ type Metrics interface {
 	MarkDegradedAlertsReported(ctx context.Context, ids []int64) error
 	// PruneDegradedAlerts deletes the alerts sent before beforeMs and returns the number deleted.
 	PruneDegradedAlerts(ctx context.Context, beforeMs int64) (int64, error)
+}
+
+// Replicated is the heartbeat replication view of the metrics store. It exists
+// only with the embedded backend (SQLite + Raft), where every node keeps its own
+// copy of all heartbeats (ADR 0006, ADR 0037).
+type Replicated interface {
+	Metrics
+
+	// StreamPositions returns the position of every stream known locally.
+	StreamPositions(ctx context.Context) ([]StreamPosition, error)
+	// AdvanceStreamPosition raises a stream's position to seq; a lower seq is
+	// ignored. Anti-entropy calls it after storing a page fetched from a peer
+	// whose position covers it.
+	AdvanceStreamPosition(ctx context.Context, pos StreamPosition) error
+	// HeartbeatsAfter returns up to limit heartbeats of one stream with
+	// afterSeq < seq <= untilSeq in seq order, and whether more follow.
+	HeartbeatsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]Heartbeat, bool, error)
 }

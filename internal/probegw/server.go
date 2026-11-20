@@ -47,7 +47,7 @@ type Cluster interface {
 type Options struct {
 	NodeID           string
 	State            store.State
-	Metrics          store.Metrics
+	Metrics          store.Replicated
 	Cluster          Cluster
 	SubscribeChanges func() (<-chan struct{}, func())
 	Bundle           func(context.Context) ([]*x509.Certificate, string, error)

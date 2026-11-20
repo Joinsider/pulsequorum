@@ -140,7 +140,7 @@ type Options struct {
 	Timeout    time.Duration
 	State      *sqlite.StateStore
 	// Metrics holds the heartbeats that the replication exchanges (FA-REP-01).
-	Metrics store.Metrics
+	Metrics store.Replicated
 	// OnHeartbeatsStored is called with the heartbeats that replication stored
 	// (pushes and anti-entropy pages), see replication.Options.OnStored. It
 	// must not block (ADR 0021). Nil means no callback.
