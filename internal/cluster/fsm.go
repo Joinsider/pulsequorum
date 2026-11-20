@@ -193,48 +193,20 @@ func (f *FSM) Apply(l *raft.Log) any {
 		return ApplyResult{Index: l.Index, Err: f.Healthy()}
 	}
 
-	var res ApplyResult
-	var collected stateEventCollector
+	var outcome CommandOutcome
 	var checkpoint *checkpointRecord
 	err := f.state.Update(ctx, func(tx store.StateTx) error {
-		collected.events = nil
+		outcome = CommandOutcome{}
 		checkpoint = nil
-		txCtx := withStateEvents(ctx, &collected)
-		if id := cmd.GetRequestId(); id != "" {
-			e, err := tx.GetDedup(ctx, id)
-			switch {
-			case err == nil:
-				res = resultFromDedup(l.Index, e)
-				return tx.SetAppliedIndex(ctx, l.Index)
-			case !errors.Is(err, store.ErrNotFound):
-				return err
-			}
-		}
-		// The level is read before the command runs, so a command that raises
-		// it is audited only from the next command on (ADR 0031, section 4).
-		level, err := currentCommandLevel(ctx, tx)
+		out, err := ApplyCommand(ctx, tx, l.Index, &cmd)
 		if err != nil {
 			return err
 		}
-		result, err := applyPayload(txCtx, tx, &cmd)
-		if err != nil {
-			return err
-		}
-		if level >= AuditCommandLevel {
-			if err := writeAudit(ctx, tx, l.Index, &cmd); err != nil {
-				return err
-			}
-		}
-		if err := recordIssuedAt(ctx, tx, &cmd); err != nil {
-			return err
-		}
-		res = ApplyResult{Index: l.Index, Result: result}
-		if err := f.finish(ctx, tx, l.Index, &cmd, store.DedupEntry{Result: result}); err != nil {
-			return err
-		}
+		outcome = out
 		// A checkpoint takes the fingerprint after the last write of the command
-		// (ADR 0025); it is kept only once the transaction has committed.
-		if cmd.GetCheckpoint() != nil {
+		// (ADR 0025); it is kept only once the transaction has committed. The
+		// fingerprint is Raft-only; the PostgreSQL coordinator does not use it.
+		if !out.Result.Duplicate && cmd.GetCheckpoint() != nil {
 			fp, err := tx.Fingerprint(ctx)
 			if err != nil {
 				return fmt.Errorf("fingerprint at index %d: %w", l.Index, err)
@@ -260,17 +232,17 @@ func (f *FSM) Apply(l *raft.Log) any {
 		f.checkpoint = *checkpoint
 		f.checkpointMu.Unlock()
 	}
-	if !res.Duplicate {
+	if !outcome.Result.Duplicate {
 		f.notify()
-		f.emit(collected.events)
+		f.emit(outcome.Events)
 	}
-	return res
+	return outcome.Result
 }
 
 // reject stores a deterministic command error and advances the applied index.
 func (f *FSM) reject(ctx context.Context, index uint64, cmd *pb.Command, cmdErr *CommandError) ApplyResult {
 	err := f.state.Update(ctx, func(tx store.StateTx) error {
-		return f.finish(ctx, tx, index, cmd, store.DedupEntry{ErrorCode: cmdErr.Code, ErrorMessage: cmdErr.Message})
+		return RecordRejection(ctx, tx, index, cmd, cmdErr)
 	})
 	if err != nil {
 		f.halt(fmt.Errorf("record rejection at index %d: %w", index, err))
@@ -278,31 +250,6 @@ func (f *FSM) reject(ctx context.Context, index uint64, cmd *pb.Command, cmdErr 
 	}
 	f.applied.Store(index)
 	return ApplyResult{Index: index, Err: cmdErr}
-}
-
-// finish writes the dedup entry, prunes old ones and stores the applied index
-// in the same transaction as the data (ADR 0012 A1).
-func (f *FSM) finish(ctx context.Context, tx store.StateTx, index uint64, cmd *pb.Command, e store.DedupEntry) error {
-	if cmd != nil && cmd.GetRequestId() != "" {
-		e.RequestID = cmd.GetRequestId()
-		e.AppliedIndex = index
-		e.IssuedAtMs = cmd.GetIssuedAtMs()
-		if err := tx.PutDedup(ctx, e); err != nil {
-			return err
-		}
-		if err := tx.PruneDedup(ctx, cmd.GetIssuedAtMs()-dedupRetention.Milliseconds()); err != nil {
-			return err
-		}
-	}
-	return tx.SetAppliedIndex(ctx, index)
-}
-
-func resultFromDedup(index uint64, e store.DedupEntry) ApplyResult {
-	res := ApplyResult{Index: index, Result: e.Result, Duplicate: true}
-	if e.ErrorCode != "" {
-		res.Err = &CommandError{Code: e.ErrorCode, Message: e.ErrorMessage}
-	}
-	return res
 }
 
 // applyPayload executes one command. Deterministic rejections are returned as

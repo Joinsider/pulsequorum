@@ -160,6 +160,10 @@ type voterRuntimeDeps struct {
 	startLastSeen  int64
 }
 
+// coordinator is the consensus-neutral view that jobs and the API use. What
+// needs Raft itself, such as snapshots, uses host.Node (ADR 0037, 2).
+func (d voterRuntimeDeps) coordinator() cluster.Coordinator { return d.host.Node }
+
 func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o750); err != nil {
 		return fmt.Errorf("create data directory: %w", err)
@@ -204,14 +208,14 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 	}()
 	deps.host = host
-	raftNode := host.Node
+	coord := deps.coordinator()
 	log.Info("node ready", "node_id", creds.nodeID, "advertise", cfg.ClusterAdvertise)
 
 	// Live stream (FA-API-04): committed status changes reach the hub through
 	// the bridge, which the FSM calls after each commit without blocking.
 	hub := stream.NewHub(0)
 	bridge := stream.NewStateBridge(hub, state, log)
-	raftNode.FSM().OnStateChange(bridge.Handle)
+	coord.OnStateChange(bridge.Handle)
 	deps.hub = hub
 
 	// Background work stops and finishes before Raft and the stores close
@@ -223,7 +227,7 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}()
 
 	if cfg.AuthMode == config.AuthLocal {
-		deps.local = auth.NewLocal(auth.LocalOptions{State: state, Cluster: raftNode, Keyring: keyring, Logger: log, Now: clock})
+		deps.local = auth.NewLocal(auth.LocalOptions{State: state, Cluster: coord, Keyring: keyring, Logger: log, Now: clock})
 	}
 	startCoreBackgroundJobs(ctx, &bg, deps, bridge, stop)
 
@@ -427,7 +431,7 @@ func startCoreBackgroundJobs(ctx context.Context, bg *sync.WaitGroup, deps voter
 }
 
 func runBootstrapAndKeyMaintenance(ctx context.Context, deps voterRuntimeDeps, stop context.CancelCauseFunc) {
-	raftNode := deps.host.Node
+	coord := deps.coordinator()
 	if bootstrapCluster(ctx, deps, stop) {
 		bootCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		if err := deps.host.Bootstrap(bootCtx); err != nil && ctx.Err() == nil {
@@ -436,7 +440,7 @@ func runBootstrapAndKeyMaintenance(ctx context.Context, deps voterRuntimeDeps, s
 		cancel()
 	}
 	if deps.local != nil {
-		deps.local.RunKeyMaintenance(ctx, raftNode.IsLeader, time.Hour)
+		deps.local.RunKeyMaintenance(ctx, coord.IsLeader, time.Hour)
 	}
 }
 
@@ -462,7 +466,7 @@ type voterWorkers struct {
 }
 
 func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voterRuntimeDeps) (api.Deps, *ucmetrics.Metrics, error) {
-	raftNode := deps.host.Node
+	coord := deps.coordinator()
 	heartbeats, err := scheduler.NewHeartbeatWriter(ctx, deps.ingest, deps.creds.nodeID, deps.log)
 	if err != nil {
 		return api.Deps{}, nil, err
@@ -481,19 +485,19 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 		}
 	}
 	dispatcher := alert.NewDispatcher(alert.DispatcherOptions{
-		State: deps.state, Cluster: raftNode, Keyring: deps.keyring, Sender: sender,
-		IsLeader: raftNode.IsLeader, MaxAttempts: deps.cfg.AlertMaxAttempts, Logger: deps.log, Now: deps.clock,
+		State: deps.state, Cluster: coord, Keyring: deps.keyring, Sender: sender,
+		IsLeader: coord.IsLeader, MaxAttempts: deps.cfg.AlertMaxAttempts, Logger: deps.log, Now: deps.clock,
 		BundleWindow: deps.cfg.AlertBundleWindow, OnOutcome: outcomes,
 	})
 	maint := maintenance.NewController(maintenance.ControllerOptions{
-		State: deps.state, Cluster: raftNode, IsLeader: raftNode.IsLeader, Logger: deps.log, Now: deps.clock,
+		State: deps.state, Cluster: coord, IsLeader: coord.IsLeader, Logger: deps.log, Now: deps.clock,
 	})
 	// Responsible nodes of a monitor (ADR 0017); shared by the aggregator and the assignment syncer.
 	assigner := scheduler.Assigner{Capability: scheduler.Capabilities(checker.Default)}
 	// The leader decides which voters are impaired in their connectivity (ADR 0022).
 	// Its deviation statistics come from the aggregator, which is created after it.
 	assessor := selfhealth.New(selfhealth.Options{
-		NodeID: deps.creds.nodeID, IsLeader: raftNode.IsLeader, Registry: deps.state, Cluster: raftNode,
+		NodeID: deps.creds.nodeID, IsLeader: coord.IsLeader, Registry: deps.state, Cluster: coord,
 		Self: deps.prober.selfProber.Status, Peers: deps.host.PeerSelfChecks,
 		Deviation: func(sinceMs int64) map[string]aggregator.DeviationStats {
 			if a := deps.aggPtr.Load(); a != nil {
@@ -510,8 +514,8 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	// The aggregator evaluates only on the leader, from the heartbeats it observes (ADR 0021).
 	// It waits for the gap job of the leadership: the history must be corrected first (ADR 0024).
 	agg := aggregator.New(aggregator.Options{
-		State: deps.state, Metrics: deps.metrics, Cluster: raftNode, NodeID: deps.creds.nodeID,
-		IsLeader:    func() bool { return raftNode.IsLeader() && gapJob != nil && gapJob.Done() },
+		State: deps.state, Metrics: deps.metrics, Cluster: coord, NodeID: deps.creds.nodeID,
+		IsLeader:    func() bool { return coord.IsLeader() && gapJob != nil && gapJob.Done() },
 		Registry:    registry,
 		Assigner:    assigner,
 		Exclude:     assessor.Exclude,
@@ -560,11 +564,11 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	heartbeats.SetOnStored(degradedAgg.Observe)
 	reporter := degraded.NewReporter(degraded.ReporterOptions{
 		NodeID: deps.creds.nodeID, Detector: detector.State, LeaderID: deps.host.LeaderID, CaughtUp: deps.host.CaughtUp,
-		CommandLevel: raftNode.CommandLevel, Proposer: raftNode, Metrics: deps.metrics, Now: deps.clock, Logger: deps.log,
+		CommandLevel: coord.CommandLevel, Proposer: coord, Metrics: deps.metrics, Now: deps.clock, Logger: deps.log,
 	})
 	gapJob = degraded.NewGapJob(degraded.GapOptions{
-		NodeID: deps.creds.nodeID, State: deps.state, Reevaluator: agg, Proposer: raftNode, IsLeader: raftNode.IsLeader,
-		CommandLevel: raftNode.CommandLevel, Replication: deps.host.Replication.Status, Peers: deps.host.PeerViews,
+		NodeID: deps.creds.nodeID, State: deps.state, Reevaluator: agg, Proposer: coord, IsLeader: coord.IsLeader,
+		CommandLevel: coord.CommandLevel, Replication: deps.host.Replication.Status, Peers: deps.host.PeerViews,
 		Trigger: deps.host.Replication.Trigger, Degraded: func() bool { return detector.State().Degraded },
 		StartLastSeen: deps.startLastSeen,
 		Now:           deps.clock, Logger: deps.log,
@@ -576,8 +580,8 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	})
 	// The system alerts of the leader (ADR 0025, sections 3 and 4).
 	alertCollector := sysalert.New(sysalert.Options{
-		NodeID: deps.creds.nodeID, IsLeader: raftNode.IsLeader, State: deps.state, CommandLevel: raftNode.CommandLevel,
-		Cluster: raftNode, Self: deps.host.SelfSignals, Peers: deps.host.PeerSignals, ClockOffsets: deps.host.ClockOffsets,
+		NodeID: deps.creds.nodeID, IsLeader: coord.IsLeader, State: deps.state, CommandLevel: coord.CommandLevel,
+		Cluster: coord, Self: deps.host.SelfSignals, Peers: deps.host.PeerSignals, ClockOffsets: deps.host.ClockOffsets,
 		CARotation: deps.host.CARotator.View,
 		Thresholds: sysalert.Thresholds{
 			ReplicationLag: deps.cfg.ReplicationLagAlert, ClockSkew: deps.cfg.ClockSkewAlert,
@@ -587,11 +591,11 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 		Now: deps.clock, Logger: deps.log,
 	})
 	systemJobs := sysalert.NewJobs(sysalert.JobOptions{
-		IsLeader: raftNode.IsLeader, CommandLevel: raftNode.CommandLevel, State: deps.state, Cluster: raftNode,
+		IsLeader: coord.IsLeader, CommandLevel: coord.CommandLevel, State: deps.state, Cluster: coord,
 		Now: deps.clock, Logger: deps.log,
 	})
 	judge := degraded.NewJudge(degraded.JudgeOptions{
-		State: deps.state, Proposer: raftNode, IsLeader: raftNode.IsLeader, CommandLevel: raftNode.CommandLevel,
+		State: deps.state, Proposer: coord, IsLeader: coord.IsLeader, CommandLevel: coord.CommandLevel,
 		GapDone: gapJob.Done, RetentionRaw: deps.cfg.RetentionRaw, Now: deps.clock, Logger: deps.log,
 	})
 	sink := scheduler.Sinks{heartbeats, &stream.HeartbeatSink{Hub: deps.hub, NodeID: deps.creds.nodeID}}
@@ -615,7 +619,7 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 }
 
 func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voterRuntimeDeps, w voterWorkers) {
-	raftNode := deps.host.Node
+	coord := deps.coordinator()
 	bg.Go(func() { w.heartbeats.Run(ctx) })
 	bg.Go(func() { w.agg.Run(ctx) })
 	bg.Go(func() { w.detector.Run(ctx) })
@@ -634,13 +638,13 @@ func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voter
 	bg.Go(func() { w.maint.Run(ctx) })
 	// Ends flapping periods after 30 min without a status change (FA-ALR-06, ADR 0023).
 	flapping := alert.NewFlappingWatcher(alert.FlappingWatcherOptions{
-		State: deps.state, Cluster: raftNode, IsLeader: raftNode.IsLeader, Now: deps.clock, Logger: deps.log,
+		State: deps.state, Cluster: coord, IsLeader: coord.IsLeader, Now: deps.clock, Logger: deps.log,
 	})
 	bg.Go(func() { flapping.Run(ctx) })
 	bg.Go(func() {
 		configsecret.RunMigration(ctx, configsecret.MigrationOptions{
-			State: deps.state, Cluster: raftNode, Keyring: deps.keyring, Schemas: &configsecret.Schemas{Registry: checker.Default},
-			IsLeader: raftNode.IsLeader, Logger: deps.log,
+			State: deps.state, Cluster: coord, Keyring: deps.keyring, Schemas: &configsecret.Schemas{Registry: checker.Default},
+			IsLeader: coord.IsLeader, Logger: deps.log,
 		})
 	})
 	maintenanceJob := uptime.NewJob(uptime.JobOptions{
@@ -655,7 +659,7 @@ func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voter
 	bg.Go(func() { w.sched.Run(ctx) })
 	// Metrics of deleted tenants are purged on every node; the first cycle also requests a snapshot (ADR 0029).
 	purge := tenantpurge.New(tenantpurge.Options{
-		State: deps.state, Metrics: deps.metrics, Tombstones: deps.tombstones, Snapshot: raftNode.Snapshot,
+		State: deps.state, Metrics: deps.metrics, Tombstones: deps.tombstones, Snapshot: deps.host.Node.Snapshot, // Raft only: log compaction
 		Interval: tenantpurge.DefaultInterval, Now: deps.clock, Logger: deps.log,
 	})
 	bg.Go(func() { purge.Run(ctx) })
@@ -677,7 +681,7 @@ func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voter
 	// Suspended tenants rest their checks and their aggregation; their monitors are not evaluated (ADR 0029).
 	tenantsOf := func() ([]store.Tenant, error) { return deps.state.ListTenants(ctx) }
 	bg.Go(func() {
-		scheduler.Reconcile(ctx, deps.state, raftNode.FSM().Changes(), reconcileInterval, deps.log,
+		scheduler.Reconcile(ctx, deps.state, coord.Changes(), reconcileInterval, deps.log,
 			scheduler.TenantGate{Target: assigned, Tenants: tenantsOf, Log: deps.log},
 			scheduler.TenantGate{Target: w.agg, Tenants: tenantsOf, Log: deps.log},
 			scheduler.TenantGate{Target: w.degradedAgg, Tenants: tenantsOf, Log: deps.log})
@@ -722,12 +726,12 @@ func buildAPIDeps(deps voterRuntimeDeps, checkEnv *checker.Env, sender *alert.Se
 }
 
 func buildNodeMetrics(deps voterRuntimeDeps, detector *degraded.Detector) *ucmetrics.Metrics {
-	raftNode := deps.host.Node
+	coord := deps.coordinator()
 	// Prometheus metrics (ADR 0025, section 7). The sources are read on each scrape.
 	return ucmetrics.New(ucmetrics.Sources{
-		RaftState: func() string { return raftNode.Status().RaftState },
+		RaftState: func() string { return coord.Status().RaftState },
 		RaftIndexes: func() (applied, commit uint64, lastContact time.Duration) {
-			st := raftNode.Status()
+			st := coord.Status()
 			return st.AppliedIndex, st.CommitIndex, time.Duration(st.LastContactMs) * time.Millisecond
 		},
 		ReplicationLag:     func() map[string]time.Duration { return collectReplicationLag(deps.host, deps.clock) },
@@ -821,26 +825,26 @@ func runOverlayResetter(ctx context.Context, detector *degraded.Detector, overla
 }
 
 func configureVoterAuth(ctx context.Context, bg *sync.WaitGroup, deps voterRuntimeDeps, nodeMetrics *ucmetrics.Metrics, apiDeps *api.Deps) (func() error, error) {
-	raftNode := deps.host.Node
-	readiness := raftNode.Ready
+	coord := deps.coordinator()
+	readiness := deps.host.Node.Ready // Raft only: FSM health and a known leader
 	switch {
 	case deps.local != nil:
 		apiDeps.Local, apiDeps.Authenticator = deps.local, deps.local
 	case deps.cfg.AuthMode == config.AuthOIDC:
-		keys, authn, err := newOIDC(deps.cfg, deps.log, deps.state, deps.clock, nodeMetrics, raftNode)
+		keys, authn, err := newOIDC(deps.cfg, deps.log, deps.state, deps.clock, nodeMetrics, coord)
 		if err != nil {
 			return nil, fmt.Errorf("oidc: %w", err)
 		}
 		apiDeps.Authenticator = authn
 		readiness = oidcReadiness(readiness, keys)
 		bg.Go(func() { runOIDCKeys(ctx, keys, deps.log) })
-		bg.Go(func() { authswitch.BindPlatformOrg(ctx, deps.cfg, deps.log, raftNode, deps.state) })
+		bg.Go(func() { authswitch.BindPlatformOrg(ctx, deps.cfg, deps.log, coord, deps.state) })
 		// Local refresh sessions must not survive the switch (ADR 0032).
 		bg.Go(func() {
-			authswitch.RevokeLocalSessions(ctx, deps.log, raftNode, deps.state, authswitch.SessionInterval)
+			authswitch.RevokeLocalSessions(ctx, deps.log, coord, deps.state, authswitch.SessionInterval)
 		})
 		bg.Go(func() {
-			authswitch.RunStartupHints(ctx, deps.cfg, deps.log, raftNode, deps.state, deps.clock, authswitch.StartupHintsInterval)
+			authswitch.RunStartupHints(ctx, deps.cfg, deps.log, coord, deps.state, deps.clock, authswitch.StartupHintsInterval)
 		})
 		if deps.cfg.OIDC.AutoProvision {
 			bg.Go(func() { watchProvisionPlan(ctx, deps.log, deps.state, deps.cfg.OIDC.AutoProvisionPlan) })

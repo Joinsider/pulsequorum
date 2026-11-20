@@ -59,7 +59,7 @@ type ThrottledError struct{ RetryAfter time.Duration }
 
 func (e *ThrottledError) Error() string { return "too many failed attempts" }
 
-// Applier proposes Raft commands (*cluster.Node).
+// Applier proposes commands; cluster.Coordinator satisfies it.
 type Applier interface {
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
 }

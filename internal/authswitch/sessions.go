@@ -23,7 +23,7 @@ import (
 // local mode during a rolling restart stays valid (ADR 0032).
 const SessionInterval = 30 * time.Second
 
-// Applier is the part of cluster.Node the tasks use.
+// Applier is the part of cluster.Coordinator the tasks use.
 type Applier interface {
 	IsLeader() bool
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
