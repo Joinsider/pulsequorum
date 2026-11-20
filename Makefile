@@ -26,6 +26,7 @@ generate: api-gen proto-gen sqlc-gen ## Regenerate all generated code (OpenAPI, 
 generate-check: generate ## Fail if generated code is stale (regenerates, then checks for diffs)
 	git diff --exit-code -- $(GENERATED_PATHS)
 	@untracked="$$(git ls-files --others --exclude-standard -- $(GENERATED_PATHS))"; if [ -n "$$untracked" ]; then echo "generated code has untracked files:"; echo "$$untracked"; exit 1; fi
+	go run ./cmd/sqlcparity
 
 api-gen: web/node_modules ## Generate Go server and Angular client from the OpenAPI contract
 	go tool -modfile=tools/go.mod oapi-codegen -config api/oapi-codegen.yaml api/openapi.yaml

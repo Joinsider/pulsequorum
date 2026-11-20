@@ -14,10 +14,10 @@ import (
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
-// fakeMetrics is an in-memory store.Metrics. Methods not implemented here panic
+// fakeMetrics is an in-memory store.Replicated. Methods not implemented here panic
 // through the nil embedded interface.
 type fakeMetrics struct {
-	store.Metrics
+	store.Replicated
 
 	incarnation string
 

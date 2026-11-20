@@ -44,24 +44,24 @@ func (t *Tombstones) Has(id string) bool {
 	return t.ids[id]
 }
 
-// IngestFilter is a store.Metrics whose InsertHeartbeats drops the heartbeats
+// IngestFilter is a store.Replicated whose InsertHeartbeats drops the heartbeats
 // of deleted tenants (ADR 0029). Everything else is passed through. Local
 // checks, replication pushes and anti-entropy all insert through it.
 //
 // Dropped heartbeats leave holes in their stream. Replication repairs them
 // with explicit position advances, so the holes do not stall it.
 type IngestFilter struct {
-	store.Metrics
+	store.Replicated
 	tombs *Tombstones
 	log   *slog.Logger
 }
 
 // NewIngestFilter wraps m. log may be nil.
-func NewIngestFilter(m store.Metrics, tombs *Tombstones, log *slog.Logger) *IngestFilter {
+func NewIngestFilter(m store.Replicated, tombs *Tombstones, log *slog.Logger) *IngestFilter {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &IngestFilter{Metrics: m, tombs: tombs, log: log}
+	return &IngestFilter{Replicated: m, tombs: tombs, log: log}
 }
 
 // InsertHeartbeats stores the heartbeats of tenants that still exist.
@@ -88,5 +88,5 @@ func (f *IngestFilter) InsertHeartbeats(ctx context.Context, hbs []store.Heartbe
 	if len(kept) == 0 {
 		return 0, nil
 	}
-	return f.Metrics.InsertHeartbeats(ctx, kept)
+	return f.Replicated.InsertHeartbeats(ctx, kept)
 }
