@@ -637,6 +637,41 @@ func (n *Node) Snapshot() error {
 	return n.raft.Snapshot().Error()
 }
 
+// RestoreState installs the state.db file at path as a new snapshot through
+// raft.Restore (ADR 0038, 4 step 5). Only the leader can do this. raft keeps
+// the current configuration and leaves a gap in the log, so followers and new
+// nodes receive the state by InstallSnapshot. The FSM's Restore replaces
+// state.db with the file.
+//
+// timeout bounds only the wait until raft accepts the restore; raft then runs
+// the restore to completion.
+func (n *Node) RestoreState(ctx context.Context, path string, timeout time.Duration) error {
+	if n.raft.State() != raft.Leader {
+		return fmt.Errorf("%w: not the leader", ErrNotApplied)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: the restore file is named by the local admin CLI
+	if err != nil {
+		return fmt.Errorf("open state file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat state file: %w", err)
+	}
+	// raft requires Size to equal the bytes it reads. Index and Term are left
+	// zero: raft only takes Index as a lower bound for the new snapshot index
+	// and uses its current term, and the applied index comes from the restored
+	// state.
+	meta := &raft.SnapshotMeta{Version: raft.SnapshotVersionMax, Size: info.Size()}
+	if err := n.raft.Restore(meta, f, timeout); err != nil {
+		return fmt.Errorf("restore raft snapshot: %w", err)
+	}
+	return nil
+}
+
 // OnPeerResumed calls fn with the ID of a peer whose heartbeats resumed after
 // a failure and with the ID of every peer added to the configuration, until
 // the node shuts down. fn must not block for long; it runs on its own

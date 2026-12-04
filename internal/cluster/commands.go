@@ -95,8 +95,11 @@ func validateRecordBackup(rb *pb.RecordBackup) error {
 		return invalid("backup record kind %s is not allowed", rb.GetKind())
 	case len(rb.GetRecipientFingerprints()) > MaxBackupRecipients:
 		return invalid("backup record has %d recipients, at most %d allowed", len(rb.GetRecipientFingerprints()), MaxBackupRecipients)
-	case rb.GetPassphrase() == (len(rb.GetRecipientFingerprints()) > 0):
-		return invalid("backup record needs exactly one of recipients and passphrase")
+	case rb.GetKind() == pb.RecordBackup_KIND_EXPORT && rb.GetPassphrase() == (len(rb.GetRecipientFingerprints()) > 0):
+		return invalid("backup export record needs exactly one of recipients and passphrase")
+	case rb.GetKind() == pb.RecordBackup_KIND_RESTORE && len(rb.GetRecipientFingerprints()) > 0:
+		// The restoring side holds a private key or passphrase, not recipients.
+		return invalid("backup restore record has no recipients")
 	}
 	for _, fp := range rb.GetRecipientFingerprints() {
 		if !isLowerHex(fp) {

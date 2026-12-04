@@ -16,10 +16,14 @@ const testFingerprint = "0123456789abcdef0123456789abcdef0123456789abcdef0123456
 
 // backupRecord returns a valid export record with one recipient.
 func backupRecord(kind pb.RecordBackup_Kind) *pb.RecordBackup {
+	var fps []string
+	if kind != pb.RecordBackup_KIND_RESTORE {
+		fps = []string{testFingerprint}
+	}
 	return &pb.RecordBackup{
 		BackupId:              "0190f3a2-7c4e-7d1a-9b3f-2e8a5c6d7e8f",
 		Kind:                  kind,
-		RecipientFingerprints: []string{testFingerprint},
+		RecipientFingerprints: fps,
 		Metrics:               true,
 		MetricsFromMs:         1_700_000_000_000,
 		SourceAppliedIndex:    42,
@@ -44,7 +48,11 @@ func TestNewRecordBackupValidation(t *testing.T) {
 		wantErr bool
 	}{
 		{"valid export with recipients", func(*pb.RecordBackup) {}, false},
-		{"valid restore", func(rb *pb.RecordBackup) { rb.Kind = pb.RecordBackup_KIND_RESTORE }, false},
+		{"valid restore", func(rb *pb.RecordBackup) {
+			rb.Kind = pb.RecordBackup_KIND_RESTORE
+			rb.RecipientFingerprints = nil
+		}, false},
+		{"restore with recipients", func(rb *pb.RecordBackup) { rb.Kind = pb.RecordBackup_KIND_RESTORE }, true},
 		{"valid passphrase", func(rb *pb.RecordBackup) {
 			rb.RecipientFingerprints = nil
 			rb.Passphrase = true
