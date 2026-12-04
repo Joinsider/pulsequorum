@@ -70,7 +70,7 @@ func NewSetNodeConnectivity(nodeID string, impaired bool, reason string) *pb.Com
 // CLI system actor "cli:<node>". The request ID should name the backup, so a
 // retry is deduplicated. It returns an ErrInvalidCommand error for a record the
 // FSM would reject: an empty backup_id, no kind, a fingerprint that is not
-// lowercase hex, more than maxBackupRecipients recipients, or not exactly one of
+// lowercase hex, more than MaxBackupRecipients recipients, or not exactly one of
 // recipients and passphrase.
 func NewRecordBackup(requestID string, rb *pb.RecordBackup) (*pb.Command, error) {
 	if err := validateRecordBackup(rb); err != nil {
@@ -82,8 +82,8 @@ func NewRecordBackup(requestID string, rb *pb.RecordBackup) (*pb.Command, error)
 	}), nil
 }
 
-// maxBackupRecipients bounds the recipients of one backup (ADR 0038).
-const maxBackupRecipients = 16
+// MaxBackupRecipients bounds the recipients of one backup (ADR 0038).
+const MaxBackupRecipients = 16
 
 // validateRecordBackup checks a RecordBackup. The constructor and the FSM run
 // the same check, so a rejected record never reaches the log from this binary.
@@ -93,8 +93,8 @@ func validateRecordBackup(rb *pb.RecordBackup) error {
 		return invalid("backup record without backup ID")
 	case rb.GetKind() != pb.RecordBackup_KIND_EXPORT && rb.GetKind() != pb.RecordBackup_KIND_RESTORE:
 		return invalid("backup record kind %s is not allowed", rb.GetKind())
-	case len(rb.GetRecipientFingerprints()) > maxBackupRecipients:
-		return invalid("backup record has %d recipients, at most %d allowed", len(rb.GetRecipientFingerprints()), maxBackupRecipients)
+	case len(rb.GetRecipientFingerprints()) > MaxBackupRecipients:
+		return invalid("backup record has %d recipients, at most %d allowed", len(rb.GetRecipientFingerprints()), MaxBackupRecipients)
 	case rb.GetPassphrase() == (len(rb.GetRecipientFingerprints()) > 0):
 		return invalid("backup record needs exactly one of recipients and passphrase")
 	}

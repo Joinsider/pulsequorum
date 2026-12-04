@@ -34,7 +34,7 @@ var cliActor = &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli:node-1"}
 // FSM repeats (ADR 0038, section 3).
 func TestNewRecordBackupValidation(t *testing.T) {
 	t.Parallel()
-	tooMany := make([]string, maxBackupRecipients+1)
+	tooMany := make([]string, MaxBackupRecipients+1)
 	for i := range tooMany {
 		tooMany[i] = testFingerprint
 	}
@@ -61,7 +61,7 @@ func TestNewRecordBackupValidation(t *testing.T) {
 		{"empty fingerprint entry", func(rb *pb.RecordBackup) { rb.RecipientFingerprints = []string{""} }, true},
 		{"17 recipients", func(rb *pb.RecordBackup) { rb.RecipientFingerprints = tooMany }, true},
 		{"16 recipients", func(rb *pb.RecordBackup) {
-			rb.RecipientFingerprints = tooMany[:maxBackupRecipients]
+			rb.RecipientFingerprints = tooMany[:MaxBackupRecipients]
 		}, false},
 		{"recipients and passphrase", func(rb *pb.RecordBackup) { rb.Passphrase = true }, true},
 		{"neither recipients nor passphrase", func(rb *pb.RecordBackup) { rb.RecipientFingerprints = nil }, true},
