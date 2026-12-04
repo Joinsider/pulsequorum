@@ -109,7 +109,12 @@ func runBackup(ctx context.Context, cfg config.Config, args []string, env Env) e
 	if err != nil {
 		return err
 	}
-	readIdx, err := waitReadIndex(ctx, cfg.ClusterAdvertise, sec, state, readIndexTimeout)
+	src, closeConn, err := newReadIndexSource(cfg.ClusterAdvertise, sec, state)
+	if err != nil {
+		return err
+	}
+	defer closeConn()
+	readIdx, err := waitReadIndex(ctx, src, readIndexTimeout)
 	if err != nil {
 		return err
 	}
@@ -122,7 +127,7 @@ func runBackup(ctx context.Context, cfg config.Config, args []string, env Env) e
 	var metricsDB *sql.DB
 	var metricsFromMs int64
 	if *metrics {
-		metricsDB, err = openMetricsRead(ctx, cfg.DataDir)
+		metricsDB, err = backup.OpenMetricsReadOnly(ctx, cfg.DataDir)
 		if err != nil {
 			return err
 		}
@@ -251,28 +256,6 @@ func writeFileAtomic(path string, write func(io.Writer) error) (err error) {
 		_ = d.Close()
 	}
 	return nil
-}
-
-// openMetricsRead opens metrics.db read-only next to the running node: no
-// migration and no write (ADR 0013 C4). The node keeps its own writer.
-func openMetricsRead(ctx context.Context, dataDir string) (*sql.DB, error) {
-	path := filepath.Join(dataDir, sqlite.MetricsFile)
-	if strings.ContainsAny(path, "?#") {
-		return nil, fmt.Errorf("data directory %q must not contain '?' or '#'", dataDir)
-	}
-	if _, err := os.Stat(path); err != nil {
-		return nil, fmt.Errorf("no metrics in %s: %w", dataDir, err)
-	}
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=busy_timeout(5000)&_pragma=query_only(1)")
-	if err != nil {
-		return nil, fmt.Errorf("open metrics: %w", err)
-	}
-	db.SetMaxOpenConns(2)
-	if err := db.PingContext(ctx); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("open metrics %s: %w", path, err)
-	}
-	return db, nil
 }
 
 // auditBackup records the export in the cluster audit log (ADR 0038, 3). Below
