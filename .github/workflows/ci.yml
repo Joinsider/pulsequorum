@@ -167,7 +167,7 @@ jobs:
           path: web/coverage/pulsequorum-web
       - name: Make web coverage paths relative to the repository root
         run: sed -i 's#^SF:#SF:web/#' web/coverage/pulsequorum-web/lcov.info
-      - uses: SonarSource/sonarqube-scan-action@59202af334b4ba7b5db01b701b8e79f8b3bef0f4 # v8.5.0
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
@@ -220,7 +220,7 @@ jobs:
           go-version-file: go.mod
       - name: actionlint (pinned in tools/go.mod)
         run: go tool -modfile=tools/go.mod actionlint
-      - uses: zizmorcore/zizmor-action@45d7276c9ca790aabd705e31ca99c6185c3e76dd # v0.8.1
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           # Offline audits only; findings fail the job instead of going to code scanning.
           advanced-security: false
