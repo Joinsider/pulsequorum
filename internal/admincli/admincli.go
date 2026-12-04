@@ -54,6 +54,7 @@ func commands() []command {
 		{"reset-password", "set a new password for a local user (node running)", runResetPassword},
 		{"backup", "write an encrypted backup of this node's data (node running)", runBackup},
 		{"restore", "restore a backup into this fresh cluster; dry run without --yes (node running)", runRestore},
+		{"restore-metrics", "import the metrics of the backup this cluster was restored from (local, idempotent)", runRestoreMetrics},
 	}
 }
 
