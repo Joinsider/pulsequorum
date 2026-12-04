@@ -25,6 +25,11 @@ const restoreBusyTimeoutMs = 5000
 // value is the backup ID.
 const restoreMarkerKey = "restored_from"
 
+// MetaRestoredMetrics is the fsm_meta key that tells whether the restored
+// backup carries metrics: 1 if it does, 0 if not. A node imports the metrics
+// only when it is 1 (ADR 0038, point 5).
+const MetaRestoredMetrics = "restored_metrics"
+
 // typeTables maps every state record type to its table. monitor_tags has no
 // record type of its own: its rows are written with their monitor.
 var typeTables = map[string]string{
@@ -259,6 +264,15 @@ func (t *SQLiteTarget) Finish(ctx context.Context, h Header) error {
 		`INSERT OR REPLACE INTO fsm_meta (key, value) VALUES (?, ?)`,
 		restoreMarkerKey, h.BackupID); err != nil {
 		return fmt.Errorf("backup: set restore marker: %w", err)
+	}
+	withMetrics := 0
+	if h.Scope.Metrics {
+		withMetrics = 1
+	}
+	if _, err := t.tx.ExecContext(ctx,
+		`INSERT OR REPLACE INTO fsm_meta (key, value) VALUES (?, ?)`,
+		MetaRestoredMetrics, withMetrics); err != nil {
+		return fmt.Errorf("backup: set metrics marker: %w", err)
 	}
 	return nil
 }

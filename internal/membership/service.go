@@ -98,7 +98,7 @@ type Service struct {
 	// Restore restores a backup on this node (ADR 0038, 4); nil disables
 	// RestoreBackup. RestoreSpoolDir holds the incoming file (the data
 	// directory).
-	Restore         func(ctx context.Context, src io.Reader, o backup.Opener) (backup.Summary, error)
+	Restore         func(ctx context.Context, src io.ReadSeeker, o backup.Opener) (backup.Summary, error)
 	RestoreSpoolDir string
 }
 

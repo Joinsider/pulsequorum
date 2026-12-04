@@ -382,7 +382,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	h.grpc = grpc.NewServer(clusternet.ServerOptions(membership.Access)...)
 	// The restore (ADR 0038, 4) runs on the voter only; the incoming file is
 	// spooled into the data directory.
-	restorer := &backup.Restorer{Node: node, State: opts.State, KEK: opts.KEK, Log: opts.Log}
+	restorer := &backup.Restorer{Node: node, State: opts.State, KEK: opts.KEK, Log: opts.Log, DataDir: opts.DataDir}
 	h.service = &membership.Service{
 		Node: node, State: opts.State, Authority: h.Authority, Manager: h.Manager,
 		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, DialLeader: h.dial, Log: opts.Log, Clock: clock,

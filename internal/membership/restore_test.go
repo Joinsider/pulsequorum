@@ -190,7 +190,7 @@ func TestRestoreBackupCallerChecks(t *testing.T) {
 			svc := *e.svc
 			svc.Restore = nil
 			if tc.restore {
-				svc.Restore = func(context.Context, io.Reader, backup.Opener) (backup.Summary, error) {
+				svc.Restore = func(context.Context, io.ReadSeeker, backup.Opener) (backup.Summary, error) {
 					t.Error("Restore called, want the request rejected before")
 					return backup.Summary{}, nil
 				}
@@ -207,7 +207,7 @@ func TestRestoreBackupCallerChecks(t *testing.T) {
 func TestRestoreBackupGarbageIdentity(t *testing.T) {
 	e, dir := restoreEnv(t)
 	const garbage = "AGE-SECRET-KEY-1GARBAGEGARBAGEGARBAGEGARBAGEGARBAGEGARBAGE"
-	e.svc.Restore = func(context.Context, io.Reader, backup.Opener) (backup.Summary, error) {
+	e.svc.Restore = func(context.Context, io.ReadSeeker, backup.Opener) (backup.Summary, error) {
 		t.Error("Restore called with a garbage identity")
 		return backup.Summary{}, nil
 	}
@@ -242,7 +242,7 @@ func TestRestoreBackupHappyPath(t *testing.T) {
 		gotBytes []byte
 		spool    string
 	)
-	e.svc.Restore = func(_ context.Context, src io.Reader, _ backup.Opener) (backup.Summary, error) {
+	e.svc.Restore = func(ctx context.Context, src io.ReadSeeker, _ backup.Opener) (backup.Summary, error) {
 		called = true
 		f, ok := src.(*os.File)
 		if !ok {
@@ -290,7 +290,7 @@ func TestRestoreBackupHappyPath(t *testing.T) {
 
 func TestRestoreBackupRemovesSpoolOnFailure(t *testing.T) {
 	e, dir := restoreEnv(t)
-	e.svc.Restore = func(context.Context, io.Reader, backup.Opener) (backup.Summary, error) {
+	e.svc.Restore = func(context.Context, io.ReadSeeker, backup.Opener) (backup.Summary, error) {
 		return backup.Summary{}, fmt.Errorf("wrapped: %w", sqlite.ErrNotFresh)
 	}
 	stream := &restoreStream{

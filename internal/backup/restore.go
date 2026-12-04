@@ -49,6 +49,9 @@ type Restorer struct {
 	State *sqlite.StateStore
 	KEK   *secrets.KEK
 	Log   *slog.Logger
+	// DataDir holds this node's metrics.db; the leader imports the backup's
+	// metrics there right after the restore (ADR 0038, 4 step 6).
+	DataDir string
 
 	mu sync.Mutex
 }
@@ -56,7 +59,7 @@ type Restorer struct {
 // Restore checks the fresh-cluster conditions, builds the new state from the
 // encrypted backup in src, installs it with raft.Restore and records the
 // restore in the audit log. Nothing changes unless the whole file verifies.
-func (r *Restorer) Restore(ctx context.Context, src io.Reader, o Opener) (Summary, error) {
+func (r *Restorer) Restore(ctx context.Context, src io.ReadSeeker, o Opener) (Summary, error) {
 	if !r.mu.TryLock() {
 		return Summary{}, ErrRestoreBusy
 	}
@@ -94,7 +97,25 @@ func (r *Restorer) Restore(ctx context.Context, src io.Reader, o Opener) (Summar
 	if err := r.record(ctx, log, self, sum); err != nil {
 		return sum, fmt.Errorf("backup: restored, but the audit entry failed: %w", err)
 	}
+	if sum.Header.Scope.Metrics {
+		if err := r.importMetrics(ctx, src, o, sum); err != nil {
+			return sum, fmt.Errorf("backup: restored, but the metrics import failed (retry with \"pulsequorum admin restore-metrics\"): %w", err)
+		}
+	}
 	return sum, nil
+}
+
+// importMetrics imports the backup's metrics into this node's metrics.db.
+// The state is already restored; the metrics are local and need no Raft.
+func (r *Restorer) importMetrics(ctx context.Context, src io.ReadSeeker, o Opener, sum Summary) error {
+	if r.DataDir == "" {
+		return errors.New("backup: no data directory for metrics")
+	}
+	if _, err := src.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	_, err := RestoreMetrics(ctx, r.DataDir, sum.Header.BackupID, src, o)
+	return err
 }
 
 // checkFresh enforces ADR 0038 5B: this node leads a cluster whose only voter

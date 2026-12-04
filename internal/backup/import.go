@@ -31,6 +31,21 @@ type Target interface {
 	Finish(ctx context.Context, h Header) error
 }
 
+// MetricsTarget receives the metrics records of a backup on one voter (ADR
+// 0038, point 5). Like Target, nothing may become visible before the caller
+// commits it.
+type MetricsTarget interface {
+	// Put stores one metrics record; rec is a Series, UptimeRollup or
+	// LatencyMinute value.
+	Put(ctx context.Context, typ string, rec any) error
+	// Finish runs after the whole file was verified and sets the import
+	// marker to h.BackupID.
+	Finish(ctx context.Context, h Header) error
+}
+
+// ErrNoMetrics reports a metrics import from a backup without metrics.
+var ErrNoMetrics = errors.New("backup: the backup contains no metrics")
+
 // Summary is the verified content of a backup.
 type Summary struct {
 	Header Header
@@ -41,7 +56,7 @@ type Summary struct {
 // the trailer, without touching any cluster (the dry run of ADR 0038, 4 step
 // 1). Raw data keys are wiped as soon as they are checked.
 func Verify(ctx context.Context, src io.Reader, o Opener) (Summary, error) {
-	return read(ctx, src, o, nil, nil)
+	return read(ctx, src, o, nil, nil, nil)
 }
 
 // Import verifies the backup like Verify and feeds its state records into tgt.
@@ -52,10 +67,20 @@ func Import(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt 
 	if kek == nil || tgt == nil {
 		return Summary{}, errors.New("backup: import needs a master key and a target")
 	}
-	return read(ctx, src, o, kek, tgt)
+	return read(ctx, src, o, kek, tgt, nil)
 }
 
-func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Target) (Summary, error) {
+// ImportMetrics verifies the backup like Verify and feeds only its metrics
+// records into tgt. It needs no master key: data keys are checked and wiped,
+// never stored. A backup without metrics fails with ErrNoMetrics.
+func ImportMetrics(ctx context.Context, src io.Reader, o Opener, tgt MetricsTarget) (Summary, error) {
+	if tgt == nil {
+		return Summary{}, errors.New("backup: metrics import needs a target")
+	}
+	return read(ctx, src, o, nil, nil, tgt)
+}
+
+func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Target, mtgt MetricsTarget) (Summary, error) {
 	plain, err := o.Open(src)
 	if err != nil {
 		return Summary{}, err
@@ -65,6 +90,9 @@ func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Ta
 		return Summary{}, err
 	}
 	h := rd.Header()
+	if mtgt != nil && !h.Scope.Metrics {
+		return Summary{}, ErrNoMetrics
+	}
 
 	var keys []SecretKey
 	defer func() { Wipe(keys) }()
@@ -113,7 +141,15 @@ func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Ta
 		if err != nil {
 			return Summary{}, fmt.Errorf("backup: %s: %w", rec.Type, err)
 		}
-		if tgt == nil || IsMetricsType(rec.Type) {
+		if IsMetricsType(rec.Type) {
+			if mtgt != nil {
+				if err := mtgt.Put(ctx, rec.Type, v); err != nil {
+					return Summary{}, fmt.Errorf("backup: import %s: %w", rec.Type, err)
+				}
+			}
+			continue
+		}
+		if tgt == nil {
 			continue
 		}
 		if err := tgt.Put(ctx, rec.Type, v); err != nil {
@@ -127,6 +163,11 @@ func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Ta
 	if tgt != nil {
 		if err := tgt.Finish(ctx, h); err != nil {
 			return Summary{}, fmt.Errorf("backup: finish import: %w", err)
+		}
+	}
+	if mtgt != nil {
+		if err := mtgt.Finish(ctx, h); err != nil {
+			return Summary{}, fmt.Errorf("backup: finish metrics import: %w", err)
 		}
 	}
 	return Summary{Header: h, Counts: rd.Counts()}, nil
