@@ -693,6 +693,11 @@ func buildAPIDeps(deps voterRuntimeDeps, checkEnv *checker.Env, sender *alert.Se
 		Degraded: detector,
 		Stream:   deps.hub, Tickets: tickets,
 		ClusterAdmin: clusterAdmin{host: deps.host},
+		// One exporter per voter: it holds the export slot of this node (ADR 0038, 3).
+		Backups: &backup.Exporter{
+			Node: deps.host.Node, State: deps.state, KEK: deps.creds.kek, DataDir: deps.cfg.DataDir,
+			ProgramVersion: version.Version, AuthMode: string(deps.cfg.AuthMode), Log: deps.log,
+		},
 		Replication:  deps.host.Replication,
 		ClockOffsets: deps.host.ClockOffsets,
 		Now:          deps.clock,
