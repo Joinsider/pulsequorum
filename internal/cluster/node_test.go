@@ -5,6 +5,7 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -155,5 +156,63 @@ func TestRestoreStateInstallsSnapshot(t *testing.T) {
 	}
 	if _, err := st.GetTenant(ctx, "tenant-c"); err != nil {
 		t.Errorf("tenant-c after restore: %v", err)
+	}
+}
+
+// ADR 0038, 3B: on the leader the read index is taken after a Barrier and is at
+// least the index of every command applied before the call.
+func TestWaitReadIndexLeader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	n, err := Start(ctx, Config{NodeID: "66666666-6666-6666-6666-666666666666", Advertise: "node1:9443", DataDir: dir,
+		Timeout: 200 * time.Millisecond, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"}, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+	if err := n.WaitLeader(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, err := NewPutTenant("readindex:a", "tenant-r", TenantDocument{Name: "r", Plan: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := n.Apply(ctx, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := n.WaitReadIndex(ctx, 5*time.Second)
+	if err != nil {
+		t.Fatalf("WaitReadIndex: %v", err)
+	}
+	if idx < res.Index {
+		t.Errorf("read index = %d, want >= %d (the applied command)", idx, res.Index)
+	}
+	if applied := n.Status().AppliedIndex; applied < idx {
+		t.Errorf("applied index = %d after WaitReadIndex returned %d", applied, idx)
+	}
+}
+
+// A node without a leader cannot take a read index; the error is retryable.
+func TestWaitReadIndexWithoutLeader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	n, err := Start(ctx, Config{NodeID: "77777777-7777-7777-7777-777777777777", Advertise: "node2:9443", DataDir: dir,
+		Timeout: 200 * time.Millisecond, Join: true, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"}, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+
+	_, err = n.WaitReadIndex(ctx, time.Second)
+	if !errors.Is(err, ErrNotApplied) {
+		t.Fatalf("WaitReadIndex without leader = %v, want ErrNotApplied", err)
 	}
 }

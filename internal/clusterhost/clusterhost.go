@@ -318,6 +318,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		NodeID: opts.NodeID, Advertise: opts.Advertise, DataDir: opts.DataDir, Timeout: opts.Timeout,
 		Transport: transport, Join: opts.Prepared.Joining, Logger: opts.Log,
 		Forwarder:         &membership.Forwarder{Client: h.leaderClientFor},
+		LeaderCommitIndex: h.leaderCommitIndex,
 		RaftLogLevel:      opts.RaftLogLevel,
 		RaftLogJSON:       opts.RaftLogJSON,
 		MaxCommandVersion: opts.MaxCommandVersion,
@@ -666,6 +667,20 @@ func (h *Host) leaderClientFor(address string) (pb.ClusterServiceClient, error) 
 	h.leaderAddr = address
 	h.leaderClient = pb.NewClusterServiceClient(conn)
 	return h.leaderClient, nil
+}
+
+// leaderCommitIndex asks the leader at address for its commit index over the
+// connection the forwarder uses (ADR 0038, 3B step 1).
+func (h *Host) leaderCommitIndex(ctx context.Context, address string) (uint64, error) {
+	client, err := h.leaderClientFor(address)
+	if err != nil {
+		return 0, err
+	}
+	st, err := client.GetStatus(ctx, &pb.GetStatusRequest{})
+	if err != nil {
+		return 0, err
+	}
+	return st.GetCommitIndex(), nil
 }
 
 func (h *Host) closeLeaderConn() {

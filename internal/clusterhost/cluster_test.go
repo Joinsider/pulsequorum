@@ -925,3 +925,50 @@ func requireLevel(ctx context.Context, t *testing.T, nodes []*testNode, want uin
 		time.Sleep(100 * time.Millisecond)
 	}
 }
+
+// ADR 0038, 3B: a follower takes the leader's commit index over mTLS and
+// waits until its own state has applied it, so a command applied through the
+// leader is in the follower's read index.
+func TestWaitReadIndexFollower(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	n1, err := startNode(ctx, t, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "n1 leader", 10*time.Second, n1.host.Node.IsLeader)
+
+	token := func() string {
+		tok, _, err := n1.host.Authority.CreateJoinToken(ctx, pki.RoleVoter, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	n2, err := startNode(ctx, t, []string{n1.addr}, token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "n2 promoted to voter", 30*time.Second, func() bool { return isVoter(n1, n2.id) })
+
+	cmd, err := cluster.NewPutTenant("t-readindex-1", "readindex", cluster.TenantDocument{Name: "Read index", Plan: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := n1.host.Node.Apply(ctx, cmd)
+	if err != nil {
+		t.Fatalf("apply on leader: %v", err)
+	}
+	idx, err := n2.host.Node.WaitReadIndex(ctx, 10*time.Second)
+	if err != nil {
+		t.Fatalf("WaitReadIndex on follower: %v", err)
+	}
+	if idx < res.Index {
+		t.Errorf("follower read index = %d, want >= %d", idx, res.Index)
+	}
+	if _, err := n2.state.GetTenant(ctx, "readindex"); err != nil {
+		t.Errorf("tenant missing on follower after its read index: %v", err)
+	}
+}
