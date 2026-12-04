@@ -33,6 +33,7 @@ type fakeRestoreNode struct {
 
 	mu       sync.Mutex
 	restored []string
+	minIndex []uint64
 	applied  []*pb.Command
 }
 
@@ -43,9 +44,10 @@ func (f *fakeRestoreNode) Members() ([]cluster.Member, uint64, error) {
 	return f.members, 1, nil
 }
 
-func (f *fakeRestoreNode) RestoreState(_ context.Context, path string, _ time.Duration) error {
+func (f *fakeRestoreNode) RestoreState(_ context.Context, path string, minIndex uint64, _ time.Duration) error {
 	f.mu.Lock()
 	f.restored = append(f.restored, path)
+	f.minIndex = append(f.minIndex, minIndex)
 	f.mu.Unlock()
 	if f.onRestore != nil {
 		return f.onRestore(path)
@@ -199,6 +201,14 @@ func TestRestoreHappyPath(t *testing.T) {
 	restored, applied := node.calls()
 	if len(restored) != 1 {
 		t.Fatalf("RestoreState called %d times, want 1", len(restored))
+	}
+	// The new raft index must lie above every index the restored rows carry
+	// (audit_log.raft_index), so raft gets the source's applied index.
+	node.mu.Lock()
+	minIndex := node.minIndex[0]
+	node.mu.Unlock()
+	if minIndex == 0 || minIndex != sum.Header.AppliedIndex {
+		t.Errorf("RestoreState minimum index = %d, want the source applied index %d", minIndex, sum.Header.AppliedIndex)
 	}
 	if seenMode != 0o600 {
 		t.Errorf("restore file mode = %v, want 0600", seenMode)

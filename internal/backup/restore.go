@@ -37,7 +37,7 @@ type RestoreNode interface {
 	ID() string
 	IsLeader() bool
 	Members() ([]cluster.Member, uint64, error)
-	RestoreState(ctx context.Context, path string, timeout time.Duration) error
+	RestoreState(ctx context.Context, path string, minIndex uint64, timeout time.Duration) error
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
 }
 
@@ -86,7 +86,7 @@ func (r *Restorer) Restore(ctx context.Context, src io.ReadSeeker, o Opener) (Su
 	if err := r.checkFresh(ctx, self); err != nil {
 		return Summary{}, err
 	}
-	if err := r.Node.RestoreState(ctx, path, restoreTimeout); err != nil {
+	if err := r.Node.RestoreState(ctx, path, sum.Header.AppliedIndex, restoreTimeout); err != nil {
 		return Summary{}, fmt.Errorf("backup: install restored state: %w", err)
 	}
 	log.Warn("backup restored", "backup_id", sum.Header.BackupID,

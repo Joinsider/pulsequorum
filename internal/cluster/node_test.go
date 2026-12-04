@@ -133,7 +133,7 @@ func TestRestoreStateInstallsSnapshot(t *testing.T) {
 		t.Fatalf("tenant-b before restore: %v", err)
 	}
 
-	if err := n.RestoreState(ctx, snap, 5*time.Second); err != nil {
+	if err := n.RestoreState(ctx, snap, 0, 5*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.GetTenant(ctx, "tenant-b"); err == nil {

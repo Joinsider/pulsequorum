@@ -650,7 +650,7 @@ func (n *Node) Snapshot() error {
 //
 // timeout bounds only the wait until raft accepts the restore; raft then runs
 // the restore to completion.
-func (n *Node) RestoreState(ctx context.Context, path string, timeout time.Duration) error {
+func (n *Node) RestoreState(ctx context.Context, path string, minIndex uint64, timeout time.Duration) error {
 	if n.raft.State() != raft.Leader {
 		return fmt.Errorf("%w: not the leader", ErrNotApplied)
 	}
@@ -666,11 +666,12 @@ func (n *Node) RestoreState(ctx context.Context, path string, timeout time.Durat
 	if err != nil {
 		return fmt.Errorf("stat state file: %w", err)
 	}
-	// raft requires Size to equal the bytes it reads. Index and Term are left
-	// zero: raft only takes Index as a lower bound for the new snapshot index
-	// and uses its current term, and the applied index comes from the restored
-	// state.
-	meta := &raft.SnapshotMeta{Version: raft.SnapshotVersionMax, Size: info.Size()}
+	// raft requires Size to equal the bytes it reads. raft takes Index only as a
+	// lower bound for the new snapshot index and uses its current term.
+	// minIndex keeps every later entry above the indexes that restored rows
+	// already carry (audit_log.raft_index): without it a fresh cluster with a
+	// shorter log than the source reuses those indexes.
+	meta := &raft.SnapshotMeta{Version: raft.SnapshotVersionMax, Index: minIndex, Size: info.Size()}
 	if err := n.raft.Restore(meta, f, timeout); err != nil {
 		return fmt.Errorf("restore raft snapshot: %w", err)
 	}
