@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 The Pulsequorum Authors
+
+package backup
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/joinsider/pulsequorum/internal/secrets"
+	"github.com/joinsider/pulsequorum/internal/store"
+)
+
+// Target receives the state records of a backup during a restore (ADR 0038,
+// "4. Restore"). It is not bound to SQLite: for PostgreSQL (AP-5.4) the same
+// importer writes into one transaction. A Target must not make anything
+// visible before the caller commits it: Import only knows that the file is
+// complete after the trailer, so a failed Import leaves a target that the
+// caller discards.
+type Target interface {
+	// PutSecretKeys stores the data keys, already wrapped with the KEK of the
+	// restoring cluster under their original key IDs.
+	PutSecretKeys(ctx context.Context, keys []store.SecretKey) error
+	// Put stores one state record; rec is the value type of typ (see
+	// records_state.go). Records arrive in TypeOrder.
+	Put(ctx context.Context, typ string, rec any) error
+	// Finish runs after the whole file was verified: it closes open incidents
+	// at h.Scope.CutoffMs and sets the restore marker to h.BackupID.
+	Finish(ctx context.Context, h Header) error
+}
+
+// Summary is the verified content of a backup.
+type Summary struct {
+	Header Header
+	Counts map[string]int64
+}
+
+// Verify decrypts and reads the whole backup, decodes every record and checks
+// the trailer, without touching any cluster (the dry run of ADR 0038, 4 step
+// 1). Raw data keys are wiped as soon as they are checked.
+func Verify(ctx context.Context, src io.Reader, o Opener) (Summary, error) {
+	return read(ctx, src, o, nil, nil)
+}
+
+// Import verifies the backup like Verify and feeds its state records into tgt.
+// The data keys are wrapped with kek, the KEK of the restoring cluster; the
+// old KEK is never needed (ADR 0038, 4C). Metrics records are verified but not
+// imported here (they are local per voter, ADR 0038 point 5).
+func Import(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Target) (Summary, error) {
+	if kek == nil || tgt == nil {
+		return Summary{}, errors.New("backup: import needs a master key and a target")
+	}
+	return read(ctx, src, o, kek, tgt)
+}
+
+func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Target) (Summary, error) {
+	plain, err := o.Open(src)
+	if err != nil {
+		return Summary{}, err
+	}
+	rd, err := NewReader(plain)
+	if err != nil {
+		return Summary{}, err
+	}
+	h := rd.Header()
+
+	var keys []SecretKey
+	defer func() { Wipe(keys) }()
+	keysDone := false
+	flushKeys := func() error {
+		if keysDone {
+			return nil
+		}
+		keysDone = true
+		if tgt == nil {
+			return nil
+		}
+		wrapped, err := WrapKeys(kek, keys)
+		if err != nil {
+			return err
+		}
+		return tgt.PutSecretKeys(ctx, wrapped)
+	}
+
+	for {
+		if err := ctx.Err(); err != nil {
+			return Summary{}, err
+		}
+		rec, err := rd.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Summary{}, err
+		}
+		if rec.Type == TypeSecretKey {
+			k, err := Decode[SecretKey](rec)
+			if err != nil {
+				return Summary{}, fmt.Errorf("backup: %s: %w", rec.Type, err)
+			}
+			keys = append(keys, k)
+			if err := k.Validate(); err != nil {
+				return Summary{}, err
+			}
+			continue
+		}
+		if err := flushKeys(); err != nil {
+			return Summary{}, err
+		}
+		v, err := decodeRecord(rec)
+		if err != nil {
+			return Summary{}, fmt.Errorf("backup: %s: %w", rec.Type, err)
+		}
+		if tgt == nil || IsMetricsType(rec.Type) {
+			continue
+		}
+		if err := tgt.Put(ctx, rec.Type, v); err != nil {
+			return Summary{}, fmt.Errorf("backup: import %s: %w", rec.Type, err)
+		}
+	}
+	// A backup without state records still carries its keys.
+	if err := flushKeys(); err != nil {
+		return Summary{}, err
+	}
+	if tgt != nil {
+		if err := tgt.Finish(ctx, h); err != nil {
+			return Summary{}, fmt.Errorf("backup: finish import: %w", err)
+		}
+	}
+	return Summary{Header: h, Counts: rd.Counts()}, nil
+}
+
+// decodeRecord decodes rec into the value type of its record type.
+func decodeRecord(rec Record) (any, error) {
+	switch rec.Type {
+	case TypePlan:
+		return Decode[Plan](rec)
+	case TypeTenant:
+		return Decode[Tenant](rec)
+	case TypeDeletedTenant:
+		return Decode[DeletedTenant](rec)
+	case TypeUser:
+		return Decode[User](rec)
+	case TypeNotificationChannel:
+		return Decode[NotificationChannel](rec)
+	case TypeMonitor:
+		return Decode[Monitor](rec)
+	case TypeMonitorChannel:
+		return Decode[MonitorChannel](rec)
+	case TypeMaintenanceWindow:
+		return Decode[MaintenanceWindow](rec)
+	case TypeAPIToken:
+		return Decode[APIToken](rec)
+	case TypeIncident:
+		return Decode[Incident](rec)
+	case TypeStatusHistory:
+		return Decode[StatusHistory](rec)
+	case TypeAudit:
+		return Decode[Audit](rec)
+	case TypeSeries:
+		return Decode[Series](rec)
+	case TypeUptimeRollup:
+		return Decode[UptimeRollup](rec)
+	case TypeLatencyMinute:
+		return Decode[LatencyMinute](rec)
+	}
+	return nil, fmt.Errorf("%w: %q", ErrUnknownType, rec.Type)
+}
