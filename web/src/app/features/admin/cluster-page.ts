@@ -21,6 +21,7 @@ import { ClusterNode, ClusterNodeList, NodeRemoval } from '../../api/gen/model';
 import { Icon } from '../../shared/icon/icon';
 import { PageHeader } from '../../shared/page-header';
 import { problemOf } from '../../shared/problem';
+import { openBackupDialog } from './backup-dialog';
 import { openJoinTokenDialog } from './join-token-dialog';
 import { openRemoveNodeDialog, RemoveNodeDialogData } from './remove-node-dialog';
 import { SystemAlertsSection } from './system-alerts-section';
@@ -228,6 +229,11 @@ export class ClusterPage implements OnInit {
       this.loadInFlight = false;
       this.loading.set(false);
     }
+  }
+
+  /** Opens the encrypted backup export (ADR 0038). */
+  protected backup(): void {
+    openBackupDialog(this.dialog);
   }
 
   protected async addVoter(): Promise<void> {

@@ -70,6 +70,8 @@ message Command {
     Batch batch = 44;
     RegisterProbe register_probe = 45;
     SetProbeAlert set_probe_alert = 46;
+    // Platform backup records (ADR 0038, command level 12).
+    RecordBackup record_backup = 47;
   }
 }
 
@@ -513,4 +515,32 @@ message SetProbeAlert {
   bool active = 2;
   // Node that proposed the change, for the alert's sender view (ADR 0024).
   string sender_node_id = 3;
+}
+
+// RecordBackup writes the audit entry of a backup export or restore (ADR 0038).
+// It changes no other table. The actor is a signed-in platform admin or the
+// local CLI; the recipient fingerprints and the scope are recorded in the
+// command, never secrets. Exactly one of recipient_fingerprints and passphrase
+// is set.
+message RecordBackup {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_EXPORT = 1;
+    KIND_RESTORE = 2;
+  }
+  // Unique ID of the backup, the UUIDv7 of its header.
+  string backup_id = 1;
+  Kind kind = 2;
+  // X25519 recipients of the age envelope, as lowercase hex fingerprints. Empty for a passphrase backup.
+  repeated string recipient_fingerprints = 3;
+  // Whether the backup includes the metrics data (--metrics).
+  bool metrics = 4;
+  // Start of the metrics window in UTC milliseconds, 0 without metrics.
+  int64 metrics_from_ms = 5;
+  // Raft applied index of the state the backup holds.
+  uint64 source_applied_index = 6;
+  // Node that exported the backup or ran the restore.
+  string source_node = 7;
+  // Whether the backup is encrypted with a passphrase instead of recipients.
+  bool passphrase = 8;
 }

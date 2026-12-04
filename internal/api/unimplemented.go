@@ -20,6 +20,11 @@ func (Unimplemented) ListAdminAudit(context.Context, gen.ListAdminAuditRequestOb
 	return nil, ErrNotImplemented
 }
 
+// CreateBackup is not implemented yet.
+func (Unimplemented) CreateBackup(context.Context, gen.CreateBackupRequestObject) (gen.CreateBackupResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
 // CreateJoinToken is not implemented yet.
 func (Unimplemented) CreateJoinToken(context.Context, gen.CreateJoinTokenRequestObject) (gen.CreateJoinTokenResponseObject, error) {
 	return nil, ErrNotImplemented

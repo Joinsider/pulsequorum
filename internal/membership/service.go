@@ -6,6 +6,7 @@ package membership
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -17,6 +18,7 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 
+	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
@@ -46,6 +48,7 @@ var Access = map[string]clusternet.Access{
 	pb.ClusterService_Apply_FullMethodName:                clusternet.VoterOnly,
 	pb.ClusterService_GetStatus_FullMethodName:            clusternet.VoterOnly,
 	pb.ClusterService_RemoveNode_FullMethodName:           clusternet.VoterOnly,
+	pb.ClusterService_RestoreBackup_FullMethodName:        clusternet.VoterOnly,
 	pb.ReplicationService_StreamHeartbeats_FullMethodName: clusternet.VoterOnly,
 	pb.ReplicationService_GetWatermarks_FullMethodName:    clusternet.VoterOnly,
 	pb.ReplicationService_FetchRange_FullMethodName:       clusternet.VoterOnly,
@@ -92,6 +95,11 @@ type Service struct {
 	// SSRFProtection is whether SSRF protection is on for this node's checks
 	// and notifications (ADR 0030); GetStatus reports it.
 	SSRFProtection bool
+	// Restore restores a backup on this node (ADR 0038, 4); nil disables
+	// RestoreBackup. RestoreSpoolDir holds the incoming file (the data
+	// directory).
+	Restore         func(ctx context.Context, src io.ReadSeeker, o backup.Opener) (backup.Summary, error)
+	RestoreSpoolDir string
 }
 
 // OwnSignals are the signals of this node that GetStatus reports (ADR 0025).
@@ -114,6 +122,9 @@ type OwnSignals struct {
 	Checkpoint func() (index uint64, fingerprint string)
 	// ProbeSessions returns the active probe sessions connected to this voter (ADR 0034).
 	ProbeSessions func() []*pb.ProbeSession
+	// MetricsImportPending reports that the cluster was restored from a backup
+	// with metrics and this node has not imported them (ADR 0038, point 5).
+	MetricsImportPending func(ctx context.Context) bool
 }
 
 var _ pb.ClusterServiceServer = (*Service)(nil)
@@ -452,7 +463,7 @@ func (s *Service) stillVoterMember(nodeID string) error {
 }
 
 // GetStatus reports this node's Raft state (ADR 0012 A3/A9).
-func (s *Service) GetStatus(context.Context, *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+func (s *Service) GetStatus(ctx context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
 	st := s.Node.Status()
 	var sc selfcheck.Status
 	if s.SelfCheck != nil {
@@ -466,6 +477,9 @@ func (s *Service) GetStatus(context.Context, *pb.GetStatusRequest) (*pb.GetStatu
 		SsrfProtection: proto.Bool(s.SSRFProtection),
 	}
 	s.Own.fill(out)
+	if s.Own.MetricsImportPending != nil {
+		out.MetricsImportPending = s.Own.MetricsImportPending(ctx)
+	}
 	return out, nil
 }
 

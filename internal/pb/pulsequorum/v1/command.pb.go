@@ -197,6 +197,55 @@ func (NodeInfo_Role) EnumDescriptor() ([]byte, []int) {
 	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{17, 0}
 }
 
+type RecordBackup_Kind int32
+
+const (
+	RecordBackup_KIND_UNSPECIFIED RecordBackup_Kind = 0
+	RecordBackup_KIND_EXPORT      RecordBackup_Kind = 1
+	RecordBackup_KIND_RESTORE     RecordBackup_Kind = 2
+)
+
+// Enum value maps for RecordBackup_Kind.
+var (
+	RecordBackup_Kind_name = map[int32]string{
+		0: "KIND_UNSPECIFIED",
+		1: "KIND_EXPORT",
+		2: "KIND_RESTORE",
+	}
+	RecordBackup_Kind_value = map[string]int32{
+		"KIND_UNSPECIFIED": 0,
+		"KIND_EXPORT":      1,
+		"KIND_RESTORE":     2,
+	}
+)
+
+func (x RecordBackup_Kind) Enum() *RecordBackup_Kind {
+	p := new(RecordBackup_Kind)
+	*p = x
+	return p
+}
+
+func (x RecordBackup_Kind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RecordBackup_Kind) Descriptor() protoreflect.EnumDescriptor {
+	return file_pulsequorum_v1_command_proto_enumTypes[3].Descriptor()
+}
+
+func (RecordBackup_Kind) Type() protoreflect.EnumType {
+	return &file_pulsequorum_v1_command_proto_enumTypes[3]
+}
+
+func (x RecordBackup_Kind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RecordBackup_Kind.Descriptor instead.
+func (RecordBackup_Kind) EnumDescriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{43, 0}
+}
+
 // Command is the envelope of every Raft log entry (ADR 0005). The leader fills
 // issued_at_ms and all new IDs before proposing, so FSM.Apply never reads the
 // clock or a random source (FA-CLU-07).
@@ -254,6 +303,7 @@ type Command struct {
 	//	*Command_Batch
 	//	*Command_RegisterProbe
 	//	*Command_SetProbeAlert
+	//	*Command_RecordBackup
 	Payload       isCommand_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -653,6 +703,15 @@ func (x *Command) GetSetProbeAlert() *SetProbeAlert {
 	return nil
 }
 
+func (x *Command) GetRecordBackup() *RecordBackup {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_RecordBackup); ok {
+			return x.RecordBackup
+		}
+	}
+	return nil
+}
+
 type isCommand_Payload interface {
 	isCommand_Payload()
 }
@@ -798,6 +857,11 @@ type Command_SetProbeAlert struct {
 	SetProbeAlert *SetProbeAlert `protobuf:"bytes,46,opt,name=set_probe_alert,json=setProbeAlert,proto3,oneof"`
 }
 
+type Command_RecordBackup struct {
+	// Platform backup records (ADR 0038, command level 12).
+	RecordBackup *RecordBackup `protobuf:"bytes,47,opt,name=record_backup,json=recordBackup,proto3,oneof"`
+}
+
 func (*Command_PutEntity) isCommand_Payload() {}
 
 func (*Command_DeleteEntity) isCommand_Payload() {}
@@ -867,6 +931,8 @@ func (*Command_Batch) isCommand_Payload() {}
 func (*Command_RegisterProbe) isCommand_Payload() {}
 
 func (*Command_SetProbeAlert) isCommand_Payload() {}
+
+func (*Command_RecordBackup) isCommand_Payload() {}
 
 // Actor is who caused a command (audit log, FA-DAT-01).
 type Actor struct {
@@ -3698,11 +3764,123 @@ func (x *SetProbeAlert) GetSenderNodeId() string {
 	return ""
 }
 
+// RecordBackup writes the audit entry of a backup export or restore (ADR 0038).
+// It changes no other table. The actor is a signed-in platform admin or the
+// local CLI; the recipient fingerprints and the scope are recorded in the
+// command, never secrets. Exactly one of recipient_fingerprints and passphrase
+// is set.
+type RecordBackup struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Unique ID of the backup, the UUIDv7 of its header.
+	BackupId string            `protobuf:"bytes,1,opt,name=backup_id,json=backupId,proto3" json:"backup_id,omitempty"`
+	Kind     RecordBackup_Kind `protobuf:"varint,2,opt,name=kind,proto3,enum=pulsequorum.v1.RecordBackup_Kind" json:"kind,omitempty"`
+	// X25519 recipients of the age envelope, as lowercase hex fingerprints. Empty for a passphrase backup.
+	RecipientFingerprints []string `protobuf:"bytes,3,rep,name=recipient_fingerprints,json=recipientFingerprints,proto3" json:"recipient_fingerprints,omitempty"`
+	// Whether the backup includes the metrics data (--metrics).
+	Metrics bool `protobuf:"varint,4,opt,name=metrics,proto3" json:"metrics,omitempty"`
+	// Start of the metrics window in UTC milliseconds, 0 without metrics.
+	MetricsFromMs int64 `protobuf:"varint,5,opt,name=metrics_from_ms,json=metricsFromMs,proto3" json:"metrics_from_ms,omitempty"`
+	// Raft applied index of the state the backup holds.
+	SourceAppliedIndex uint64 `protobuf:"varint,6,opt,name=source_applied_index,json=sourceAppliedIndex,proto3" json:"source_applied_index,omitempty"`
+	// Node that exported the backup or ran the restore.
+	SourceNode string `protobuf:"bytes,7,opt,name=source_node,json=sourceNode,proto3" json:"source_node,omitempty"`
+	// Whether the backup is encrypted with a passphrase instead of recipients.
+	Passphrase    bool `protobuf:"varint,8,opt,name=passphrase,proto3" json:"passphrase,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordBackup) Reset() {
+	*x = RecordBackup{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[43]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordBackup) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordBackup) ProtoMessage() {}
+
+func (x *RecordBackup) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[43]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordBackup.ProtoReflect.Descriptor instead.
+func (*RecordBackup) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{43}
+}
+
+func (x *RecordBackup) GetBackupId() string {
+	if x != nil {
+		return x.BackupId
+	}
+	return ""
+}
+
+func (x *RecordBackup) GetKind() RecordBackup_Kind {
+	if x != nil {
+		return x.Kind
+	}
+	return RecordBackup_KIND_UNSPECIFIED
+}
+
+func (x *RecordBackup) GetRecipientFingerprints() []string {
+	if x != nil {
+		return x.RecipientFingerprints
+	}
+	return nil
+}
+
+func (x *RecordBackup) GetMetrics() bool {
+	if x != nil {
+		return x.Metrics
+	}
+	return false
+}
+
+func (x *RecordBackup) GetMetricsFromMs() int64 {
+	if x != nil {
+		return x.MetricsFromMs
+	}
+	return 0
+}
+
+func (x *RecordBackup) GetSourceAppliedIndex() uint64 {
+	if x != nil {
+		return x.SourceAppliedIndex
+	}
+	return 0
+}
+
+func (x *RecordBackup) GetSourceNode() string {
+	if x != nil {
+		return x.SourceNode
+	}
+	return ""
+}
+
+func (x *RecordBackup) GetPassphrase() bool {
+	if x != nil {
+		return x.Passphrase
+	}
+	return false
+}
+
 var File_pulsequorum_v1_command_proto protoreflect.FileDescriptor
 
 const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\n" +
-	"\x1cpulsequorum/v1/command.proto\x12\x0epulsequorum.v1\x1a\x1epulsequorum/v1/heartbeat.proto\"\xa2\x16\n" +
+	"\x1cpulsequorum/v1/command.proto\x12\x0epulsequorum.v1\x1a\x1epulsequorum/v1/heartbeat.proto\"\xe7\x16\n" +
 	"\aCommand\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1d\n" +
 	"\n" +
@@ -3753,7 +3931,8 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"pruneAudit\x12-\n" +
 	"\x05batch\x18, \x01(\v2\x15.pulsequorum.v1.BatchH\x00R\x05batch\x12F\n" +
 	"\x0eregister_probe\x18- \x01(\v2\x1d.pulsequorum.v1.RegisterProbeH\x00R\rregisterProbe\x12G\n" +
-	"\x0fset_probe_alert\x18. \x01(\v2\x1d.pulsequorum.v1.SetProbeAlertH\x00R\rsetProbeAlertB\t\n" +
+	"\x0fset_probe_alert\x18. \x01(\v2\x1d.pulsequorum.v1.SetProbeAlertH\x00R\rsetProbeAlert\x12C\n" +
+	"\rrecord_backup\x18/ \x01(\v2\x1c.pulsequorum.v1.RecordBackupH\x00R\frecordBackupB\t\n" +
 	"\apayloadJ\x04\b\r\x10\x0eJ\x04\b\x0e\x10\x0f\"\xad\x01\n" +
 	"\x05Actor\x12.\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1a.pulsequorum.v1.Actor.KindR\x04kind\x12\x0e\n" +
@@ -3987,7 +4166,23 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\rSetProbeAlert\x12\x19\n" +
 	"\bprobe_id\x18\x01 \x01(\tR\aprobeId\x12\x16\n" +
 	"\x06active\x18\x02 \x01(\bR\x06active\x12$\n" +
-	"\x0esender_node_id\x18\x03 \x01(\tR\fsenderNodeId*\xab\x02\n" +
+	"\x0esender_node_id\x18\x03 \x01(\tR\fsenderNodeId\"\x8f\x03\n" +
+	"\fRecordBackup\x12\x1b\n" +
+	"\tbackup_id\x18\x01 \x01(\tR\bbackupId\x125\n" +
+	"\x04kind\x18\x02 \x01(\x0e2!.pulsequorum.v1.RecordBackup.KindR\x04kind\x125\n" +
+	"\x16recipient_fingerprints\x18\x03 \x03(\tR\x15recipientFingerprints\x12\x18\n" +
+	"\ametrics\x18\x04 \x01(\bR\ametrics\x12&\n" +
+	"\x0fmetrics_from_ms\x18\x05 \x01(\x03R\rmetricsFromMs\x120\n" +
+	"\x14source_applied_index\x18\x06 \x01(\x04R\x12sourceAppliedIndex\x12\x1f\n" +
+	"\vsource_node\x18\a \x01(\tR\n" +
+	"sourceNode\x12\x1e\n" +
+	"\n" +
+	"passphrase\x18\b \x01(\bR\n" +
+	"passphrase\"?\n" +
+	"\x04Kind\x12\x14\n" +
+	"\x10KIND_UNSPECIFIED\x10\x00\x12\x0f\n" +
+	"\vKIND_EXPORT\x10\x01\x12\x10\n" +
+	"\fKIND_RESTORE\x10\x02*\xab\x02\n" +
 	"\n" +
 	"EntityKind\x12\x1b\n" +
 	"\x17ENTITY_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
@@ -4013,115 +4208,119 @@ func file_pulsequorum_v1_command_proto_rawDescGZIP() []byte {
 	return file_pulsequorum_v1_command_proto_rawDescData
 }
 
-var file_pulsequorum_v1_command_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_pulsequorum_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 44)
+var file_pulsequorum_v1_command_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
+var file_pulsequorum_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 45)
 var file_pulsequorum_v1_command_proto_goTypes = []any{
 	(EntityKind)(0),                  // 0: pulsequorum.v1.EntityKind
 	(Actor_Kind)(0),                  // 1: pulsequorum.v1.Actor.Kind
 	(NodeInfo_Role)(0),               // 2: pulsequorum.v1.NodeInfo.Role
-	(*Command)(nil),                  // 3: pulsequorum.v1.Command
-	(*Actor)(nil),                    // 4: pulsequorum.v1.Actor
-	(*PutEntity)(nil),                // 5: pulsequorum.v1.PutEntity
-	(*DeleteEntity)(nil),             // 6: pulsequorum.v1.DeleteEntity
-	(*SetMonitorState)(nil),          // 7: pulsequorum.v1.SetMonitorState
-	(*IncidentStart)(nil),            // 8: pulsequorum.v1.IncidentStart
-	(*EnqueueAlert)(nil),             // 9: pulsequorum.v1.EnqueueAlert
-	(*AckAlertDelivery)(nil),         // 10: pulsequorum.v1.AckAlertDelivery
-	(*CreateSession)(nil),            // 11: pulsequorum.v1.CreateSession
-	(*RotateSession)(nil),            // 12: pulsequorum.v1.RotateSession
-	(*RevokeSessions)(nil),           // 13: pulsequorum.v1.RevokeSessions
-	(*RegisterNode)(nil),             // 14: pulsequorum.v1.RegisterNode
-	(*RegisterProbe)(nil),            // 15: pulsequorum.v1.RegisterProbe
-	(*SetNodeHealth)(nil),            // 16: pulsequorum.v1.SetNodeHealth
-	(*SetNodeConnectivity)(nil),      // 17: pulsequorum.v1.SetNodeConnectivity
-	(*SetFeatureLevel)(nil),          // 18: pulsequorum.v1.SetFeatureLevel
-	(*ClearMonitorFlapping)(nil),     // 19: pulsequorum.v1.ClearMonitorFlapping
-	(*NodeInfo)(nil),                 // 20: pulsequorum.v1.NodeInfo
-	(*RedeemJoinToken)(nil),          // 21: pulsequorum.v1.RedeemJoinToken
-	(*RevokeCertificate)(nil),        // 22: pulsequorum.v1.RevokeCertificate
-	(*RevokeNode)(nil),               // 23: pulsequorum.v1.RevokeNode
-	(*ReportDegradedAlerts)(nil),     // 24: pulsequorum.v1.ReportDegradedAlerts
-	(*DegradedAlertEntry)(nil),       // 25: pulsequorum.v1.DegradedAlertEntry
-	(*ResolveUnconfirmedAlerts)(nil), // 26: pulsequorum.v1.ResolveUnconfirmedAlerts
-	(*UnconfirmedVerdict)(nil),       // 27: pulsequorum.v1.UnconfirmedVerdict
-	(*RecordMonitorHistory)(nil),     // 28: pulsequorum.v1.RecordMonitorHistory
-	(*HistoryEntry)(nil),             // 29: pulsequorum.v1.HistoryEntry
-	(*SetSystemAlert)(nil),           // 30: pulsequorum.v1.SetSystemAlert
-	(*RecordIncarnation)(nil),        // 31: pulsequorum.v1.RecordIncarnation
-	(*Checkpoint)(nil),               // 32: pulsequorum.v1.Checkpoint
-	(*BindTenantOrg)(nil),            // 33: pulsequorum.v1.BindTenantOrg
-	(*CreateTenant)(nil),             // 34: pulsequorum.v1.CreateTenant
-	(*UpdateTenant)(nil),             // 35: pulsequorum.v1.UpdateTenant
-	(*SetTenantSuspended)(nil),       // 36: pulsequorum.v1.SetTenantSuspended
-	(*DeleteTenant)(nil),             // 37: pulsequorum.v1.DeleteTenant
-	(*PutPlan)(nil),                  // 38: pulsequorum.v1.PutPlan
-	(*DeletePlan)(nil),               // 39: pulsequorum.v1.DeletePlan
-	(*CreateAPIToken)(nil),           // 40: pulsequorum.v1.CreateAPIToken
-	(*RevokeAPIToken)(nil),           // 41: pulsequorum.v1.RevokeAPIToken
-	(*PruneAudit)(nil),               // 42: pulsequorum.v1.PruneAudit
-	(*Batch)(nil),                    // 43: pulsequorum.v1.Batch
-	(*BatchOp)(nil),                  // 44: pulsequorum.v1.BatchOp
-	(*SetProbeAlert)(nil),            // 45: pulsequorum.v1.SetProbeAlert
-	nil,                              // 46: pulsequorum.v1.NodeInfo.LabelsEntry
-	(ErrorClass)(0),                  // 47: pulsequorum.v1.ErrorClass
+	(RecordBackup_Kind)(0),           // 3: pulsequorum.v1.RecordBackup.Kind
+	(*Command)(nil),                  // 4: pulsequorum.v1.Command
+	(*Actor)(nil),                    // 5: pulsequorum.v1.Actor
+	(*PutEntity)(nil),                // 6: pulsequorum.v1.PutEntity
+	(*DeleteEntity)(nil),             // 7: pulsequorum.v1.DeleteEntity
+	(*SetMonitorState)(nil),          // 8: pulsequorum.v1.SetMonitorState
+	(*IncidentStart)(nil),            // 9: pulsequorum.v1.IncidentStart
+	(*EnqueueAlert)(nil),             // 10: pulsequorum.v1.EnqueueAlert
+	(*AckAlertDelivery)(nil),         // 11: pulsequorum.v1.AckAlertDelivery
+	(*CreateSession)(nil),            // 12: pulsequorum.v1.CreateSession
+	(*RotateSession)(nil),            // 13: pulsequorum.v1.RotateSession
+	(*RevokeSessions)(nil),           // 14: pulsequorum.v1.RevokeSessions
+	(*RegisterNode)(nil),             // 15: pulsequorum.v1.RegisterNode
+	(*RegisterProbe)(nil),            // 16: pulsequorum.v1.RegisterProbe
+	(*SetNodeHealth)(nil),            // 17: pulsequorum.v1.SetNodeHealth
+	(*SetNodeConnectivity)(nil),      // 18: pulsequorum.v1.SetNodeConnectivity
+	(*SetFeatureLevel)(nil),          // 19: pulsequorum.v1.SetFeatureLevel
+	(*ClearMonitorFlapping)(nil),     // 20: pulsequorum.v1.ClearMonitorFlapping
+	(*NodeInfo)(nil),                 // 21: pulsequorum.v1.NodeInfo
+	(*RedeemJoinToken)(nil),          // 22: pulsequorum.v1.RedeemJoinToken
+	(*RevokeCertificate)(nil),        // 23: pulsequorum.v1.RevokeCertificate
+	(*RevokeNode)(nil),               // 24: pulsequorum.v1.RevokeNode
+	(*ReportDegradedAlerts)(nil),     // 25: pulsequorum.v1.ReportDegradedAlerts
+	(*DegradedAlertEntry)(nil),       // 26: pulsequorum.v1.DegradedAlertEntry
+	(*ResolveUnconfirmedAlerts)(nil), // 27: pulsequorum.v1.ResolveUnconfirmedAlerts
+	(*UnconfirmedVerdict)(nil),       // 28: pulsequorum.v1.UnconfirmedVerdict
+	(*RecordMonitorHistory)(nil),     // 29: pulsequorum.v1.RecordMonitorHistory
+	(*HistoryEntry)(nil),             // 30: pulsequorum.v1.HistoryEntry
+	(*SetSystemAlert)(nil),           // 31: pulsequorum.v1.SetSystemAlert
+	(*RecordIncarnation)(nil),        // 32: pulsequorum.v1.RecordIncarnation
+	(*Checkpoint)(nil),               // 33: pulsequorum.v1.Checkpoint
+	(*BindTenantOrg)(nil),            // 34: pulsequorum.v1.BindTenantOrg
+	(*CreateTenant)(nil),             // 35: pulsequorum.v1.CreateTenant
+	(*UpdateTenant)(nil),             // 36: pulsequorum.v1.UpdateTenant
+	(*SetTenantSuspended)(nil),       // 37: pulsequorum.v1.SetTenantSuspended
+	(*DeleteTenant)(nil),             // 38: pulsequorum.v1.DeleteTenant
+	(*PutPlan)(nil),                  // 39: pulsequorum.v1.PutPlan
+	(*DeletePlan)(nil),               // 40: pulsequorum.v1.DeletePlan
+	(*CreateAPIToken)(nil),           // 41: pulsequorum.v1.CreateAPIToken
+	(*RevokeAPIToken)(nil),           // 42: pulsequorum.v1.RevokeAPIToken
+	(*PruneAudit)(nil),               // 43: pulsequorum.v1.PruneAudit
+	(*Batch)(nil),                    // 44: pulsequorum.v1.Batch
+	(*BatchOp)(nil),                  // 45: pulsequorum.v1.BatchOp
+	(*SetProbeAlert)(nil),            // 46: pulsequorum.v1.SetProbeAlert
+	(*RecordBackup)(nil),             // 47: pulsequorum.v1.RecordBackup
+	nil,                              // 48: pulsequorum.v1.NodeInfo.LabelsEntry
+	(ErrorClass)(0),                  // 49: pulsequorum.v1.ErrorClass
 }
 var file_pulsequorum_v1_command_proto_depIdxs = []int32{
-	4,  // 0: pulsequorum.v1.Command.actor:type_name -> pulsequorum.v1.Actor
-	5,  // 1: pulsequorum.v1.Command.put_entity:type_name -> pulsequorum.v1.PutEntity
-	6,  // 2: pulsequorum.v1.Command.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
-	7,  // 3: pulsequorum.v1.Command.set_monitor_state:type_name -> pulsequorum.v1.SetMonitorState
-	9,  // 4: pulsequorum.v1.Command.enqueue_alert:type_name -> pulsequorum.v1.EnqueueAlert
-	10, // 5: pulsequorum.v1.Command.ack_alert_delivery:type_name -> pulsequorum.v1.AckAlertDelivery
-	14, // 6: pulsequorum.v1.Command.register_node:type_name -> pulsequorum.v1.RegisterNode
-	18, // 7: pulsequorum.v1.Command.set_feature_level:type_name -> pulsequorum.v1.SetFeatureLevel
-	11, // 8: pulsequorum.v1.Command.create_session:type_name -> pulsequorum.v1.CreateSession
-	12, // 9: pulsequorum.v1.Command.rotate_session:type_name -> pulsequorum.v1.RotateSession
-	13, // 10: pulsequorum.v1.Command.revoke_sessions:type_name -> pulsequorum.v1.RevokeSessions
-	21, // 11: pulsequorum.v1.Command.redeem_join_token:type_name -> pulsequorum.v1.RedeemJoinToken
-	22, // 12: pulsequorum.v1.Command.revoke_certificate:type_name -> pulsequorum.v1.RevokeCertificate
-	23, // 13: pulsequorum.v1.Command.revoke_node:type_name -> pulsequorum.v1.RevokeNode
-	16, // 14: pulsequorum.v1.Command.set_node_health:type_name -> pulsequorum.v1.SetNodeHealth
-	17, // 15: pulsequorum.v1.Command.set_node_connectivity:type_name -> pulsequorum.v1.SetNodeConnectivity
-	19, // 16: pulsequorum.v1.Command.clear_monitor_flapping:type_name -> pulsequorum.v1.ClearMonitorFlapping
-	24, // 17: pulsequorum.v1.Command.report_degraded_alerts:type_name -> pulsequorum.v1.ReportDegradedAlerts
-	26, // 18: pulsequorum.v1.Command.resolve_unconfirmed_alerts:type_name -> pulsequorum.v1.ResolveUnconfirmedAlerts
-	28, // 19: pulsequorum.v1.Command.record_monitor_history:type_name -> pulsequorum.v1.RecordMonitorHistory
-	30, // 20: pulsequorum.v1.Command.set_system_alert:type_name -> pulsequorum.v1.SetSystemAlert
-	31, // 21: pulsequorum.v1.Command.record_incarnation:type_name -> pulsequorum.v1.RecordIncarnation
-	32, // 22: pulsequorum.v1.Command.checkpoint:type_name -> pulsequorum.v1.Checkpoint
-	33, // 23: pulsequorum.v1.Command.bind_tenant_org:type_name -> pulsequorum.v1.BindTenantOrg
-	34, // 24: pulsequorum.v1.Command.create_tenant:type_name -> pulsequorum.v1.CreateTenant
-	35, // 25: pulsequorum.v1.Command.update_tenant:type_name -> pulsequorum.v1.UpdateTenant
-	36, // 26: pulsequorum.v1.Command.set_tenant_suspended:type_name -> pulsequorum.v1.SetTenantSuspended
-	37, // 27: pulsequorum.v1.Command.delete_tenant:type_name -> pulsequorum.v1.DeleteTenant
-	38, // 28: pulsequorum.v1.Command.put_plan:type_name -> pulsequorum.v1.PutPlan
-	39, // 29: pulsequorum.v1.Command.delete_plan:type_name -> pulsequorum.v1.DeletePlan
-	40, // 30: pulsequorum.v1.Command.create_api_token:type_name -> pulsequorum.v1.CreateAPIToken
-	41, // 31: pulsequorum.v1.Command.revoke_api_token:type_name -> pulsequorum.v1.RevokeAPIToken
-	42, // 32: pulsequorum.v1.Command.prune_audit:type_name -> pulsequorum.v1.PruneAudit
-	43, // 33: pulsequorum.v1.Command.batch:type_name -> pulsequorum.v1.Batch
-	15, // 34: pulsequorum.v1.Command.register_probe:type_name -> pulsequorum.v1.RegisterProbe
-	45, // 35: pulsequorum.v1.Command.set_probe_alert:type_name -> pulsequorum.v1.SetProbeAlert
-	1,  // 36: pulsequorum.v1.Actor.kind:type_name -> pulsequorum.v1.Actor.Kind
-	0,  // 37: pulsequorum.v1.PutEntity.kind:type_name -> pulsequorum.v1.EntityKind
-	0,  // 38: pulsequorum.v1.DeleteEntity.kind:type_name -> pulsequorum.v1.EntityKind
-	8,  // 39: pulsequorum.v1.SetMonitorState.incident:type_name -> pulsequorum.v1.IncidentStart
-	47, // 40: pulsequorum.v1.IncidentStart.error_class:type_name -> pulsequorum.v1.ErrorClass
-	20, // 41: pulsequorum.v1.RegisterNode.node:type_name -> pulsequorum.v1.NodeInfo
-	20, // 42: pulsequorum.v1.RegisterProbe.node:type_name -> pulsequorum.v1.NodeInfo
-	2,  // 43: pulsequorum.v1.NodeInfo.role:type_name -> pulsequorum.v1.NodeInfo.Role
-	46, // 44: pulsequorum.v1.NodeInfo.labels:type_name -> pulsequorum.v1.NodeInfo.LabelsEntry
-	25, // 45: pulsequorum.v1.ReportDegradedAlerts.entries:type_name -> pulsequorum.v1.DegradedAlertEntry
-	27, // 46: pulsequorum.v1.ResolveUnconfirmedAlerts.verdicts:type_name -> pulsequorum.v1.UnconfirmedVerdict
-	29, // 47: pulsequorum.v1.RecordMonitorHistory.entries:type_name -> pulsequorum.v1.HistoryEntry
-	44, // 48: pulsequorum.v1.Batch.ops:type_name -> pulsequorum.v1.BatchOp
-	5,  // 49: pulsequorum.v1.BatchOp.put_entity:type_name -> pulsequorum.v1.PutEntity
-	6,  // 50: pulsequorum.v1.BatchOp.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
-	51, // [51:51] is the sub-list for method output_type
-	51, // [51:51] is the sub-list for method input_type
-	51, // [51:51] is the sub-list for extension type_name
-	51, // [51:51] is the sub-list for extension extendee
-	0,  // [0:51] is the sub-list for field type_name
+	5,  // 0: pulsequorum.v1.Command.actor:type_name -> pulsequorum.v1.Actor
+	6,  // 1: pulsequorum.v1.Command.put_entity:type_name -> pulsequorum.v1.PutEntity
+	7,  // 2: pulsequorum.v1.Command.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
+	8,  // 3: pulsequorum.v1.Command.set_monitor_state:type_name -> pulsequorum.v1.SetMonitorState
+	10, // 4: pulsequorum.v1.Command.enqueue_alert:type_name -> pulsequorum.v1.EnqueueAlert
+	11, // 5: pulsequorum.v1.Command.ack_alert_delivery:type_name -> pulsequorum.v1.AckAlertDelivery
+	15, // 6: pulsequorum.v1.Command.register_node:type_name -> pulsequorum.v1.RegisterNode
+	19, // 7: pulsequorum.v1.Command.set_feature_level:type_name -> pulsequorum.v1.SetFeatureLevel
+	12, // 8: pulsequorum.v1.Command.create_session:type_name -> pulsequorum.v1.CreateSession
+	13, // 9: pulsequorum.v1.Command.rotate_session:type_name -> pulsequorum.v1.RotateSession
+	14, // 10: pulsequorum.v1.Command.revoke_sessions:type_name -> pulsequorum.v1.RevokeSessions
+	22, // 11: pulsequorum.v1.Command.redeem_join_token:type_name -> pulsequorum.v1.RedeemJoinToken
+	23, // 12: pulsequorum.v1.Command.revoke_certificate:type_name -> pulsequorum.v1.RevokeCertificate
+	24, // 13: pulsequorum.v1.Command.revoke_node:type_name -> pulsequorum.v1.RevokeNode
+	17, // 14: pulsequorum.v1.Command.set_node_health:type_name -> pulsequorum.v1.SetNodeHealth
+	18, // 15: pulsequorum.v1.Command.set_node_connectivity:type_name -> pulsequorum.v1.SetNodeConnectivity
+	20, // 16: pulsequorum.v1.Command.clear_monitor_flapping:type_name -> pulsequorum.v1.ClearMonitorFlapping
+	25, // 17: pulsequorum.v1.Command.report_degraded_alerts:type_name -> pulsequorum.v1.ReportDegradedAlerts
+	27, // 18: pulsequorum.v1.Command.resolve_unconfirmed_alerts:type_name -> pulsequorum.v1.ResolveUnconfirmedAlerts
+	29, // 19: pulsequorum.v1.Command.record_monitor_history:type_name -> pulsequorum.v1.RecordMonitorHistory
+	31, // 20: pulsequorum.v1.Command.set_system_alert:type_name -> pulsequorum.v1.SetSystemAlert
+	32, // 21: pulsequorum.v1.Command.record_incarnation:type_name -> pulsequorum.v1.RecordIncarnation
+	33, // 22: pulsequorum.v1.Command.checkpoint:type_name -> pulsequorum.v1.Checkpoint
+	34, // 23: pulsequorum.v1.Command.bind_tenant_org:type_name -> pulsequorum.v1.BindTenantOrg
+	35, // 24: pulsequorum.v1.Command.create_tenant:type_name -> pulsequorum.v1.CreateTenant
+	36, // 25: pulsequorum.v1.Command.update_tenant:type_name -> pulsequorum.v1.UpdateTenant
+	37, // 26: pulsequorum.v1.Command.set_tenant_suspended:type_name -> pulsequorum.v1.SetTenantSuspended
+	38, // 27: pulsequorum.v1.Command.delete_tenant:type_name -> pulsequorum.v1.DeleteTenant
+	39, // 28: pulsequorum.v1.Command.put_plan:type_name -> pulsequorum.v1.PutPlan
+	40, // 29: pulsequorum.v1.Command.delete_plan:type_name -> pulsequorum.v1.DeletePlan
+	41, // 30: pulsequorum.v1.Command.create_api_token:type_name -> pulsequorum.v1.CreateAPIToken
+	42, // 31: pulsequorum.v1.Command.revoke_api_token:type_name -> pulsequorum.v1.RevokeAPIToken
+	43, // 32: pulsequorum.v1.Command.prune_audit:type_name -> pulsequorum.v1.PruneAudit
+	44, // 33: pulsequorum.v1.Command.batch:type_name -> pulsequorum.v1.Batch
+	16, // 34: pulsequorum.v1.Command.register_probe:type_name -> pulsequorum.v1.RegisterProbe
+	46, // 35: pulsequorum.v1.Command.set_probe_alert:type_name -> pulsequorum.v1.SetProbeAlert
+	47, // 36: pulsequorum.v1.Command.record_backup:type_name -> pulsequorum.v1.RecordBackup
+	1,  // 37: pulsequorum.v1.Actor.kind:type_name -> pulsequorum.v1.Actor.Kind
+	0,  // 38: pulsequorum.v1.PutEntity.kind:type_name -> pulsequorum.v1.EntityKind
+	0,  // 39: pulsequorum.v1.DeleteEntity.kind:type_name -> pulsequorum.v1.EntityKind
+	9,  // 40: pulsequorum.v1.SetMonitorState.incident:type_name -> pulsequorum.v1.IncidentStart
+	49, // 41: pulsequorum.v1.IncidentStart.error_class:type_name -> pulsequorum.v1.ErrorClass
+	21, // 42: pulsequorum.v1.RegisterNode.node:type_name -> pulsequorum.v1.NodeInfo
+	21, // 43: pulsequorum.v1.RegisterProbe.node:type_name -> pulsequorum.v1.NodeInfo
+	2,  // 44: pulsequorum.v1.NodeInfo.role:type_name -> pulsequorum.v1.NodeInfo.Role
+	48, // 45: pulsequorum.v1.NodeInfo.labels:type_name -> pulsequorum.v1.NodeInfo.LabelsEntry
+	26, // 46: pulsequorum.v1.ReportDegradedAlerts.entries:type_name -> pulsequorum.v1.DegradedAlertEntry
+	28, // 47: pulsequorum.v1.ResolveUnconfirmedAlerts.verdicts:type_name -> pulsequorum.v1.UnconfirmedVerdict
+	30, // 48: pulsequorum.v1.RecordMonitorHistory.entries:type_name -> pulsequorum.v1.HistoryEntry
+	45, // 49: pulsequorum.v1.Batch.ops:type_name -> pulsequorum.v1.BatchOp
+	6,  // 50: pulsequorum.v1.BatchOp.put_entity:type_name -> pulsequorum.v1.PutEntity
+	7,  // 51: pulsequorum.v1.BatchOp.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
+	3,  // 52: pulsequorum.v1.RecordBackup.kind:type_name -> pulsequorum.v1.RecordBackup.Kind
+	53, // [53:53] is the sub-list for method output_type
+	53, // [53:53] is the sub-list for method input_type
+	53, // [53:53] is the sub-list for extension type_name
+	53, // [53:53] is the sub-list for extension extendee
+	0,  // [0:53] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_command_proto_init() }
@@ -4166,6 +4365,7 @@ func file_pulsequorum_v1_command_proto_init() {
 		(*Command_Batch)(nil),
 		(*Command_RegisterProbe)(nil),
 		(*Command_SetProbeAlert)(nil),
+		(*Command_RecordBackup)(nil),
 	}
 	file_pulsequorum_v1_command_proto_msgTypes[32].OneofWrappers = []any{}
 	file_pulsequorum_v1_command_proto_msgTypes[41].OneofWrappers = []any{
@@ -4177,8 +4377,8 @@ func file_pulsequorum_v1_command_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pulsequorum_v1_command_proto_rawDesc), len(file_pulsequorum_v1_command_proto_rawDesc)),
-			NumEnums:      3,
-			NumMessages:   44,
+			NumEnums:      4,
+			NumMessages:   45,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

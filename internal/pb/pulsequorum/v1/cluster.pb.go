@@ -510,8 +510,11 @@ type GetStatusResponse struct {
 	SsrfProtection *bool `protobuf:"varint,21,opt,name=ssrf_protection,json=ssrfProtection,proto3,oneof" json:"ssrf_protection,omitempty"`
 	// Live probe sessions connected to this voter (ADR 0034).
 	ProbeSessions []*ProbeSession `protobuf:"bytes,22,rep,name=probe_sessions,json=probeSessions,proto3" json:"probe_sessions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The cluster was restored from a backup with metrics and this node has not
+	// imported them yet (ADR 0038, point 5). Absent reads as false.
+	MetricsImportPending bool `protobuf:"varint,23,opt,name=metrics_import_pending,json=metricsImportPending,proto3" json:"metrics_import_pending,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetStatusResponse) Reset() {
@@ -696,6 +699,13 @@ func (x *GetStatusResponse) GetProbeSessions() []*ProbeSession {
 		return x.ProbeSessions
 	}
 	return nil
+}
+
+func (x *GetStatusResponse) GetMetricsImportPending() bool {
+	if x != nil {
+		return x.MetricsImportPending
+	}
+	return false
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -884,6 +894,239 @@ func (x *RemoveNodeResponse) GetErrorMessage() string {
 	return ""
 }
 
+type RestoreBackupRequest struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Part:
+	//
+	//	*RestoreBackupRequest_Start
+	//	*RestoreBackupRequest_Chunk
+	Part          isRestoreBackupRequest_Part `protobuf_oneof:"part"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreBackupRequest) Reset() {
+	*x = RestoreBackupRequest{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreBackupRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreBackupRequest) ProtoMessage() {}
+
+func (x *RestoreBackupRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreBackupRequest.ProtoReflect.Descriptor instead.
+func (*RestoreBackupRequest) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *RestoreBackupRequest) GetPart() isRestoreBackupRequest_Part {
+	if x != nil {
+		return x.Part
+	}
+	return nil
+}
+
+func (x *RestoreBackupRequest) GetStart() *RestoreBackupStart {
+	if x != nil {
+		if x, ok := x.Part.(*RestoreBackupRequest_Start); ok {
+			return x.Start
+		}
+	}
+	return nil
+}
+
+func (x *RestoreBackupRequest) GetChunk() []byte {
+	if x != nil {
+		if x, ok := x.Part.(*RestoreBackupRequest_Chunk); ok {
+			return x.Chunk
+		}
+	}
+	return nil
+}
+
+type isRestoreBackupRequest_Part interface {
+	isRestoreBackupRequest_Part()
+}
+
+type RestoreBackupRequest_Start struct {
+	Start *RestoreBackupStart `protobuf:"bytes,1,opt,name=start,proto3,oneof"`
+}
+
+type RestoreBackupRequest_Chunk struct {
+	Chunk []byte `protobuf:"bytes,2,opt,name=chunk,proto3,oneof"`
+}
+
+func (*RestoreBackupRequest_Start) isRestoreBackupRequest_Part() {}
+
+func (*RestoreBackupRequest_Chunk) isRestoreBackupRequest_Part() {}
+
+type RestoreBackupStart struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Types that are valid to be assigned to Key:
+	//
+	//	*RestoreBackupStart_Identity
+	//	*RestoreBackupStart_Passphrase
+	Key           isRestoreBackupStart_Key `protobuf_oneof:"key"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreBackupStart) Reset() {
+	*x = RestoreBackupStart{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreBackupStart) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreBackupStart) ProtoMessage() {}
+
+func (x *RestoreBackupStart) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreBackupStart.ProtoReflect.Descriptor instead.
+func (*RestoreBackupStart) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RestoreBackupStart) GetKey() isRestoreBackupStart_Key {
+	if x != nil {
+		return x.Key
+	}
+	return nil
+}
+
+func (x *RestoreBackupStart) GetIdentity() []byte {
+	if x != nil {
+		if x, ok := x.Key.(*RestoreBackupStart_Identity); ok {
+			return x.Identity
+		}
+	}
+	return nil
+}
+
+func (x *RestoreBackupStart) GetPassphrase() string {
+	if x != nil {
+		if x, ok := x.Key.(*RestoreBackupStart_Passphrase); ok {
+			return x.Passphrase
+		}
+	}
+	return ""
+}
+
+type isRestoreBackupStart_Key interface {
+	isRestoreBackupStart_Key()
+}
+
+type RestoreBackupStart_Identity struct {
+	// Content of an age identity file.
+	Identity []byte `protobuf:"bytes,1,opt,name=identity,proto3,oneof"`
+}
+
+type RestoreBackupStart_Passphrase struct {
+	Passphrase string `protobuf:"bytes,2,opt,name=passphrase,proto3,oneof"`
+}
+
+func (*RestoreBackupStart_Identity) isRestoreBackupStart_Key() {}
+
+func (*RestoreBackupStart_Passphrase) isRestoreBackupStart_Key() {}
+
+type RestoreBackupResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	BackupId      string                 `protobuf:"bytes,1,opt,name=backup_id,json=backupId,proto3" json:"backup_id,omitempty"`
+	Counts        map[string]int64       `protobuf:"bytes,2,rep,name=counts,proto3" json:"counts,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value"`
+	AppliedIndex  uint64                 `protobuf:"varint,3,opt,name=applied_index,json=appliedIndex,proto3" json:"applied_index,omitempty"`
+	SourceNode    string                 `protobuf:"bytes,4,opt,name=source_node,json=sourceNode,proto3" json:"source_node,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RestoreBackupResponse) Reset() {
+	*x = RestoreBackupResponse{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RestoreBackupResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RestoreBackupResponse) ProtoMessage() {}
+
+func (x *RestoreBackupResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RestoreBackupResponse.ProtoReflect.Descriptor instead.
+func (*RestoreBackupResponse) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RestoreBackupResponse) GetBackupId() string {
+	if x != nil {
+		return x.BackupId
+	}
+	return ""
+}
+
+func (x *RestoreBackupResponse) GetCounts() map[string]int64 {
+	if x != nil {
+		return x.Counts
+	}
+	return nil
+}
+
+func (x *RestoreBackupResponse) GetAppliedIndex() uint64 {
+	if x != nil {
+		return x.AppliedIndex
+	}
+	return 0
+}
+
+func (x *RestoreBackupResponse) GetSourceNode() string {
+	if x != nil {
+		return x.SourceNode
+	}
+	return ""
+}
+
 var File_pulsequorum_v1_cluster_proto protoreflect.FileDescriptor
 
 const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
@@ -919,7 +1162,7 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x12\n" +
-	"\x10GetStatusRequest\"\xa8\a\n" +
+	"\x10GetStatusRequest\"\xde\a\n" +
 	"\x11GetStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -944,7 +1187,8 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\x11fingerprint_index\x18\x13 \x01(\x04R\x10fingerprintIndex\x12 \n" +
 	"\vfingerprint\x18\x14 \x01(\tR\vfingerprint\x12,\n" +
 	"\x0fssrf_protection\x18\x15 \x01(\bH\x00R\x0essrfProtection\x88\x01\x01\x12C\n" +
-	"\x0eprobe_sessions\x18\x16 \x03(\v2\x1c.pulsequorum.v1.ProbeSessionR\rprobeSessionsB\x12\n" +
+	"\x0eprobe_sessions\x18\x16 \x03(\v2\x1c.pulsequorum.v1.ProbeSessionR\rprobeSessions\x124\n" +
+	"\x16metrics_import_pending\x18\x17 \x01(\bR\x14metricsImportPendingB\x12\n" +
 	"\x10_ssrf_protection\"}\n" +
 	"\fProbeSession\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12,\n" +
@@ -959,14 +1203,34 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\awarning\x18\x02 \x01(\tR\awarning\x12\x1d\n" +
 	"\n" +
 	"error_code\x18\x03 \x01(\tR\terrorCode\x12#\n" +
-	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage2\xa7\x03\n" +
+	"\rerror_message\x18\x04 \x01(\tR\ferrorMessage\"r\n" +
+	"\x14RestoreBackupRequest\x12:\n" +
+	"\x05start\x18\x01 \x01(\v2\".pulsequorum.v1.RestoreBackupStartH\x00R\x05start\x12\x16\n" +
+	"\x05chunk\x18\x02 \x01(\fH\x00R\x05chunkB\x06\n" +
+	"\x04part\"[\n" +
+	"\x12RestoreBackupStart\x12\x1c\n" +
+	"\bidentity\x18\x01 \x01(\fH\x00R\bidentity\x12 \n" +
+	"\n" +
+	"passphrase\x18\x02 \x01(\tH\x00R\n" +
+	"passphraseB\x05\n" +
+	"\x03key\"\x80\x02\n" +
+	"\x15RestoreBackupResponse\x12\x1b\n" +
+	"\tbackup_id\x18\x01 \x01(\tR\bbackupId\x12I\n" +
+	"\x06counts\x18\x02 \x03(\v21.pulsequorum.v1.RestoreBackupResponse.CountsEntryR\x06counts\x12#\n" +
+	"\rapplied_index\x18\x03 \x01(\x04R\fappliedIndex\x12\x1f\n" +
+	"\vsource_node\x18\x04 \x01(\tR\n" +
+	"sourceNode\x1a9\n" +
+	"\vCountsEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x012\x87\x04\n" +
 	"\x0eClusterService\x12A\n" +
 	"\x04Join\x12\x1b.pulsequorum.v1.JoinRequest\x1a\x1c.pulsequorum.v1.JoinResponse\x12e\n" +
 	"\x10RenewCertificate\x12'.pulsequorum.v1.RenewCertificateRequest\x1a(.pulsequorum.v1.RenewCertificateResponse\x12D\n" +
 	"\x05Apply\x12\x1c.pulsequorum.v1.ApplyRequest\x1a\x1d.pulsequorum.v1.ApplyResponse\x12P\n" +
 	"\tGetStatus\x12 .pulsequorum.v1.GetStatusRequest\x1a!.pulsequorum.v1.GetStatusResponse\x12S\n" +
 	"\n" +
-	"RemoveNode\x12!.pulsequorum.v1.RemoveNodeRequest\x1a\".pulsequorum.v1.RemoveNodeResponseBKZIgithub.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1;pulsequorumv1b\x06proto3"
+	"RemoveNode\x12!.pulsequorum.v1.RemoveNodeRequest\x1a\".pulsequorum.v1.RemoveNodeResponse\x12^\n" +
+	"\rRestoreBackup\x12$.pulsequorum.v1.RestoreBackupRequest\x1a%.pulsequorum.v1.RestoreBackupResponse(\x01BKZIgithub.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1;pulsequorumv1b\x06proto3"
 
 var (
 	file_pulsequorum_v1_cluster_proto_rawDescOnce sync.Once
@@ -980,7 +1244,7 @@ func file_pulsequorum_v1_cluster_proto_rawDescGZIP() []byte {
 	return file_pulsequorum_v1_cluster_proto_rawDescData
 }
 
-var file_pulsequorum_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_pulsequorum_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_pulsequorum_v1_cluster_proto_goTypes = []any{
 	(*JoinRequest)(nil),              // 0: pulsequorum.v1.JoinRequest
 	(*JoinResponse)(nil),             // 1: pulsequorum.v1.JoinResponse
@@ -993,29 +1257,37 @@ var file_pulsequorum_v1_cluster_proto_goTypes = []any{
 	(*ProbeSession)(nil),             // 8: pulsequorum.v1.ProbeSession
 	(*RemoveNodeRequest)(nil),        // 9: pulsequorum.v1.RemoveNodeRequest
 	(*RemoveNodeResponse)(nil),       // 10: pulsequorum.v1.RemoveNodeResponse
-	(*NodeInfo)(nil),                 // 11: pulsequorum.v1.NodeInfo
-	(*Command)(nil),                  // 12: pulsequorum.v1.Command
+	(*RestoreBackupRequest)(nil),     // 11: pulsequorum.v1.RestoreBackupRequest
+	(*RestoreBackupStart)(nil),       // 12: pulsequorum.v1.RestoreBackupStart
+	(*RestoreBackupResponse)(nil),    // 13: pulsequorum.v1.RestoreBackupResponse
+	nil,                              // 14: pulsequorum.v1.RestoreBackupResponse.CountsEntry
+	(*NodeInfo)(nil),                 // 15: pulsequorum.v1.NodeInfo
+	(*Command)(nil),                  // 16: pulsequorum.v1.Command
 }
 var file_pulsequorum_v1_cluster_proto_depIdxs = []int32{
-	11, // 0: pulsequorum.v1.JoinRequest.node:type_name -> pulsequorum.v1.NodeInfo
-	11, // 1: pulsequorum.v1.JoinResponse.voters:type_name -> pulsequorum.v1.NodeInfo
-	12, // 2: pulsequorum.v1.ApplyRequest.command:type_name -> pulsequorum.v1.Command
+	15, // 0: pulsequorum.v1.JoinRequest.node:type_name -> pulsequorum.v1.NodeInfo
+	15, // 1: pulsequorum.v1.JoinResponse.voters:type_name -> pulsequorum.v1.NodeInfo
+	16, // 2: pulsequorum.v1.ApplyRequest.command:type_name -> pulsequorum.v1.Command
 	8,  // 3: pulsequorum.v1.GetStatusResponse.probe_sessions:type_name -> pulsequorum.v1.ProbeSession
-	0,  // 4: pulsequorum.v1.ClusterService.Join:input_type -> pulsequorum.v1.JoinRequest
-	2,  // 5: pulsequorum.v1.ClusterService.RenewCertificate:input_type -> pulsequorum.v1.RenewCertificateRequest
-	4,  // 6: pulsequorum.v1.ClusterService.Apply:input_type -> pulsequorum.v1.ApplyRequest
-	6,  // 7: pulsequorum.v1.ClusterService.GetStatus:input_type -> pulsequorum.v1.GetStatusRequest
-	9,  // 8: pulsequorum.v1.ClusterService.RemoveNode:input_type -> pulsequorum.v1.RemoveNodeRequest
-	1,  // 9: pulsequorum.v1.ClusterService.Join:output_type -> pulsequorum.v1.JoinResponse
-	3,  // 10: pulsequorum.v1.ClusterService.RenewCertificate:output_type -> pulsequorum.v1.RenewCertificateResponse
-	5,  // 11: pulsequorum.v1.ClusterService.Apply:output_type -> pulsequorum.v1.ApplyResponse
-	7,  // 12: pulsequorum.v1.ClusterService.GetStatus:output_type -> pulsequorum.v1.GetStatusResponse
-	10, // 13: pulsequorum.v1.ClusterService.RemoveNode:output_type -> pulsequorum.v1.RemoveNodeResponse
-	9,  // [9:14] is the sub-list for method output_type
-	4,  // [4:9] is the sub-list for method input_type
-	4,  // [4:4] is the sub-list for extension type_name
-	4,  // [4:4] is the sub-list for extension extendee
-	0,  // [0:4] is the sub-list for field type_name
+	12, // 4: pulsequorum.v1.RestoreBackupRequest.start:type_name -> pulsequorum.v1.RestoreBackupStart
+	14, // 5: pulsequorum.v1.RestoreBackupResponse.counts:type_name -> pulsequorum.v1.RestoreBackupResponse.CountsEntry
+	0,  // 6: pulsequorum.v1.ClusterService.Join:input_type -> pulsequorum.v1.JoinRequest
+	2,  // 7: pulsequorum.v1.ClusterService.RenewCertificate:input_type -> pulsequorum.v1.RenewCertificateRequest
+	4,  // 8: pulsequorum.v1.ClusterService.Apply:input_type -> pulsequorum.v1.ApplyRequest
+	6,  // 9: pulsequorum.v1.ClusterService.GetStatus:input_type -> pulsequorum.v1.GetStatusRequest
+	9,  // 10: pulsequorum.v1.ClusterService.RemoveNode:input_type -> pulsequorum.v1.RemoveNodeRequest
+	11, // 11: pulsequorum.v1.ClusterService.RestoreBackup:input_type -> pulsequorum.v1.RestoreBackupRequest
+	1,  // 12: pulsequorum.v1.ClusterService.Join:output_type -> pulsequorum.v1.JoinResponse
+	3,  // 13: pulsequorum.v1.ClusterService.RenewCertificate:output_type -> pulsequorum.v1.RenewCertificateResponse
+	5,  // 14: pulsequorum.v1.ClusterService.Apply:output_type -> pulsequorum.v1.ApplyResponse
+	7,  // 15: pulsequorum.v1.ClusterService.GetStatus:output_type -> pulsequorum.v1.GetStatusResponse
+	10, // 16: pulsequorum.v1.ClusterService.RemoveNode:output_type -> pulsequorum.v1.RemoveNodeResponse
+	13, // 17: pulsequorum.v1.ClusterService.RestoreBackup:output_type -> pulsequorum.v1.RestoreBackupResponse
+	12, // [12:18] is the sub-list for method output_type
+	6,  // [6:12] is the sub-list for method input_type
+	6,  // [6:6] is the sub-list for extension type_name
+	6,  // [6:6] is the sub-list for extension extendee
+	0,  // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_cluster_proto_init() }
@@ -1025,13 +1297,21 @@ func file_pulsequorum_v1_cluster_proto_init() {
 	}
 	file_pulsequorum_v1_command_proto_init()
 	file_pulsequorum_v1_cluster_proto_msgTypes[7].OneofWrappers = []any{}
+	file_pulsequorum_v1_cluster_proto_msgTypes[11].OneofWrappers = []any{
+		(*RestoreBackupRequest_Start)(nil),
+		(*RestoreBackupRequest_Chunk)(nil),
+	}
+	file_pulsequorum_v1_cluster_proto_msgTypes[12].OneofWrappers = []any{
+		(*RestoreBackupStart_Identity)(nil),
+		(*RestoreBackupStart_Passphrase)(nil),
+	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pulsequorum_v1_cluster_proto_rawDesc), len(file_pulsequorum_v1_cluster_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -636,3 +636,30 @@ func TestListClusterNodesSSRFProtection(t *testing.T) {
 		t.Errorf("n3 ssrfProtection = %v without an answer, want none", *n.SsrfProtection)
 	}
 }
+
+// TestListClusterNodesMetricsImportPending checks that a node shows whether it
+// still lacks the metrics of its restored backup (ADR 0038, point 5), and that
+// a node without a recent answer shows none.
+func TestListClusterNodesMetricsImportPending(t *testing.T) {
+	t.Parallel()
+	admin := &fakeClusterAdmin{members: voters(3), leaderID: "n1", selfID: "n1"}
+	pending := map[string]bool{"n1": false, "n2": true}
+	e := newEnvTweaked(t, false, func(d *Deps) {
+		d.ClusterAdmin = admin
+		d.MetricsImportPendingByNode = func() map[string]bool { return pending }
+	})
+	got := decode[gen.ClusterNodeList](t, e.do("GET", "/api/v1/admin/nodes", platformAdmin, nil))
+	byID := map[string]gen.ClusterNode{}
+	for _, n := range got.Nodes {
+		byID[n.Id] = n
+	}
+	if n := byID["n1"]; n.MetricsImportPending == nil || *n.MetricsImportPending {
+		t.Errorf("n1 metricsImportPending = %v, want false", n.MetricsImportPending)
+	}
+	if n := byID["n2"]; n.MetricsImportPending == nil || !*n.MetricsImportPending {
+		t.Errorf("n2 metricsImportPending = %v, want true", n.MetricsImportPending)
+	}
+	if n := byID["n3"]; n.MetricsImportPending != nil {
+		t.Errorf("n3 metricsImportPending = %v without an answer, want none", *n.MetricsImportPending)
+	}
+}

@@ -951,6 +951,52 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/ValidationError" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /admin/backups:
+    post:
+      tags: [cluster]
+      operationId: createBackup
+      summary: Export a backup of the cluster state, encrypted for the given recipients
+      description: |
+        Platform admins only. API tokens are refused. The response streams a
+        file in the age format, encrypted to the public keys in `recipients`;
+        the server holds no passphrase and cannot read the file. Only age
+        public keys are accepted in the request body.
+
+        The export runs on this node once the node has applied every entry the
+        leader had committed when the request started, so the backup reflects a
+        consistent point in time. At most one export runs per node at a time; a
+        second request gets 429 with `Retry-After`. The export is not an
+        `application/json` document: read it as a binary stream and store it
+        without modification. `X-Backup-Id` identifies this export.
+
+        Measurement data is included only with `includeMetrics`; `metricsSince`
+        (only with `includeMetrics`) limits it to the given Go duration before
+        now. The response is sent with Cache-Control no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/BackupRequest" }
+      responses:
+        "200":
+          description: Encrypted backup file (age format), streamed
+          headers:
+            Content-Disposition:
+              description: attachment with the file name
+              schema: { type: string }
+            Cache-Control:
+              schema: { type: string, enum: [no-store] }
+            X-Backup-Id:
+              description: Identifier of this export
+              schema: { type: string }
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /admin/nodes:
     get:
       tags: [cluster]
@@ -2250,6 +2296,9 @@ components:
         ssrfProtection:
           type: boolean
           description: "Whether SSRF protection is on for the node's checks and notifications (ADR 0030); absent while the node has not answered recently or is older than ADR 0030."
+        metricsImportPending:
+          type: boolean
+          description: "True while the node has not imported the metrics of the backup the cluster was restored from (ADR 0038, point 5); absent while the node has not answered recently."
         role:
           type: string
           enum: [voter, probe]
@@ -2308,6 +2357,25 @@ components:
         warning: { type: string }
 
     # --- Private probes (ADR 0035) --------------------------------------------
+    BackupRequest:
+      type: object
+      required: [recipients]
+      additionalProperties: false
+      properties:
+        recipients:
+          type: array
+          description: age public keys; the backup is encrypted to each of them
+          minItems: 1
+          maxItems: 16
+          items:
+            type: string
+            maxLength: 2048
+        includeMetrics:
+          type: boolean
+          default: false
+        metricsSince:
+          type: string
+          description: Go duration such as "720h"; only with includeMetrics
     PrivateProbeJoinTokenRequest:
       type: object
       additionalProperties: false

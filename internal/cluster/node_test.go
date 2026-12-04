@@ -5,7 +5,10 @@ package cluster
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -76,5 +79,140 @@ func TestNodeStampsCommandsWithItsClock(t *testing.T) {
 	}
 	if want := skewed.UnixMilli(); got.RegisteredMs != want {
 		t.Errorf("RegisteredMs = %d, want the node clock %d", got.RegisteredMs, want)
+	}
+}
+
+// ADR 0038, 4 step 5: RestoreState installs a state.db file as the new state.
+// The file is taken before a second tenant is written, so the restore must
+// remove that tenant again and bring back the earlier fingerprint.
+func TestRestoreStateInstallsSnapshot(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	n, err := Start(ctx, Config{NodeID: "55555555-5555-5555-5555-555555555555", Advertise: "node1:9443", DataDir: dir,
+		Timeout: 200 * time.Millisecond, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"}, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+	if err := n.WaitLeader(ctx); err != nil {
+		t.Fatal(err)
+	}
+	putTenant := func(requestID, tenantID string) {
+		t.Helper()
+		cmd, err := NewPutTenant(requestID, tenantID, TenantDocument{Name: tenantID, Plan: "default"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := n.Apply(ctx, cmd); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	putTenant("restore:a", "tenant-a")
+	snap := filepath.Join(t.TempDir(), "state.db")
+	f, err := os.Create(snap) //nolint:gosec // G304: test file in a temporary directory
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WriteSnapshot(ctx, f); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	want, err := st.Fingerprint(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	putTenant("restore:b", "tenant-b")
+	if _, err := st.GetTenant(ctx, "tenant-b"); err != nil {
+		t.Fatalf("tenant-b before restore: %v", err)
+	}
+
+	if err := n.RestoreState(ctx, snap, 0, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.GetTenant(ctx, "tenant-b"); err == nil {
+		t.Error("tenant-b survived the restore")
+	}
+	if _, err := st.GetTenant(ctx, "tenant-a"); err != nil {
+		t.Errorf("tenant-a after restore: %v", err)
+	}
+	if got, _ := st.Fingerprint(ctx); got != want {
+		t.Errorf("fingerprint after restore = %s, want %s", got, want)
+	}
+
+	idx, err := st.AppliedIndex(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	putTenant("restore:c", "tenant-c")
+	if after, _ := st.AppliedIndex(ctx); after <= idx {
+		t.Errorf("applied index after Apply = %d, want above %d", after, idx)
+	}
+	if _, err := st.GetTenant(ctx, "tenant-c"); err != nil {
+		t.Errorf("tenant-c after restore: %v", err)
+	}
+}
+
+// ADR 0038, 3B: on the leader the read index is taken after a Barrier and is at
+// least the index of every command applied before the call.
+func TestWaitReadIndexLeader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	n, err := Start(ctx, Config{NodeID: "66666666-6666-6666-6666-666666666666", Advertise: "node1:9443", DataDir: dir,
+		Timeout: 200 * time.Millisecond, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"}, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+	if err := n.WaitLeader(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd, err := NewPutTenant("readindex:a", "tenant-r", TenantDocument{Name: "r", Plan: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := n.Apply(ctx, cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx, err := n.WaitReadIndex(ctx, 5*time.Second)
+	if err != nil {
+		t.Fatalf("WaitReadIndex: %v", err)
+	}
+	if idx < res.Index {
+		t.Errorf("read index = %d, want >= %d (the applied command)", idx, res.Index)
+	}
+	if applied := n.Status().AppliedIndex; applied < idx {
+		t.Errorf("applied index = %d after WaitReadIndex returned %d", applied, idx)
+	}
+}
+
+// A node without a leader cannot take a read index; the error is retryable.
+func TestWaitReadIndexWithoutLeader(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	n, err := Start(ctx, Config{NodeID: "77777777-7777-7777-7777-777777777777", Advertise: "node2:9443", DataDir: dir,
+		Timeout: 200 * time.Millisecond, Join: true, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"}, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+
+	_, err = n.WaitReadIndex(ctx, time.Second)
+	if !errors.Is(err, ErrNotApplied) {
+		t.Fatalf("WaitReadIndex without leader = %v, want ErrNotApplied", err)
 	}
 }
