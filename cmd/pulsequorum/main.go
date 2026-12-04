@@ -704,6 +704,8 @@ func buildAPIDeps(deps voterRuntimeDeps, checkEnv *checker.Env, sender *alert.Se
 		SSRFPolicy:   deps.prober.policy,
 		// The SSRF setting of each node in the cluster view (ADR 0030).
 		SSRFProtectionByNode: deps.host.SSRFProtectionByNode,
+		// Whether each node still lacks the metrics of its restored backup (ADR 0038, point 5).
+		MetricsImportPendingByNode: deps.host.MetricsImportPendingByNode,
 		// Public origins of the voters for client failover (ADR 0036).
 		PublicNodes: publicnodes.New(deps.creds.nodeID, deps.cfg.PublicURL, deps.state, deps.clock, deps.log),
 		Stale:       func() bool { return cluster.IsStale(deps.host.Node.Status()) },

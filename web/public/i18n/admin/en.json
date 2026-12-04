@@ -79,7 +79,9 @@
       "clockWarning": "The clock differs by 2 s or more. Enable NTP on all nodes.",
       "ssrfProtection": "SSRF protection",
       "ssrfOn": "on",
-      "ssrfOff": "off"
+      "ssrfOff": "off",
+      "metricsImportPendingBadge": "Metrics import pending",
+      "metricsImportPending": "Metrics from the restored backup are not imported on this node. Run `pulsequorum admin restore-metrics --in <file>` on it."
     },
     "actions": {
       "remove": "Remove",

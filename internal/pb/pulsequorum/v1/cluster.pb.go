@@ -510,8 +510,11 @@ type GetStatusResponse struct {
 	SsrfProtection *bool `protobuf:"varint,21,opt,name=ssrf_protection,json=ssrfProtection,proto3,oneof" json:"ssrf_protection,omitempty"`
 	// Live probe sessions connected to this voter (ADR 0034).
 	ProbeSessions []*ProbeSession `protobuf:"bytes,22,rep,name=probe_sessions,json=probeSessions,proto3" json:"probe_sessions,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	// The cluster was restored from a backup with metrics and this node has not
+	// imported them yet (ADR 0038, point 5). Absent reads as false.
+	MetricsImportPending bool `protobuf:"varint,23,opt,name=metrics_import_pending,json=metricsImportPending,proto3" json:"metrics_import_pending,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *GetStatusResponse) Reset() {
@@ -696,6 +699,13 @@ func (x *GetStatusResponse) GetProbeSessions() []*ProbeSession {
 		return x.ProbeSessions
 	}
 	return nil
+}
+
+func (x *GetStatusResponse) GetMetricsImportPending() bool {
+	if x != nil {
+		return x.MetricsImportPending
+	}
+	return false
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -1152,7 +1162,7 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x12\n" +
-	"\x10GetStatusRequest\"\xa8\a\n" +
+	"\x10GetStatusRequest\"\xde\a\n" +
 	"\x11GetStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -1177,7 +1187,8 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\x11fingerprint_index\x18\x13 \x01(\x04R\x10fingerprintIndex\x12 \n" +
 	"\vfingerprint\x18\x14 \x01(\tR\vfingerprint\x12,\n" +
 	"\x0fssrf_protection\x18\x15 \x01(\bH\x00R\x0essrfProtection\x88\x01\x01\x12C\n" +
-	"\x0eprobe_sessions\x18\x16 \x03(\v2\x1c.pulsequorum.v1.ProbeSessionR\rprobeSessionsB\x12\n" +
+	"\x0eprobe_sessions\x18\x16 \x03(\v2\x1c.pulsequorum.v1.ProbeSessionR\rprobeSessions\x124\n" +
+	"\x16metrics_import_pending\x18\x17 \x01(\bR\x14metricsImportPendingB\x12\n" +
 	"\x10_ssrf_protection\"}\n" +
 	"\fProbeSession\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12,\n" +

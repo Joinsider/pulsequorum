@@ -317,3 +317,18 @@ func TestSQLiteMetricsTargetUnknownSeries(t *testing.T) {
 		t.Errorf("non-metrics type: err = %v, want ErrUnknownType", err)
 	}
 }
+
+// TestMarkerKeysMatchSQLite: the marker keys are written by backup and read
+// by sqlite, which cannot import backup. Both sides must agree.
+func TestMarkerKeysMatchSQLite(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ name, backup, sqlite string }{
+		{"restored_from", restoreMarkerKey, sqlite.MetaRestoredFrom},
+		{"restored_metrics", MetaRestoredMetrics, sqlite.MetaRestoredMetrics},
+		{"restored_metrics_from", MetaRestoredMetricsFrom, sqlite.MetaRestoredMetricsFrom},
+	} {
+		if c.backup != c.sqlite {
+			t.Errorf("%s: backup has %q, sqlite has %q", c.name, c.backup, c.sqlite)
+		}
+	}
+}

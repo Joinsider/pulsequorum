@@ -2296,6 +2296,9 @@ components:
         ssrfProtection:
           type: boolean
           description: "Whether SSRF protection is on for the node's checks and notifications (ADR 0030); absent while the node has not answered recently or is older than ADR 0030."
+        metricsImportPending:
+          type: boolean
+          description: "True while the node has not imported the metrics of the backup the cluster was restored from (ADR 0038, point 5); absent while the node has not answered recently."
         role:
           type: string
           enum: [voter, probe]

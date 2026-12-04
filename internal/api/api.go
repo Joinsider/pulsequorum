@@ -73,6 +73,10 @@ type Deps struct {
 	// SSRFProtectionByNode returns whether SSRF protection is on for each node
 	// that answered recently, including this node (ADR 0030). Nil means unknown.
 	SSRFProtectionByNode func() map[string]bool
+	// MetricsImportPendingByNode returns, by node ID, whether the node has not
+	// imported the metrics of the backup the cluster was restored from (ADR
+	// 0038, point 5); a node absent from it reads as unknown. Nil means unknown.
+	MetricsImportPendingByNode func() map[string]bool
 	// ProbeSessions returns merged active probe sessions by probe ID (ADR 0034).
 	ProbeSessions func() map[string]ProbeSessionView
 	Registry      *checker.Registry

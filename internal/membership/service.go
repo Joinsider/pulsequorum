@@ -122,6 +122,9 @@ type OwnSignals struct {
 	Checkpoint func() (index uint64, fingerprint string)
 	// ProbeSessions returns the active probe sessions connected to this voter (ADR 0034).
 	ProbeSessions func() []*pb.ProbeSession
+	// MetricsImportPending reports that the cluster was restored from a backup
+	// with metrics and this node has not imported them (ADR 0038, point 5).
+	MetricsImportPending func(ctx context.Context) bool
 }
 
 var _ pb.ClusterServiceServer = (*Service)(nil)
@@ -460,7 +463,7 @@ func (s *Service) stillVoterMember(nodeID string) error {
 }
 
 // GetStatus reports this node's Raft state (ADR 0012 A3/A9).
-func (s *Service) GetStatus(context.Context, *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+func (s *Service) GetStatus(ctx context.Context, _ *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
 	st := s.Node.Status()
 	var sc selfcheck.Status
 	if s.SelfCheck != nil {
@@ -474,6 +477,9 @@ func (s *Service) GetStatus(context.Context, *pb.GetStatusRequest) (*pb.GetStatu
 		SsrfProtection: proto.Bool(s.SSRFProtection),
 	}
 	s.Own.fill(out)
+	if s.Own.MetricsImportPending != nil {
+		out.MetricsImportPending = s.Own.MetricsImportPending(ctx)
+	}
 	return out, nil
 }
 

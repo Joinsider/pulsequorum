@@ -20,6 +20,36 @@ var ErrNotFresh = errors.New("restore needs a fresh cluster")
 // MetaRestoredFrom is the fsm_meta key of the restore marker.
 const MetaRestoredFrom = "restored_from"
 
+// MetaRestoredMetrics is the fsm_meta key that tells whether the restored
+// backup carries metrics: 1 if it does, 0 if not. It has the value of
+// backup.MetaRestoredMetrics, which sqlite cannot import.
+const MetaRestoredMetrics = "restored_metrics"
+
+// RestoreMarker returns the restore marker of this state: the backup ID the
+// state was restored from, and whether that backup carried metrics (ADR 0038,
+// point 5). A state that was not restored returns "" and false.
+func (s *StateStore) RestoreMarker(ctx context.Context) (backupID string, withMetrics bool, err error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	err = s.db.reader.QueryRowContext(ctx, "SELECT value FROM fsm_meta WHERE key = ?", MetaRestoredFrom).Scan(&backupID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read restore marker: %w", err)
+	}
+	var flag string
+	err = s.db.reader.QueryRowContext(ctx, "SELECT value FROM fsm_meta WHERE key = ?", MetaRestoredMetrics).Scan(&flag)
+	if errors.Is(err, sql.ErrNoRows) {
+		return backupID, false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("read metrics marker: %w", err)
+	}
+	return backupID, flag == "1", nil
+}
+
 // restoreEmptyTables lists the tables that must hold no rows before a restore
 // (ADR 0038, 5B). audit_log is not listed: the bootstrap commands, such as the
 // creation of the default tenant, are audited by the FSM, and an audit trail

@@ -150,6 +150,9 @@ message GetStatusResponse {
   optional bool ssrf_protection = 21;
   // Live probe sessions connected to this voter (ADR 0034).
   repeated ProbeSession probe_sessions = 22;
+  // The cluster was restored from a backup with metrics and this node has not
+  // imported them yet (ADR 0038, point 5). Absent reads as false.
+  bool metrics_import_pending = 23;
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).

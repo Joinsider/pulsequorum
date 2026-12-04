@@ -242,7 +242,7 @@ func TestRestoreBackupHappyPath(t *testing.T) {
 		gotBytes []byte
 		spool    string
 	)
-	e.svc.Restore = func(ctx context.Context, src io.ReadSeeker, _ backup.Opener) (backup.Summary, error) {
+	e.svc.Restore = func(_ context.Context, src io.ReadSeeker, _ backup.Opener) (backup.Summary, error) {
 		called = true
 		f, ok := src.(*os.File)
 		if !ok {

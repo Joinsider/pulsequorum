@@ -106,6 +106,24 @@ func (m *MetricsStore) loadIncarnation(ctx context.Context) (string, error) {
 	return value, nil
 }
 
+// MetaRestoredMetricsFrom is the metrics.db meta key of the metrics import
+// marker: the backup ID of the imported metrics (ADR 0038, point 5). It has
+// the value of backup.MetaRestoredMetricsFrom, which sqlite cannot import.
+const MetaRestoredMetricsFrom = "restored_metrics_from"
+
+// RestoredMetricsFrom returns the backup ID whose metrics were imported into
+// this database, or "" if none were.
+func (m *MetricsStore) RestoredMetricsFrom(ctx context.Context) (string, error) {
+	value, err := m.q.GetMeta(ctx, MetaRestoredMetricsFrom)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read metrics import marker: %w", err)
+	}
+	return value, nil
+}
+
 // DB exposes the underlying database for maintenance (checkpoints, vacuum).
 func (m *MetricsStore) DB() *DB { return m.db }
 

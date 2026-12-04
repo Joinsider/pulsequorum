@@ -88,3 +88,50 @@ func TestCheckRestorable(t *testing.T) {
 		})
 	}
 }
+
+// TestRestoreMarker: a state without a restore reads as not restored; the
+// marker rows written by the restore give the backup ID and the metrics flag.
+func TestRestoreMarker(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openState(t, t.TempDir())
+
+	id, withMetrics, err := s.RestoreMarker(ctx)
+	if err != nil || id != "" || withMetrics {
+		t.Fatalf("fresh RestoreMarker = %q, %v, %v; want empty, false, nil", id, withMetrics, err)
+	}
+	const backupID = "0190a6c2-7d1e-7b00-8000-000000000042"
+	for _, flag := range []int{1, 0} {
+		if _, err := s.db.writer.ExecContext(ctx,
+			`INSERT OR REPLACE INTO fsm_meta (key, value) VALUES (?, ?), (?, ?)`,
+			MetaRestoredFrom, backupID, MetaRestoredMetrics, flag); err != nil {
+			t.Fatal(err)
+		}
+		id, withMetrics, err = s.RestoreMarker(ctx)
+		if err != nil || id != backupID || withMetrics != (flag == 1) {
+			t.Fatalf("RestoreMarker with flag %d = %q, %v, %v; want %q, %v, nil", flag, id, withMetrics, err, backupID, flag == 1)
+		}
+	}
+}
+
+// TestRestoredMetricsFrom: the metrics import marker reads as "" until an
+// import sets it.
+func TestRestoredMetricsFrom(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	m := openMetrics(t, t.TempDir())
+
+	got, err := m.RestoredMetricsFrom(ctx)
+	if err != nil || got != "" {
+		t.Fatalf("fresh RestoredMetricsFrom = %q, %v; want empty, nil", got, err)
+	}
+	const backupID = "0190a6c2-7d1e-7b00-8000-000000000042"
+	if _, err := m.DB().writer.ExecContext(ctx,
+		`INSERT INTO meta (key, value) VALUES (?, ?)`, MetaRestoredMetricsFrom, backupID); err != nil {
+		t.Fatal(err)
+	}
+	got, err = m.RestoredMetricsFrom(ctx)
+	if err != nil || got != backupID {
+		t.Fatalf("RestoredMetricsFrom = %q, %v; want %q, nil", got, err, backupID)
+	}
+}

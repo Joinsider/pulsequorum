@@ -79,7 +79,9 @@
       "clockWarning": "Die Uhrzeit weicht um 2 s oder mehr ab. Aktiviere NTP auf allen Nodes.",
       "ssrfProtection": "SSRF-Schutz",
       "ssrfOn": "an",
-      "ssrfOff": "aus"
+      "ssrfOff": "aus",
+      "metricsImportPendingBadge": "Metrik-Import ausstehend",
+      "metricsImportPending": "Die Metriken aus dem wiederhergestellten Backup sind auf diesem Node noch nicht importiert. Führe darauf `pulsequorum admin restore-metrics --in <file>` aus."
     },
     "actions": {
       "remove": "Entfernen",
