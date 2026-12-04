@@ -26,6 +26,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/api"
 	"github.com/joinsider/pulsequorum/internal/auth"
 	"github.com/joinsider/pulsequorum/internal/authswitch"
+	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/checker"
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
@@ -249,6 +250,14 @@ func openVoterStores(ctx context.Context, dataDir string, log *slog.Logger) (*sq
 	state, err := sqlite.OpenState(ctx, dataDir)
 	if err != nil {
 		return nil, nil, 0, nil, nil, err
+	}
+	// Leftovers of an interrupted export or restore (ADR 0038). They are not
+	// needed any more, and a failure to remove them does not stop the start.
+	if err := sqlite.RemoveStaleBackupCopies(dataDir); err != nil {
+		log.Warn("remove stale backup copies", "error", err)
+	}
+	if err := backup.RemoveStaleSpools(dataDir); err != nil {
+		log.Warn("remove stale restore files", "error", err)
 	}
 	// Read before Raft starts so the gap job sees the time before the quorum
 	// returned (ADR 0033).
