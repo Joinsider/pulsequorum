@@ -5,6 +5,9 @@
       <app-icon name="refresh" size="1.125rem" />
       {{ t('admin.cluster.refresh') }}
     </button>
+    <button mat-stroked-button type="button" data-testid="cluster-backup" (click)="backup()">
+      {{ t('admin.cluster.backup') }}
+    </button>
     <button mat-flat-button type="button" (click)="addVoter()">
       <app-icon name="add" size="1.125rem" />
       {{ t('admin.cluster.addVoter') }}

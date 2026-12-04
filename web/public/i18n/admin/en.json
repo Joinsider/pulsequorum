@@ -121,7 +121,8 @@
     "error": {
       "notMember": "This node is not a member of the cluster.",
       "conflict": "The cluster refused the change because of its current state."
-    }
+    },
+    "backup": "Create backup"
   },
   "alerts": {
     "title": "Active system alerts",
@@ -280,6 +281,39 @@
         "name": "Enter a name.",
         "nameLength": "Use at most {{ max }} characters."
       }
+    }
+  },
+  "backup": {
+    "title": "Create backup",
+    "intro": "Exports the whole cluster state as one encrypted file. The file is encrypted to the age public keys below. The server keeps no passphrase and cannot read the file.",
+    "recipientsLabel": "age public keys (one per line)",
+    "recipientsPlaceholder": "age1…",
+    "recipientsHint": "Public keys start with age1. Keep the matching private keys offline.",
+    "recipients": {
+      "required": "Enter at least one age public key.",
+      "tooMany": "At most {{ max }} recipients are allowed.",
+      "invalid": "Line {{ line }} is not an age public key (age1…)."
+    },
+    "includeMetrics": "Include metrics",
+    "metricsSince": "Period",
+    "metricsHint": "Measurement data is included only with this option.",
+    "metrics": {
+      "all": "All metrics",
+      "d30": "Last 30 days",
+      "d90": "Last 90 days",
+      "d365": "Last 365 days"
+    },
+    "passphraseNote": "A passphrase is not used in this form. To protect the file with a passphrase, use the CLI: {{ command }}",
+    "submit": "Create and download",
+    "running": "Creating backup. This can take a while.",
+    "done": "The backup was created.",
+    "backupId": "Backup ID:",
+    "downloadStarted": "The download starts automatically. Store the file safely; it is only as safe as the private keys stay secret.",
+    "close": "Close",
+    "error": {
+      "invalid": "The server rejected the recipients. Check the public keys.",
+      "busy": "An export is already running on this node. Try again in a moment.",
+      "unavailable": "This node has not caught up with the cluster yet. Try again shortly."
     }
   }
 }

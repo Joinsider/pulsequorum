@@ -55,7 +55,7 @@ func securityHeaders(next http.Handler, issuer string, nodes *publicnodes.Source
 var (
 	corsMethods = "GET, POST, PUT, PATCH, DELETE"
 	corsHeaders = "Authorization, Content-Type, Idempotency-Key, X-Requested-With"
-	corsExpose  = "Retry-After, Location"
+	corsExpose  = "Retry-After, Location, Content-Disposition, X-Backup-Id"
 	corsMaxAge  = "7200"
 )
 

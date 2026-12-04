@@ -121,7 +121,8 @@
     "error": {
       "notMember": "Dieser Node ist kein Mitglied des Clusters.",
       "conflict": "Der Cluster hat die Änderung wegen seines aktuellen Zustands abgelehnt."
-    }
+    },
+    "backup": "Backup erstellen"
   },
   "alerts": {
     "title": "Aktive Systemalarme",
@@ -280,6 +281,39 @@
         "name": "Bitte einen Namen eingeben.",
         "nameLength": "Höchstens {{ max }} Zeichen."
       }
+    }
+  },
+  "backup": {
+    "title": "Backup erstellen",
+    "intro": "Exportiert den gesamten Cluster-Zustand als eine verschlüsselte Datei. Die Datei wird an die unten angegebenen age-Public-Keys verschlüsselt. Der Server hält keine Passphrase und kann die Datei nicht lesen.",
+    "recipientsLabel": "age-Public-Keys (einer pro Zeile)",
+    "recipientsPlaceholder": "age1…",
+    "recipientsHint": "Public-Keys beginnen mit age1. Die zugehörigen Private-Keys offline aufbewahren.",
+    "recipients": {
+      "required": "Gib mindestens einen age-Public-Key ein.",
+      "tooMany": "Höchstens {{ max }} Empfänger sind erlaubt.",
+      "invalid": "Zeile {{ line }} ist kein age-Public-Key (age1…)."
+    },
+    "includeMetrics": "Metriken einschließen",
+    "metricsSince": "Zeitraum",
+    "metricsHint": "Messdaten sind nur mit dieser Option enthalten.",
+    "metrics": {
+      "all": "Alle Metriken",
+      "d30": "Letzte 30 Tage",
+      "d90": "Letzte 90 Tage",
+      "d365": "Letzte 365 Tage"
+    },
+    "passphraseNote": "In diesem Formular wird keine Passphrase verwendet. Um die Datei mit einer Passphrase zu schützen, nutze die CLI: {{ command }}",
+    "submit": "Erstellen und herunterladen",
+    "running": "Backup wird erstellt. Das kann etwas dauern.",
+    "done": "Das Backup wurde erstellt.",
+    "backupId": "Backup-ID:",
+    "downloadStarted": "Der Download startet automatisch. Bewahre die Datei sicher auf; sie ist nur so sicher, wie die Private-Keys geheim bleiben.",
+    "close": "Schließen",
+    "error": {
+      "invalid": "Der Server hat die Empfänger abgelehnt. Prüfe die Public-Keys.",
+      "busy": "Auf diesem Node läuft bereits ein Export. Versuche es in einem Moment erneut.",
+      "unavailable": "Dieser Node ist noch nicht mit dem Cluster synchron. Versuche es gleich erneut."
     }
   }
 }
