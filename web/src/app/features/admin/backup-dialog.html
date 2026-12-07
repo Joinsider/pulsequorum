@@ -1,0 +1,100 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<ng-container *transloco="let t">
+  <h2 mat-dialog-title>{{ t('admin.backup.title') }}</h2>
+
+  <mat-dialog-content class="form-stack">
+    <p class="hint">{{ t('admin.backup.intro') }}</p>
+
+    @if (errorKey(); as key) {
+      <p class="error" role="alert">
+        {{ t(key) }}
+        @if (errorDetail(); as detail) {
+          <span class="detail">{{ detail }}</span>
+        }
+      </p>
+    }
+
+    @if (result(); as done) {
+      <p class="notice" role="status">{{ t('admin.backup.done') }}</p>
+      @if (done.backupId; as id) {
+        <p class="hint">
+          {{ t('admin.backup.backupId') }}
+          <code class="backup-id" data-testid="backup-id">{{ id }}</code>
+        </p>
+      }
+      <p class="hint">{{ t('admin.backup.downloadStarted') }}</p>
+    } @else {
+      <form [formGroup]="form" (ngSubmit)="submit()" novalidate>
+        <mat-form-field appearance="outline">
+          <mat-label>{{ t('admin.backup.recipientsLabel') }}</mat-label>
+          <textarea
+            matInput
+            formControlName="recipients"
+            class="recipients"
+            rows="4"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            data-testid="backup-recipients"
+            [placeholder]="t('admin.backup.recipientsPlaceholder')"
+          ></textarea>
+          <mat-hint>{{ t('admin.backup.recipientsHint') }}</mat-hint>
+          @if (form.controls.recipients.errors; as errors) {
+            @if (errors['recipients']; as issue) {
+              <mat-error>{{ t(issue.key, issue.params) }}</mat-error>
+            } @else if (errors['server']; as message) {
+              <mat-error>{{ message }}</mat-error>
+            }
+          }
+        </mat-form-field>
+
+        <mat-checkbox formControlName="includeMetrics" data-testid="backup-include-metrics">
+          {{ t('admin.backup.includeMetrics') }}
+        </mat-checkbox>
+        @if (form.controls.includeMetrics.value) {
+          <mat-form-field appearance="outline">
+            <mat-label>{{ t('admin.backup.metricsSince') }}</mat-label>
+            <mat-select formControlName="metricsSince" data-testid="backup-metrics-since">
+              @for (period of periods; track period.value) {
+                <mat-option [value]="period.value">{{ t(period.key) }}</mat-option>
+              }
+            </mat-select>
+            <mat-hint>{{ t('admin.backup.metricsHint') }}</mat-hint>
+          </mat-form-field>
+        }
+
+        <p class="hint">
+          {{ t('admin.backup.passphraseNote', { command: 'pulsequorum admin backup' }) }}
+        </p>
+      </form>
+
+      @if (busy()) {
+        <mat-progress-bar
+          mode="indeterminate"
+          [attr.aria-label]="t('admin.backup.running')"
+          data-testid="backup-progress"
+        />
+        <p class="hint" role="status">{{ t('admin.backup.running') }}</p>
+      }
+    }
+  </mat-dialog-content>
+
+  <mat-dialog-actions align="end">
+    @if (result()) {
+      <button mat-flat-button type="button" (click)="close()">{{ t('admin.backup.close') }}</button>
+    } @else {
+      <button mat-button type="button" [disabled]="busy()" (click)="close()">
+        {{ t('common.cancel') }}
+      </button>
+      <button
+        mat-flat-button
+        type="button"
+        data-testid="backup-submit"
+        [disabled]="busy() || form.invalid"
+        (click)="submit()"
+      >
+        {{ t('admin.backup.submit') }}
+      </button>
+    }
+  </mat-dialog-actions>
+</ng-container>

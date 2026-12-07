@@ -36,6 +36,12 @@ service ClusterService {
   // admin; requested_by is for the log only. A follower returns
   // FAILED_PRECONDITION and never forwards again.
   rpc RemoveNode(RemoveNodeRequest) returns (RemoveNodeResponse);
+
+  // RestoreBackup restores a backup into this fresh cluster (ADR 0038, 4). Only
+  // the local node's own voter certificate may call it (the admin CLI next to
+  // the node); the server checks the fresh-cluster conditions. The first message
+  // carries the decryption key, the following ones the encrypted file.
+  rpc RestoreBackup(stream RestoreBackupRequest) returns (RestoreBackupResponse);
 }
 
 message JoinRequest {
@@ -144,6 +150,9 @@ message GetStatusResponse {
   optional bool ssrf_protection = 21;
   // Live probe sessions connected to this voter (ADR 0034).
   repeated ProbeSession probe_sessions = 22;
+  // The cluster was restored from a backup with metrics and this node has not
+  // imported them yet (ADR 0038, point 5). Absent reads as false.
+  bool metrics_import_pending = 23;
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -168,4 +177,26 @@ message RemoveNodeResponse {
   // empty on success.
   string error_code = 3;
   string error_message = 4;
+}
+
+message RestoreBackupRequest {
+  oneof part {
+    RestoreBackupStart start = 1;
+    bytes chunk = 2;
+  }
+}
+
+message RestoreBackupStart {
+  oneof key {
+    // Content of an age identity file.
+    bytes identity = 1;
+    string passphrase = 2;
+  }
+}
+
+message RestoreBackupResponse {
+  string backup_id = 1;
+  map<string, int64> counts = 2;
+  uint64 applied_index = 3;
+  string source_node = 4;
 }
