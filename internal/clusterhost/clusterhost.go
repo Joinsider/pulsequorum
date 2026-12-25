@@ -302,6 +302,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		ClusterIDFunc: h.clusterID,
 		Revoked:       h.Revocations.Revoked,
 		RevokedNode:   h.Revocations.RevokedNode,
+		Accept:        func(leaf *x509.Certificate) error { return h.Authority.AcceptLeaf(context.Background(), leaf) },
 		Now:           clock,
 	}
 	h.sec = clusternet.Security{Holder: &h.Cert.Holder, Verifier: verifier}
