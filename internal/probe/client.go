@@ -505,26 +505,20 @@ func (c *Client) probeTenantID() string {
 }
 
 func (c *Client) maybeRenew(ctx context.Context, conn *grpc.ClientConn, resp *pb.SubscribeResponse) {
-	needs := c.opts.Cert.NeedsRenewal(c.now())
-	if !needs {
-		if activeCA := resp.GetActiveCaFingerprint(); activeCA != "" && activeCA != c.opts.Cert.IssuerFingerprint() {
-			needs = true
-		}
+	// A new CA or trust bundle needs a new certificate long before the current
+	// one is due (ADR 0039, 6).
+	force := false
+	if activeCA := resp.GetActiveCaFingerprint(); activeCA != "" && activeCA != c.opts.Cert.IssuerFingerprint() {
+		force = true
 	}
-	if !needs {
-		if remoteBundle := resp.GetTrustBundleFingerprints(); len(remoteBundle) > 0 {
-			sorted := slices.Clone(remoteBundle)
-			slices.Sort(sorted)
-			sorted = slices.Compact(sorted)
-			if !slices.Equal(sorted, c.opts.Cert.BundleFingerprints()) {
-				needs = true
-			}
-		}
+	if remote := resp.GetTrustBundleFingerprints(); len(remote) > 0 {
+		sorted := slices.Clone(remote)
+		slices.Sort(sorted)
+		force = force || !slices.Equal(slices.Compact(sorted), c.opts.Cert.BundleFingerprints())
 	}
-	if !needs {
-		return
+	if force || c.opts.Cert.NeedsRenewal(c.now()) {
+		c.renewCert(ctx, conn, force)
 	}
-	c.renewCert(ctx, conn)
 }
 
 func (c *Client) runRenewalLoop(ctx context.Context, conn *grpc.ClientConn) {
@@ -536,13 +530,14 @@ func (c *Client) runRenewalLoop(ctx context.Context, conn *grpc.ClientConn) {
 			return
 		case <-ticker.C:
 			if c.opts.Cert.NeedsRenewal(c.now()) {
-				c.renewCert(ctx, conn)
+				c.renewCert(ctx, conn, false)
 			}
 		}
 	}
 }
 
-func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn) {
+// renewCert renews the certificate if it is due, or in any case with force.
+func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn, force bool) {
 	if !c.renewMu.TryLock() {
 		return
 	}
@@ -553,8 +548,16 @@ func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn) {
 	})
 	callCtx, cancel := context.WithTimeout(ctx, renewCallTimeout)
 	defer cancel()
-	if err := c.opts.Cert.Renew(callCtx, c.now(), issue); err != nil && ctx.Err() == nil {
-		c.log.Warn("renewing probe certificate failed", "err", err)
+	var err error
+	if force {
+		err = c.opts.Cert.Reissue(callCtx, issue)
+	} else {
+		err = c.opts.Cert.Renew(callCtx, c.now(), issue)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("renewing probe certificate failed", "err", err)
+		}
 		return
 	}
 	c.log.Info("probe certificate renewed")
