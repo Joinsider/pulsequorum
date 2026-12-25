@@ -63,6 +63,8 @@ func clusterAdminError(err error) error {
 	case errors.Is(err, clusterpki.ErrNoCA):
 		return &Problem{Status: http.StatusServiceUnavailable, Title: problemTitleServiceUnavailable,
 			Detail: "the cluster CA does not exist yet, retry", RetryAfter: 1}
+	case errors.Is(err, clusterpki.ErrRotationInProgress):
+		return &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: err.Error()}
 	case errors.Is(err, membership.ErrUnknownNode):
 		return &Problem{Status: http.StatusNotFound, Title: "Not Found", Detail: "node is not a member of the cluster"}
 	case errors.Is(err, membership.ErrRemoveLeader):

@@ -373,6 +373,24 @@ Raft-Zustand steht (`next` vorhanden bzw. `previous` vorhanden).
     - Runbook und Integrationstests.
     - Hinweis in der Backup-Doku (AP-5.5).
 
+## Nachtrag (2026-12-25, Umsetzung AP-5.5b)
+
+Präzisierungen aus der Umsetzung, die Entscheidung bleibt gleich:
+
+- **Einmalige Neuausstellung zu Frage 4:** Die Übergangsregel gilt wie vorgeschlagen. Zusätzlich erneuert jeder Voter ab
+  Befehlsstufe 13 sein Zertifikat einmal, wenn dessen Serie nicht in `issued_certs` steht. Sonst würde eine
+  Notfallrotation in den ersten Wochen nach dem Update alle Voter aussperren.
+- **Vorprüfung im Notfallmodus:** `rotate --emergency` wird abgelehnt, solange ein Voter nicht erreichbar ist oder seine
+  Serie nicht erfasst ist. Einen ausgefallenen Voter entfernt der Betreiber vorher mit `RemoveNode`.
+- **Abbruch nach der Aktivierung:** Die Leader-Schleife entfernt die neue CA, sobald alle Voter und verbundenen Probes
+  zurückgekehrt sind, auch bei `--manual`. Auf `MaxConnectionAge` wartet sie dabei nicht, weil jeder Node die
+  Verbindungen selbst schließt.
+- **Wartezeit vor `finish`:** Seit wann alle Nodes erneuert sind, steht nicht im Raft-Zustand. Nach einem Leaderwechsel
+  beginnt die Wartezeit neu. Das verlängert nur die Überlappung.
+- **Probes:** Eine Probe meldet Aussteller und Bundle beim Verbindungsaufbau. Nach einem Wechsel verbindet sie sich
+  deshalb neu. Auch eine private Probe eines Tenants kann eine reguläre Rotation aufhalten, bis sie offline ist oder der
+  Betreiber `--force` nutzt.
+
 ## Offene Fragen an Projektinhaber
 
 1. **Automatische Fortschaltung als Standard** (Vorschlag) oder jede Phase manuell bestätigen (`--manual` als Standard)?

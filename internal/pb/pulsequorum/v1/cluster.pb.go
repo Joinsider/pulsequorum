@@ -871,8 +871,12 @@ type ProbeSession struct {
 	NodeId           string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	ConnectedSinceMs int64                  `protobuf:"varint,2,opt,name=connected_since_ms,json=connectedSinceMs,proto3" json:"connected_since_ms,omitempty"`
 	LastMessageMs    int64                  `protobuf:"varint,3,opt,name=last_message_ms,json=lastMessageMs,proto3" json:"last_message_ms,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// CA of the probe's certificate and the CAs it trusts, as it reported when
+	// the session started (ADR 0039, 4).
+	CertIssuerFingerprint   string   `protobuf:"bytes,4,opt,name=cert_issuer_fingerprint,json=certIssuerFingerprint,proto3" json:"cert_issuer_fingerprint,omitempty"`
+	TrustBundleFingerprints []string `protobuf:"bytes,5,rep,name=trust_bundle_fingerprints,json=trustBundleFingerprints,proto3" json:"trust_bundle_fingerprints,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *ProbeSession) Reset() {
@@ -924,6 +928,20 @@ func (x *ProbeSession) GetLastMessageMs() int64 {
 		return x.LastMessageMs
 	}
 	return 0
+}
+
+func (x *ProbeSession) GetCertIssuerFingerprint() string {
+	if x != nil {
+		return x.CertIssuerFingerprint
+	}
+	return ""
+}
+
+func (x *ProbeSession) GetTrustBundleFingerprints() []string {
+	if x != nil {
+		return x.TrustBundleFingerprints
+	}
+	return nil
 }
 
 type RemoveNodeRequest struct {
@@ -1294,7 +1312,8 @@ type RotateCARequest struct {
 	Emergency bool `protobuf:"varint,3,opt,name=emergency,proto3" json:"emergency,omitempty"`
 	// ACTION_ROTATE only: wait for the operator before each phase.
 	Manual bool `protobuf:"varint,4,opt,name=manual,proto3" json:"manual,omitempty"`
-	// Node whose local CLI sent the request, for the audit log.
+	// Set by the follower that forwards the request: the node that called it, for
+	// the audit log. Ignored on a direct call.
 	RequestedBy   string `protobuf:"bytes,5,opt,name=requested_by,json=requestedBy,proto3" json:"requested_by,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1683,11 +1702,13 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\x19trust_bundle_fingerprints\x18\x19 \x03(\tR\x17trustBundleFingerprints\x12\x1f\n" +
 	"\vcert_serial\x18\x1a \x01(\tR\n" +
 	"certSerialB\x12\n" +
-	"\x10_ssrf_protection\"}\n" +
+	"\x10_ssrf_protection\"\xf1\x01\n" +
 	"\fProbeSession\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12,\n" +
 	"\x12connected_since_ms\x18\x02 \x01(\x03R\x10connectedSinceMs\x12&\n" +
-	"\x0flast_message_ms\x18\x03 \x01(\x03R\rlastMessageMs\"O\n" +
+	"\x0flast_message_ms\x18\x03 \x01(\x03R\rlastMessageMs\x126\n" +
+	"\x17cert_issuer_fingerprint\x18\x04 \x01(\tR\x15certIssuerFingerprint\x12:\n" +
+	"\x19trust_bundle_fingerprints\x18\x05 \x03(\tR\x17trustBundleFingerprints\"O\n" +
 	"\x11RemoveNodeRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12!\n" +
 	"\frequested_by\x18\x02 \x01(\tR\vrequestedBy\"\x93\x01\n" +

@@ -173,6 +173,10 @@ message ProbeSession {
   string node_id = 1;
   int64 connected_since_ms = 2;
   int64 last_message_ms = 3;
+  // CA of the probe's certificate and the CAs it trusts, as it reported when
+  // the session started (ADR 0039, 4).
+  string cert_issuer_fingerprint = 4;
+  repeated string trust_bundle_fingerprints = 5;
 }
 
 message RemoveNodeRequest {
@@ -236,7 +240,8 @@ message RotateCARequest {
   bool emergency = 3;
   // ACTION_ROTATE only: wait for the operator before each phase.
   bool manual = 4;
-  // Node whose local CLI sent the request, for the audit log.
+  // Set by the follower that forwards the request: the node that called it, for
+  // the audit log. Ignored on a direct call.
   string requested_by = 5;
 }
 

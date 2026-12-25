@@ -43,6 +43,8 @@ const (
 	RevocationReload = 10 * time.Second
 	renewalCheck     = time.Hour
 	leaderWatch      = time.Second
+	// reissueTimeout bounds one renewal because of a CA rotation.
+	reissueTimeout = 15 * time.Second
 	// grpcStopGrace bounds the graceful stop of the cluster port. Peers keep
 	// their replication push streams to this node open while it is a voter,
 	// so a graceful stop alone could wait for them indefinitely.
@@ -180,6 +182,11 @@ type Options struct {
 	// into the handshakes; zero means RevocationReload (FA-PKI-04). Tests
 	// shorten it.
 	RevocationReload time.Duration
+	// CARotationInterval, CARotationDwell and CARetireWait are the timings of
+	// membership.CARotator; zero means its defaults (ADR 0039). Tests shorten them.
+	CARotationInterval time.Duration
+	CARotationDwell    time.Duration
+	CARetireWait       time.Duration
 	// StopGrace bounds the graceful stop of the cluster port before open
 	// streams are cut; zero means grpcStopGrace. Tests shorten it.
 	StopGrace time.Duration
@@ -226,6 +233,8 @@ type Host struct {
 	// Level raises the cluster command level once all voters support it
 	// (ADR 0018).
 	Level *membership.LevelWatcher
+	// CARotator drives the CA rotation on the leader (ADR 0039).
+	CARotator *membership.CARotator
 	// ProbeGW serves connected probes over gRPC/mTLS (ADR 0034).
 	ProbeGW *probegw.Server
 	// ProbeHealth updates probe health in the registry from merged voter sessions (ADR 0034).
@@ -305,7 +314,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		Accept:        func(leaf *x509.Certificate) error { return h.Authority.AcceptLeaf(context.Background(), leaf) },
 		Now:           clock,
 	}
-	h.sec = clusternet.Security{Holder: &h.Cert.Holder, Verifier: verifier}
+	h.sec = clusternet.Security{Holder: &h.Cert.Holder, Verifier: verifier, Conns: &clusternet.ConnTracker{}}
 	mux, err := clusternet.Listen(opts.ListenAddr, opts.Advertise, h.sec, opts.Log)
 	if err != nil {
 		return nil, err
@@ -336,6 +345,12 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	h.Health = &membership.HealthWatcher{Node: node, State: opts.State, Log: opts.Log, Now: clock,
 		Threshold: opts.HealthThreshold}
 	h.Level = &membership.LevelWatcher{Node: node, State: opts.State, Log: opts.Log}
+	h.CARotator = &membership.CARotator{
+		Raft: node, State: opts.State, Authority: h.Authority, Status: h.status, Self: h.ownStatus,
+		Sessions: h.ProbeSessions, Log: opts.Log, Now: clock,
+		Interval: opts.CARotationInterval, Dwell: opts.CARotationDwell, RetireWait: opts.CARetireWait,
+	}
+	h.Authority.JoinReady = h.CARotator.JoinReady
 	node.OnHeartbeat(h.Health.Observe)
 	h.Replication = replication.New(replication.Options{
 		NodeID:              opts.NodeID,
@@ -388,7 +403,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		Node: node, State: opts.State, Authority: h.Authority, Manager: h.Manager,
 		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, DialLeader: h.dial, Log: opts.Log, Clock: clock,
 		SelfCheck: opts.SelfCheck, Own: h.ownSignals(opts), SSRFProtection: opts.SSRFProtection,
-		Restore: restorer.Restore, RestoreSpoolDir: opts.DataDir,
+		Restore: restorer.Restore, RestoreSpoolDir: opts.DataDir, Rotator: h.CARotator,
 	}
 	h.service.Own.ProbeSessions = h.ProbeGW.Sessions
 	pb.RegisterClusterServiceServer(h.grpc, h.service)
@@ -431,6 +446,8 @@ func (h *Host) Bootstrap(ctx context.Context) error {
 func (h *Host) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	wg.Go(func() { h.Revocations.Run(ctx, h.Authority.State, h.revocationReload, h.log) })
+	wg.Go(func() { h.watchCA(ctx) })
+	wg.Go(func() { h.CARotator.Run(ctx) })
 	wg.Go(func() { h.Cert.RunRenewal(ctx, h.issuer, renewalCheck, h.log) })
 	wg.Go(func() { h.Manager.Run(ctx, leaderWatch) })
 	wg.Go(func() { h.announceAddress(ctx) })
@@ -464,10 +481,12 @@ func (h *Host) ProbeSessions() map[string]membership.ProbeSessionInfo {
 	selfID := h.Node.ID()
 	for _, s := range h.ProbeGW.Sessions() {
 		info := membership.ProbeSessionInfo{
-			NodeID:           s.GetNodeId(),
-			ConnectedVoterID: selfID,
-			ConnectedSinceMs: s.GetConnectedSinceMs(),
-			LastMessageMs:    s.GetLastMessageMs(),
+			NodeID:             s.GetNodeId(),
+			ConnectedVoterID:   selfID,
+			ConnectedSinceMs:   s.GetConnectedSinceMs(),
+			LastMessageMs:      s.GetLastMessageMs(),
+			IssuerFingerprint:  s.GetCertIssuerFingerprint(),
+			BundleFingerprints: s.GetTrustBundleFingerprints(),
 		}
 		if cur, ok := out[info.NodeID]; !ok || info.LastMessageMs > cur.LastMessageMs {
 			out[info.NodeID] = info
@@ -693,16 +712,13 @@ func (h *Host) closeLeaderConn() {
 	h.leaderConn, h.leaderClient, h.leaderAddr = nil, nil, ""
 }
 
-// roots are the CA bundle from the replicated state, or the CA of the node
-// certificate on a joined node until the state arrived.
+// roots are the CA bundle from the replicated state, or the bundle stored with
+// the node certificate on a joined node until the state arrived.
 func (h *Host) roots() []*x509.Certificate {
 	if b, _, err := h.Authority.Bundle(context.Background()); err == nil {
 		return b
 	}
-	if ca := h.Cert.CA(); ca != nil {
-		return []*x509.Certificate{ca}
-	}
-	return nil
+	return h.Cert.Bundle()
 }
 
 func (h *Host) clusterID() string {
@@ -723,6 +739,11 @@ func (h *Host) dial(address string) (pb.ClusterServiceClient, func(), error) {
 		return nil, nil, err
 	}
 	return pb.NewClusterServiceClient(conn), func() { _ = conn.Close() }, nil
+}
+
+// ownStatus is the GetStatus answer of this node, without a connection.
+func (h *Host) ownStatus(ctx context.Context) (*pb.GetStatusResponse, error) {
+	return h.service.GetStatus(ctx, &pb.GetStatusRequest{})
 }
 
 func (h *Host) status(ctx context.Context, address string) (*pb.GetStatusResponse, error) {
