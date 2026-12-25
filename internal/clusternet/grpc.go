@@ -6,6 +6,7 @@ package clusternet
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"time"
@@ -81,6 +82,19 @@ func Peer(ctx context.Context) (pki.Identity, bool) {
 		return pki.Identity{}, false
 	}
 	return id, true
+}
+
+// PeerCertificate returns the verified certificate of the caller, or nil.
+func PeerCertificate(ctx context.Context) *x509.Certificate {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return nil
+	}
+	info, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(info.State.PeerCertificates) == 0 {
+		return nil
+	}
+	return info.State.PeerCertificates[0]
 }
 
 // Access says who may call an RPC.

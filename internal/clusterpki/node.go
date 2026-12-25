@@ -110,6 +110,10 @@ type NodeCert struct {
 	// set it to simulate clock skew between nodes (ADR 0020).
 	Now func() time.Time
 
+	// renewMu serializes renewals, so two triggers do not install a key and a
+	// certificate of different requests.
+	renewMu sync.Mutex
+
 	// mu guards key, leaf, ca and bundle: handshakes read them while renewal
 	// replaces them.
 	mu     sync.RWMutex
@@ -410,6 +414,8 @@ type IssueFunc func(ctx context.Context, csrDER []byte) (Issued, error)
 // is due (FA-PKI-03), obtains a new one with a fresh key through issue. A nil
 // issue only loads.
 func (n *NodeCert) Renew(ctx context.Context, now time.Time, issue IssueFunc) error {
+	n.renewMu.Lock()
+	defer n.renewMu.Unlock()
 	if n.Leaf() == nil {
 		if err := n.Load(); err != nil {
 			return err
@@ -418,6 +424,18 @@ func (n *NodeCert) Renew(ctx context.Context, now time.Time, issue IssueFunc) er
 	if !n.NeedsRenewal(now) || issue == nil {
 		return nil
 	}
+	return n.reissue(ctx, issue)
+}
+
+// Reissue obtains a new certificate although the current one is not due: the
+// CA or the trust bundle changed (ADR 0039, 3).
+func (n *NodeCert) Reissue(ctx context.Context, issue IssueFunc) error {
+	n.renewMu.Lock()
+	defer n.renewMu.Unlock()
+	return n.reissue(ctx, issue)
+}
+
+func (n *NodeCert) reissue(ctx context.Context, issue IssueFunc) error {
 	key, csr, err := n.NewCSR()
 	if err != nil {
 		return err

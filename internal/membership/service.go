@@ -5,6 +5,7 @@ package membership
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -357,7 +358,7 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "client certificate required")
 	}
-	target := peer
+	target, current := peer, clusternet.PeerCertificate(ctx)
 	if fwdID := req.GetForwardNodeId(); fwdID != "" {
 		if peer.Role != pki.RoleVoter {
 			return nil, status.Error(codes.PermissionDenied, "only voters may forward certificate renewals")
@@ -372,6 +373,15 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 			NodeID:    fwdID,
 			TenantID:  req.GetForwardTenantId(),
 		}
+		// The voter has verified the probe's certificate; Authority.Renew
+		// checks it against the CAs once more.
+		current = nil
+		if der := req.GetForwardCertificateDer(); len(der) > 0 {
+			var err error
+			if current, err = x509.ParseCertificate(der); err != nil {
+				return nil, status.Error(codes.InvalidArgument, "invalid forwarded certificate")
+			}
+		}
 	} else if !s.Node.IsLeader() {
 		if peer.Role == pki.RoleProbe {
 			return s.forwardRenew(ctx, peer, req)
@@ -382,7 +392,11 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if err := s.stillMember(ctx, target); err != nil {
 		return nil, err
 	}
-	issued, err := s.Authority.Renew(ctx, target, req.GetCsrDer())
+	issued, err := s.Authority.Renew(ctx, target, current, req.GetCsrDer())
+	if errors.Is(err, clusterpki.ErrUntrustedLeaf) {
+		s.Log.Warn("certificate renewal rejected during the CA rotation", "node_id", target.NodeID)
+		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -402,10 +416,15 @@ func (s *Service) forwardRenew(ctx context.Context, peer pki.Identity, req *pb.R
 		return nil, status.Errorf(codes.Unavailable, "connect to leader: %v", err)
 	}
 	defer done()
+	var current []byte
+	if c := clusternet.PeerCertificate(ctx); c != nil {
+		current = c.Raw
+	}
 	return client.RenewCertificate(metadata.AppendToOutgoingContext(ctx, forwardedKey, "1"), &pb.RenewCertificateRequest{
-		CsrDer:          req.GetCsrDer(),
-		ForwardNodeId:   peer.NodeID,
-		ForwardTenantId: peer.TenantID,
+		ForwardCertificateDer: current,
+		CsrDer:                req.GetCsrDer(),
+		ForwardNodeId:         peer.NodeID,
+		ForwardTenantId:       peer.TenantID,
 	})
 }
 
