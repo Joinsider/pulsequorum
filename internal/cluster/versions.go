@@ -71,6 +71,11 @@ func minVersion(cmd *pb.Command) uint32 {
 		return ProbeCommandLevel
 	case *pb.Command_RecordBackup:
 		return BackupCommandLevel
+	case *pb.Command_AddClusterCa,
+		*pb.Command_ActivateClusterCa,
+		*pb.Command_RemoveClusterCa,
+		*pb.Command_RecordIssuedCertificate:
+		return CARotationCommandLevel
 	}
 	return 0
 }

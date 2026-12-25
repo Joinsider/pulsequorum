@@ -24,6 +24,127 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type RotateCARequest_Action int32
+
+const (
+	RotateCARequest_ACTION_UNSPECIFIED RotateCARequest_Action = 0
+	// Report the state only.
+	RotateCARequest_ACTION_STATUS RotateCARequest_Action = 1
+	// Create a new CA and distribute the trust in it.
+	RotateCARequest_ACTION_ROTATE RotateCARequest_Action = 2
+	// Let the new CA sign, without waiting for the leader loop.
+	RotateCARequest_ACTION_ACTIVATE RotateCARequest_Action = 3
+	// End the trust in the old CA.
+	RotateCARequest_ACTION_FINISH RotateCARequest_Action = 4
+	// Return to the old CA. Not possible in an emergency rotation.
+	RotateCARequest_ACTION_ABORT RotateCARequest_Action = 5
+)
+
+// Enum value maps for RotateCARequest_Action.
+var (
+	RotateCARequest_Action_name = map[int32]string{
+		0: "ACTION_UNSPECIFIED",
+		1: "ACTION_STATUS",
+		2: "ACTION_ROTATE",
+		3: "ACTION_ACTIVATE",
+		4: "ACTION_FINISH",
+		5: "ACTION_ABORT",
+	}
+	RotateCARequest_Action_value = map[string]int32{
+		"ACTION_UNSPECIFIED": 0,
+		"ACTION_STATUS":      1,
+		"ACTION_ROTATE":      2,
+		"ACTION_ACTIVATE":    3,
+		"ACTION_FINISH":      4,
+		"ACTION_ABORT":       5,
+	}
+)
+
+func (x RotateCARequest_Action) Enum() *RotateCARequest_Action {
+	p := new(RotateCARequest_Action)
+	*p = x
+	return p
+}
+
+func (x RotateCARequest_Action) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RotateCARequest_Action) Descriptor() protoreflect.EnumDescriptor {
+	return file_pulsequorum_v1_cluster_proto_enumTypes[0].Descriptor()
+}
+
+func (RotateCARequest_Action) Type() protoreflect.EnumType {
+	return &file_pulsequorum_v1_cluster_proto_enumTypes[0]
+}
+
+func (x RotateCARequest_Action) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RotateCARequest_Action.Descriptor instead.
+func (RotateCARequest_Action) EnumDescriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{14, 0}
+}
+
+type RotateCAResponse_Phase int32
+
+const (
+	RotateCAResponse_PHASE_UNSPECIFIED RotateCAResponse_Phase = 0
+	RotateCAResponse_PHASE_NONE        RotateCAResponse_Phase = 1
+	// The new CA is trusted, the old one signs.
+	RotateCAResponse_PHASE_TRUST RotateCAResponse_Phase = 2
+	// The new CA signs, the old one is still trusted.
+	RotateCAResponse_PHASE_ISSUE RotateCAResponse_Phase = 3
+	// An aborted rotation: the old CA signs again until the new one is removed.
+	RotateCAResponse_PHASE_ABORT RotateCAResponse_Phase = 4
+)
+
+// Enum value maps for RotateCAResponse_Phase.
+var (
+	RotateCAResponse_Phase_name = map[int32]string{
+		0: "PHASE_UNSPECIFIED",
+		1: "PHASE_NONE",
+		2: "PHASE_TRUST",
+		3: "PHASE_ISSUE",
+		4: "PHASE_ABORT",
+	}
+	RotateCAResponse_Phase_value = map[string]int32{
+		"PHASE_UNSPECIFIED": 0,
+		"PHASE_NONE":        1,
+		"PHASE_TRUST":       2,
+		"PHASE_ISSUE":       3,
+		"PHASE_ABORT":       4,
+	}
+)
+
+func (x RotateCAResponse_Phase) Enum() *RotateCAResponse_Phase {
+	p := new(RotateCAResponse_Phase)
+	*p = x
+	return p
+}
+
+func (x RotateCAResponse_Phase) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (RotateCAResponse_Phase) Descriptor() protoreflect.EnumDescriptor {
+	return file_pulsequorum_v1_cluster_proto_enumTypes[1].Descriptor()
+}
+
+func (RotateCAResponse_Phase) Type() protoreflect.EnumType {
+	return &file_pulsequorum_v1_cluster_proto_enumTypes[1]
+}
+
+func (x RotateCAResponse_Phase) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use RotateCAResponse_Phase.Descriptor instead.
+func (RotateCAResponse_Phase) EnumDescriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{15, 0}
+}
+
 type JoinRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Token ID and secret from "uc1.<token-id>.<secret>.<ca-fingerprint>".
@@ -191,8 +312,11 @@ type RenewCertificateRequest struct {
 	// Accepted only from voter certificates when forwarding a probe's renewal.
 	ForwardNodeId   string `protobuf:"bytes,2,opt,name=forward_node_id,json=forwardNodeId,proto3" json:"forward_node_id,omitempty"`
 	ForwardTenantId string `protobuf:"bytes,3,opt,name=forward_tenant_id,json=forwardTenantId,proto3" json:"forward_tenant_id,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// Certificate the forwarded probe authenticated with (DER). The leader needs
+	// its issuer and serial during a CA rotation (ADR 0039, 3).
+	ForwardCertificateDer []byte `protobuf:"bytes,4,opt,name=forward_certificate_der,json=forwardCertificateDer,proto3" json:"forward_certificate_der,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *RenewCertificateRequest) Reset() {
@@ -244,6 +368,13 @@ func (x *RenewCertificateRequest) GetForwardTenantId() string {
 		return x.ForwardTenantId
 	}
 	return ""
+}
+
+func (x *RenewCertificateRequest) GetForwardCertificateDer() []byte {
+	if x != nil {
+		return x.ForwardCertificateDer
+	}
+	return nil
 }
 
 type RenewCertificateResponse struct {
@@ -513,8 +644,13 @@ type GetStatusResponse struct {
 	// The cluster was restored from a backup with metrics and this node has not
 	// imported them yet (ADR 0038, point 5). Absent reads as false.
 	MetricsImportPending bool `protobuf:"varint,23,opt,name=metrics_import_pending,json=metricsImportPending,proto3" json:"metrics_import_pending,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	// CA that issued the node's certificate, the CAs the node trusts and the
+	// serial of its certificate (ADR 0039, 4). Empty from older nodes.
+	CertIssuerFingerprint   string   `protobuf:"bytes,24,opt,name=cert_issuer_fingerprint,json=certIssuerFingerprint,proto3" json:"cert_issuer_fingerprint,omitempty"`
+	TrustBundleFingerprints []string `protobuf:"bytes,25,rep,name=trust_bundle_fingerprints,json=trustBundleFingerprints,proto3" json:"trust_bundle_fingerprints,omitempty"`
+	CertSerial              string   `protobuf:"bytes,26,opt,name=cert_serial,json=certSerial,proto3" json:"cert_serial,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *GetStatusResponse) Reset() {
@@ -706,6 +842,27 @@ func (x *GetStatusResponse) GetMetricsImportPending() bool {
 		return x.MetricsImportPending
 	}
 	return false
+}
+
+func (x *GetStatusResponse) GetCertIssuerFingerprint() string {
+	if x != nil {
+		return x.CertIssuerFingerprint
+	}
+	return ""
+}
+
+func (x *GetStatusResponse) GetTrustBundleFingerprints() []string {
+	if x != nil {
+		return x.TrustBundleFingerprints
+	}
+	return nil
+}
+
+func (x *GetStatusResponse) GetCertSerial() string {
+	if x != nil {
+		return x.CertSerial
+	}
+	return ""
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -1127,6 +1284,338 @@ func (x *RestoreBackupResponse) GetSourceNode() string {
 	return ""
 }
 
+type RotateCARequest struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	Action RotateCARequest_Action `protobuf:"varint,1,opt,name=action,proto3,enum=pulsequorum.v1.RotateCARequest_Action" json:"action,omitempty"`
+	// Skip the preconditions of ACTION_ACTIVATE and ACTION_FINISH. Nodes that
+	// have not followed yet must join again.
+	Force bool `protobuf:"varint,2,opt,name=force,proto3" json:"force,omitempty"`
+	// ACTION_ROTATE only: the old CA key is compromised.
+	Emergency bool `protobuf:"varint,3,opt,name=emergency,proto3" json:"emergency,omitempty"`
+	// ACTION_ROTATE only: wait for the operator before each phase.
+	Manual bool `protobuf:"varint,4,opt,name=manual,proto3" json:"manual,omitempty"`
+	// Node whose local CLI sent the request, for the audit log.
+	RequestedBy   string `protobuf:"bytes,5,opt,name=requested_by,json=requestedBy,proto3" json:"requested_by,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RotateCARequest) Reset() {
+	*x = RotateCARequest{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RotateCARequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RotateCARequest) ProtoMessage() {}
+
+func (x *RotateCARequest) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RotateCARequest.ProtoReflect.Descriptor instead.
+func (*RotateCARequest) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *RotateCARequest) GetAction() RotateCARequest_Action {
+	if x != nil {
+		return x.Action
+	}
+	return RotateCARequest_ACTION_UNSPECIFIED
+}
+
+func (x *RotateCARequest) GetForce() bool {
+	if x != nil {
+		return x.Force
+	}
+	return false
+}
+
+func (x *RotateCARequest) GetEmergency() bool {
+	if x != nil {
+		return x.Emergency
+	}
+	return false
+}
+
+func (x *RotateCARequest) GetManual() bool {
+	if x != nil {
+		return x.Manual
+	}
+	return false
+}
+
+func (x *RotateCARequest) GetRequestedBy() string {
+	if x != nil {
+		return x.RequestedBy
+	}
+	return ""
+}
+
+type RotateCAResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Phase RotateCAResponse_Phase `protobuf:"varint,1,opt,name=phase,proto3,enum=pulsequorum.v1.RotateCAResponse_Phase" json:"phase,omitempty"`
+	Cas   []*ClusterCAInfo       `protobuf:"bytes,2,rep,name=cas,proto3" json:"cas,omitempty"`
+	Nodes []*NodeCertificateInfo `protobuf:"bytes,3,rep,name=nodes,proto3" json:"nodes,omitempty"`
+	// Unmet preconditions of the next phase, for humans.
+	Blockers  []string `protobuf:"bytes,4,rep,name=blockers,proto3" json:"blockers,omitempty"`
+	Emergency bool     `protobuf:"varint,5,opt,name=emergency,proto3" json:"emergency,omitempty"`
+	Manual    bool     `protobuf:"varint,6,opt,name=manual,proto3" json:"manual,omitempty"`
+	// Start of the current phase in Unix milliseconds, 0 without a rotation.
+	PhaseSinceMs  int64 `protobuf:"varint,7,opt,name=phase_since_ms,json=phaseSinceMs,proto3" json:"phase_since_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RotateCAResponse) Reset() {
+	*x = RotateCAResponse{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RotateCAResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RotateCAResponse) ProtoMessage() {}
+
+func (x *RotateCAResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RotateCAResponse.ProtoReflect.Descriptor instead.
+func (*RotateCAResponse) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *RotateCAResponse) GetPhase() RotateCAResponse_Phase {
+	if x != nil {
+		return x.Phase
+	}
+	return RotateCAResponse_PHASE_UNSPECIFIED
+}
+
+func (x *RotateCAResponse) GetCas() []*ClusterCAInfo {
+	if x != nil {
+		return x.Cas
+	}
+	return nil
+}
+
+func (x *RotateCAResponse) GetNodes() []*NodeCertificateInfo {
+	if x != nil {
+		return x.Nodes
+	}
+	return nil
+}
+
+func (x *RotateCAResponse) GetBlockers() []string {
+	if x != nil {
+		return x.Blockers
+	}
+	return nil
+}
+
+func (x *RotateCAResponse) GetEmergency() bool {
+	if x != nil {
+		return x.Emergency
+	}
+	return false
+}
+
+func (x *RotateCAResponse) GetManual() bool {
+	if x != nil {
+		return x.Manual
+	}
+	return false
+}
+
+func (x *RotateCAResponse) GetPhaseSinceMs() int64 {
+	if x != nil {
+		return x.PhaseSinceMs
+	}
+	return 0
+}
+
+type ClusterCAInfo struct {
+	state       protoimpl.MessageState `protogen:"open.v1"`
+	Fingerprint string                 `protobuf:"bytes,1,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	// "active", "next" or "previous".
+	State         string `protobuf:"bytes,2,opt,name=state,proto3" json:"state,omitempty"`
+	NotAfterMs    int64  `protobuf:"varint,3,opt,name=not_after_ms,json=notAfterMs,proto3" json:"not_after_ms,omitempty"`
+	CreatedMs     int64  `protobuf:"varint,4,opt,name=created_ms,json=createdMs,proto3" json:"created_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ClusterCAInfo) Reset() {
+	*x = ClusterCAInfo{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ClusterCAInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ClusterCAInfo) ProtoMessage() {}
+
+func (x *ClusterCAInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ClusterCAInfo.ProtoReflect.Descriptor instead.
+func (*ClusterCAInfo) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *ClusterCAInfo) GetFingerprint() string {
+	if x != nil {
+		return x.Fingerprint
+	}
+	return ""
+}
+
+func (x *ClusterCAInfo) GetState() string {
+	if x != nil {
+		return x.State
+	}
+	return ""
+}
+
+func (x *ClusterCAInfo) GetNotAfterMs() int64 {
+	if x != nil {
+		return x.NotAfterMs
+	}
+	return 0
+}
+
+func (x *ClusterCAInfo) GetCreatedMs() int64 {
+	if x != nil {
+		return x.CreatedMs
+	}
+	return 0
+}
+
+// NodeCertificateInfo says how far a node has followed the rotation.
+type NodeCertificateInfo struct {
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	NodeId string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	Name   string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	// "voter" or "probe".
+	Role      string `protobuf:"bytes,3,opt,name=role,proto3" json:"role,omitempty"`
+	Reachable bool   `protobuf:"varint,4,opt,name=reachable,proto3" json:"reachable,omitempty"`
+	// CA of the node's certificate; empty if unknown.
+	IssuerFingerprint string `protobuf:"bytes,5,opt,name=issuer_fingerprint,json=issuerFingerprint,proto3" json:"issuer_fingerprint,omitempty"`
+	// The node trusts the CA that is being introduced or active.
+	TrustsNewCa   bool `protobuf:"varint,6,opt,name=trusts_new_ca,json=trustsNewCa,proto3" json:"trusts_new_ca,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *NodeCertificateInfo) Reset() {
+	*x = NodeCertificateInfo{}
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *NodeCertificateInfo) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*NodeCertificateInfo) ProtoMessage() {}
+
+func (x *NodeCertificateInfo) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_cluster_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use NodeCertificateInfo.ProtoReflect.Descriptor instead.
+func (*NodeCertificateInfo) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_cluster_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *NodeCertificateInfo) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *NodeCertificateInfo) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *NodeCertificateInfo) GetRole() string {
+	if x != nil {
+		return x.Role
+	}
+	return ""
+}
+
+func (x *NodeCertificateInfo) GetReachable() bool {
+	if x != nil {
+		return x.Reachable
+	}
+	return false
+}
+
+func (x *NodeCertificateInfo) GetIssuerFingerprint() string {
+	if x != nil {
+		return x.IssuerFingerprint
+	}
+	return ""
+}
+
+func (x *NodeCertificateInfo) GetTrustsNewCa() bool {
+	if x != nil {
+		return x.TrustsNewCa
+	}
+	return false
+}
+
 var File_pulsequorum_v1_cluster_proto protoreflect.FileDescriptor
 
 const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
@@ -1144,11 +1633,12 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\rca_bundle_der\x18\x03 \x03(\fR\vcaBundleDer\x120\n" +
 	"\x06voters\x18\x04 \x03(\v2\x18.pulsequorum.v1.NodeInfoR\x06voters\x12\x10\n" +
 	"\x03kek\x18\x05 \x01(\fR\x03kek\x12'\n" +
-	"\x0fkek_fingerprint\x18\x06 \x01(\tR\x0ekekFingerprint\"\x86\x01\n" +
+	"\x0fkek_fingerprint\x18\x06 \x01(\tR\x0ekekFingerprint\"\xbe\x01\n" +
 	"\x17RenewCertificateRequest\x12\x17\n" +
 	"\acsr_der\x18\x01 \x01(\fR\x06csrDer\x12&\n" +
 	"\x0fforward_node_id\x18\x02 \x01(\tR\rforwardNodeId\x12*\n" +
-	"\x11forward_tenant_id\x18\x03 \x01(\tR\x0fforwardTenantId\"r\n" +
+	"\x11forward_tenant_id\x18\x03 \x01(\tR\x0fforwardTenantId\x126\n" +
+	"\x17forward_certificate_der\x18\x04 \x01(\fR\x15forwardCertificateDer\"r\n" +
 	"\x18RenewCertificateResponse\x122\n" +
 	"\x15certificate_chain_der\x18\x01 \x03(\fR\x13certificateChainDer\x12\"\n" +
 	"\rca_bundle_der\x18\x02 \x03(\fR\vcaBundleDer\"A\n" +
@@ -1162,7 +1652,7 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x12\n" +
-	"\x10GetStatusRequest\"\xde\a\n" +
+	"\x10GetStatusRequest\"\xf3\b\n" +
 	"\x11GetStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -1188,7 +1678,11 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\vfingerprint\x18\x14 \x01(\tR\vfingerprint\x12,\n" +
 	"\x0fssrf_protection\x18\x15 \x01(\bH\x00R\x0essrfProtection\x88\x01\x01\x12C\n" +
 	"\x0eprobe_sessions\x18\x16 \x03(\v2\x1c.pulsequorum.v1.ProbeSessionR\rprobeSessions\x124\n" +
-	"\x16metrics_import_pending\x18\x17 \x01(\bR\x14metricsImportPendingB\x12\n" +
+	"\x16metrics_import_pending\x18\x17 \x01(\bR\x14metricsImportPending\x126\n" +
+	"\x17cert_issuer_fingerprint\x18\x18 \x01(\tR\x15certIssuerFingerprint\x12:\n" +
+	"\x19trust_bundle_fingerprints\x18\x19 \x03(\tR\x17trustBundleFingerprints\x12\x1f\n" +
+	"\vcert_serial\x18\x1a \x01(\tR\n" +
+	"certSerialB\x12\n" +
 	"\x10_ssrf_protection\"}\n" +
 	"\fProbeSession\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12,\n" +
@@ -1222,7 +1716,49 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"sourceNode\x1a9\n" +
 	"\vCountsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x012\x87\x04\n" +
+	"\x05value\x18\x02 \x01(\x03R\x05value:\x028\x01\"\xc3\x02\n" +
+	"\x0fRotateCARequest\x12>\n" +
+	"\x06action\x18\x01 \x01(\x0e2&.pulsequorum.v1.RotateCARequest.ActionR\x06action\x12\x14\n" +
+	"\x05force\x18\x02 \x01(\bR\x05force\x12\x1c\n" +
+	"\temergency\x18\x03 \x01(\bR\temergency\x12\x16\n" +
+	"\x06manual\x18\x04 \x01(\bR\x06manual\x12!\n" +
+	"\frequested_by\x18\x05 \x01(\tR\vrequestedBy\"\x80\x01\n" +
+	"\x06Action\x12\x16\n" +
+	"\x12ACTION_UNSPECIFIED\x10\x00\x12\x11\n" +
+	"\rACTION_STATUS\x10\x01\x12\x11\n" +
+	"\rACTION_ROTATE\x10\x02\x12\x13\n" +
+	"\x0fACTION_ACTIVATE\x10\x03\x12\x11\n" +
+	"\rACTION_FINISH\x10\x04\x12\x10\n" +
+	"\fACTION_ABORT\x10\x05\"\x97\x03\n" +
+	"\x10RotateCAResponse\x12<\n" +
+	"\x05phase\x18\x01 \x01(\x0e2&.pulsequorum.v1.RotateCAResponse.PhaseR\x05phase\x12/\n" +
+	"\x03cas\x18\x02 \x03(\v2\x1d.pulsequorum.v1.ClusterCAInfoR\x03cas\x129\n" +
+	"\x05nodes\x18\x03 \x03(\v2#.pulsequorum.v1.NodeCertificateInfoR\x05nodes\x12\x1a\n" +
+	"\bblockers\x18\x04 \x03(\tR\bblockers\x12\x1c\n" +
+	"\temergency\x18\x05 \x01(\bR\temergency\x12\x16\n" +
+	"\x06manual\x18\x06 \x01(\bR\x06manual\x12$\n" +
+	"\x0ephase_since_ms\x18\a \x01(\x03R\fphaseSinceMs\"a\n" +
+	"\x05Phase\x12\x15\n" +
+	"\x11PHASE_UNSPECIFIED\x10\x00\x12\x0e\n" +
+	"\n" +
+	"PHASE_NONE\x10\x01\x12\x0f\n" +
+	"\vPHASE_TRUST\x10\x02\x12\x0f\n" +
+	"\vPHASE_ISSUE\x10\x03\x12\x0f\n" +
+	"\vPHASE_ABORT\x10\x04\"\x88\x01\n" +
+	"\rClusterCAInfo\x12 \n" +
+	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\x12\x14\n" +
+	"\x05state\x18\x02 \x01(\tR\x05state\x12 \n" +
+	"\fnot_after_ms\x18\x03 \x01(\x03R\n" +
+	"notAfterMs\x12\x1d\n" +
+	"\n" +
+	"created_ms\x18\x04 \x01(\x03R\tcreatedMs\"\xc7\x01\n" +
+	"\x13NodeCertificateInfo\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x12\n" +
+	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
+	"\x04role\x18\x03 \x01(\tR\x04role\x12\x1c\n" +
+	"\treachable\x18\x04 \x01(\bR\treachable\x12-\n" +
+	"\x12issuer_fingerprint\x18\x05 \x01(\tR\x11issuerFingerprint\x12\"\n" +
+	"\rtrusts_new_ca\x18\x06 \x01(\bR\vtrustsNewCa2\xd6\x04\n" +
 	"\x0eClusterService\x12A\n" +
 	"\x04Join\x12\x1b.pulsequorum.v1.JoinRequest\x1a\x1c.pulsequorum.v1.JoinResponse\x12e\n" +
 	"\x10RenewCertificate\x12'.pulsequorum.v1.RenewCertificateRequest\x1a(.pulsequorum.v1.RenewCertificateResponse\x12D\n" +
@@ -1230,7 +1766,8 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\tGetStatus\x12 .pulsequorum.v1.GetStatusRequest\x1a!.pulsequorum.v1.GetStatusResponse\x12S\n" +
 	"\n" +
 	"RemoveNode\x12!.pulsequorum.v1.RemoveNodeRequest\x1a\".pulsequorum.v1.RemoveNodeResponse\x12^\n" +
-	"\rRestoreBackup\x12$.pulsequorum.v1.RestoreBackupRequest\x1a%.pulsequorum.v1.RestoreBackupResponse(\x01BKZIgithub.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1;pulsequorumv1b\x06proto3"
+	"\rRestoreBackup\x12$.pulsequorum.v1.RestoreBackupRequest\x1a%.pulsequorum.v1.RestoreBackupResponse(\x01\x12M\n" +
+	"\bRotateCA\x12\x1f.pulsequorum.v1.RotateCARequest\x1a .pulsequorum.v1.RotateCAResponseBKZIgithub.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1;pulsequorumv1b\x06proto3"
 
 var (
 	file_pulsequorum_v1_cluster_proto_rawDescOnce sync.Once
@@ -1244,50 +1781,63 @@ func file_pulsequorum_v1_cluster_proto_rawDescGZIP() []byte {
 	return file_pulsequorum_v1_cluster_proto_rawDescData
 }
 
-var file_pulsequorum_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_pulsequorum_v1_cluster_proto_enumTypes = make([]protoimpl.EnumInfo, 2)
+var file_pulsequorum_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_pulsequorum_v1_cluster_proto_goTypes = []any{
-	(*JoinRequest)(nil),              // 0: pulsequorum.v1.JoinRequest
-	(*JoinResponse)(nil),             // 1: pulsequorum.v1.JoinResponse
-	(*RenewCertificateRequest)(nil),  // 2: pulsequorum.v1.RenewCertificateRequest
-	(*RenewCertificateResponse)(nil), // 3: pulsequorum.v1.RenewCertificateResponse
-	(*ApplyRequest)(nil),             // 4: pulsequorum.v1.ApplyRequest
-	(*ApplyResponse)(nil),            // 5: pulsequorum.v1.ApplyResponse
-	(*GetStatusRequest)(nil),         // 6: pulsequorum.v1.GetStatusRequest
-	(*GetStatusResponse)(nil),        // 7: pulsequorum.v1.GetStatusResponse
-	(*ProbeSession)(nil),             // 8: pulsequorum.v1.ProbeSession
-	(*RemoveNodeRequest)(nil),        // 9: pulsequorum.v1.RemoveNodeRequest
-	(*RemoveNodeResponse)(nil),       // 10: pulsequorum.v1.RemoveNodeResponse
-	(*RestoreBackupRequest)(nil),     // 11: pulsequorum.v1.RestoreBackupRequest
-	(*RestoreBackupStart)(nil),       // 12: pulsequorum.v1.RestoreBackupStart
-	(*RestoreBackupResponse)(nil),    // 13: pulsequorum.v1.RestoreBackupResponse
-	nil,                              // 14: pulsequorum.v1.RestoreBackupResponse.CountsEntry
-	(*NodeInfo)(nil),                 // 15: pulsequorum.v1.NodeInfo
-	(*Command)(nil),                  // 16: pulsequorum.v1.Command
+	(RotateCARequest_Action)(0),      // 0: pulsequorum.v1.RotateCARequest.Action
+	(RotateCAResponse_Phase)(0),      // 1: pulsequorum.v1.RotateCAResponse.Phase
+	(*JoinRequest)(nil),              // 2: pulsequorum.v1.JoinRequest
+	(*JoinResponse)(nil),             // 3: pulsequorum.v1.JoinResponse
+	(*RenewCertificateRequest)(nil),  // 4: pulsequorum.v1.RenewCertificateRequest
+	(*RenewCertificateResponse)(nil), // 5: pulsequorum.v1.RenewCertificateResponse
+	(*ApplyRequest)(nil),             // 6: pulsequorum.v1.ApplyRequest
+	(*ApplyResponse)(nil),            // 7: pulsequorum.v1.ApplyResponse
+	(*GetStatusRequest)(nil),         // 8: pulsequorum.v1.GetStatusRequest
+	(*GetStatusResponse)(nil),        // 9: pulsequorum.v1.GetStatusResponse
+	(*ProbeSession)(nil),             // 10: pulsequorum.v1.ProbeSession
+	(*RemoveNodeRequest)(nil),        // 11: pulsequorum.v1.RemoveNodeRequest
+	(*RemoveNodeResponse)(nil),       // 12: pulsequorum.v1.RemoveNodeResponse
+	(*RestoreBackupRequest)(nil),     // 13: pulsequorum.v1.RestoreBackupRequest
+	(*RestoreBackupStart)(nil),       // 14: pulsequorum.v1.RestoreBackupStart
+	(*RestoreBackupResponse)(nil),    // 15: pulsequorum.v1.RestoreBackupResponse
+	(*RotateCARequest)(nil),          // 16: pulsequorum.v1.RotateCARequest
+	(*RotateCAResponse)(nil),         // 17: pulsequorum.v1.RotateCAResponse
+	(*ClusterCAInfo)(nil),            // 18: pulsequorum.v1.ClusterCAInfo
+	(*NodeCertificateInfo)(nil),      // 19: pulsequorum.v1.NodeCertificateInfo
+	nil,                              // 20: pulsequorum.v1.RestoreBackupResponse.CountsEntry
+	(*NodeInfo)(nil),                 // 21: pulsequorum.v1.NodeInfo
+	(*Command)(nil),                  // 22: pulsequorum.v1.Command
 }
 var file_pulsequorum_v1_cluster_proto_depIdxs = []int32{
-	15, // 0: pulsequorum.v1.JoinRequest.node:type_name -> pulsequorum.v1.NodeInfo
-	15, // 1: pulsequorum.v1.JoinResponse.voters:type_name -> pulsequorum.v1.NodeInfo
-	16, // 2: pulsequorum.v1.ApplyRequest.command:type_name -> pulsequorum.v1.Command
-	8,  // 3: pulsequorum.v1.GetStatusResponse.probe_sessions:type_name -> pulsequorum.v1.ProbeSession
-	12, // 4: pulsequorum.v1.RestoreBackupRequest.start:type_name -> pulsequorum.v1.RestoreBackupStart
-	14, // 5: pulsequorum.v1.RestoreBackupResponse.counts:type_name -> pulsequorum.v1.RestoreBackupResponse.CountsEntry
-	0,  // 6: pulsequorum.v1.ClusterService.Join:input_type -> pulsequorum.v1.JoinRequest
-	2,  // 7: pulsequorum.v1.ClusterService.RenewCertificate:input_type -> pulsequorum.v1.RenewCertificateRequest
-	4,  // 8: pulsequorum.v1.ClusterService.Apply:input_type -> pulsequorum.v1.ApplyRequest
-	6,  // 9: pulsequorum.v1.ClusterService.GetStatus:input_type -> pulsequorum.v1.GetStatusRequest
-	9,  // 10: pulsequorum.v1.ClusterService.RemoveNode:input_type -> pulsequorum.v1.RemoveNodeRequest
-	11, // 11: pulsequorum.v1.ClusterService.RestoreBackup:input_type -> pulsequorum.v1.RestoreBackupRequest
-	1,  // 12: pulsequorum.v1.ClusterService.Join:output_type -> pulsequorum.v1.JoinResponse
-	3,  // 13: pulsequorum.v1.ClusterService.RenewCertificate:output_type -> pulsequorum.v1.RenewCertificateResponse
-	5,  // 14: pulsequorum.v1.ClusterService.Apply:output_type -> pulsequorum.v1.ApplyResponse
-	7,  // 15: pulsequorum.v1.ClusterService.GetStatus:output_type -> pulsequorum.v1.GetStatusResponse
-	10, // 16: pulsequorum.v1.ClusterService.RemoveNode:output_type -> pulsequorum.v1.RemoveNodeResponse
-	13, // 17: pulsequorum.v1.ClusterService.RestoreBackup:output_type -> pulsequorum.v1.RestoreBackupResponse
-	12, // [12:18] is the sub-list for method output_type
-	6,  // [6:12] is the sub-list for method input_type
-	6,  // [6:6] is the sub-list for extension type_name
-	6,  // [6:6] is the sub-list for extension extendee
-	0,  // [0:6] is the sub-list for field type_name
+	21, // 0: pulsequorum.v1.JoinRequest.node:type_name -> pulsequorum.v1.NodeInfo
+	21, // 1: pulsequorum.v1.JoinResponse.voters:type_name -> pulsequorum.v1.NodeInfo
+	22, // 2: pulsequorum.v1.ApplyRequest.command:type_name -> pulsequorum.v1.Command
+	10, // 3: pulsequorum.v1.GetStatusResponse.probe_sessions:type_name -> pulsequorum.v1.ProbeSession
+	14, // 4: pulsequorum.v1.RestoreBackupRequest.start:type_name -> pulsequorum.v1.RestoreBackupStart
+	20, // 5: pulsequorum.v1.RestoreBackupResponse.counts:type_name -> pulsequorum.v1.RestoreBackupResponse.CountsEntry
+	0,  // 6: pulsequorum.v1.RotateCARequest.action:type_name -> pulsequorum.v1.RotateCARequest.Action
+	1,  // 7: pulsequorum.v1.RotateCAResponse.phase:type_name -> pulsequorum.v1.RotateCAResponse.Phase
+	18, // 8: pulsequorum.v1.RotateCAResponse.cas:type_name -> pulsequorum.v1.ClusterCAInfo
+	19, // 9: pulsequorum.v1.RotateCAResponse.nodes:type_name -> pulsequorum.v1.NodeCertificateInfo
+	2,  // 10: pulsequorum.v1.ClusterService.Join:input_type -> pulsequorum.v1.JoinRequest
+	4,  // 11: pulsequorum.v1.ClusterService.RenewCertificate:input_type -> pulsequorum.v1.RenewCertificateRequest
+	6,  // 12: pulsequorum.v1.ClusterService.Apply:input_type -> pulsequorum.v1.ApplyRequest
+	8,  // 13: pulsequorum.v1.ClusterService.GetStatus:input_type -> pulsequorum.v1.GetStatusRequest
+	11, // 14: pulsequorum.v1.ClusterService.RemoveNode:input_type -> pulsequorum.v1.RemoveNodeRequest
+	13, // 15: pulsequorum.v1.ClusterService.RestoreBackup:input_type -> pulsequorum.v1.RestoreBackupRequest
+	16, // 16: pulsequorum.v1.ClusterService.RotateCA:input_type -> pulsequorum.v1.RotateCARequest
+	3,  // 17: pulsequorum.v1.ClusterService.Join:output_type -> pulsequorum.v1.JoinResponse
+	5,  // 18: pulsequorum.v1.ClusterService.RenewCertificate:output_type -> pulsequorum.v1.RenewCertificateResponse
+	7,  // 19: pulsequorum.v1.ClusterService.Apply:output_type -> pulsequorum.v1.ApplyResponse
+	9,  // 20: pulsequorum.v1.ClusterService.GetStatus:output_type -> pulsequorum.v1.GetStatusResponse
+	12, // 21: pulsequorum.v1.ClusterService.RemoveNode:output_type -> pulsequorum.v1.RemoveNodeResponse
+	15, // 22: pulsequorum.v1.ClusterService.RestoreBackup:output_type -> pulsequorum.v1.RestoreBackupResponse
+	17, // 23: pulsequorum.v1.ClusterService.RotateCA:output_type -> pulsequorum.v1.RotateCAResponse
+	17, // [17:24] is the sub-list for method output_type
+	10, // [10:17] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_cluster_proto_init() }
@@ -1310,13 +1860,14 @@ func file_pulsequorum_v1_cluster_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pulsequorum_v1_cluster_proto_rawDesc), len(file_pulsequorum_v1_cluster_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   15,
+			NumEnums:      2,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_pulsequorum_v1_cluster_proto_goTypes,
 		DependencyIndexes: file_pulsequorum_v1_cluster_proto_depIdxs,
+		EnumInfos:         file_pulsequorum_v1_cluster_proto_enumTypes,
 		MessageInfos:      file_pulsequorum_v1_cluster_proto_msgTypes,
 	}.Build()
 	File_pulsequorum_v1_cluster_proto = out.File

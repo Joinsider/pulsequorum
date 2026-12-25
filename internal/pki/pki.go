@@ -129,6 +129,17 @@ func Fingerprint(cert *x509.Certificate) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
+// IssuerOf returns the CA of cas that signed leaf, or nil. It checks the
+// signature only; use Verifier for validity.
+func IssuerOf(leaf *x509.Certificate, cas []*x509.Certificate) *x509.Certificate {
+	for _, ca := range cas {
+		if leaf.CheckSignatureFrom(ca) == nil {
+			return ca
+		}
+	}
+	return nil
+}
+
 // SerialString is the canonical form of a serial number in the revocation list.
 func SerialString(cert *x509.Certificate) string { return cert.SerialNumber.Text(16) }
 
@@ -191,12 +202,7 @@ func ParseCA(certDER, keyDER []byte) (*CA, error) {
 }
 
 // ClusterID returns the cluster the CA belongs to.
-func (ca *CA) ClusterID() string {
-	if len(ca.Cert.URIs) == 1 {
-		return ca.Cert.URIs[0].Host
-	}
-	return ""
-}
+func (ca *CA) ClusterID() string { return ClusterIDOfCA(ca.Cert) }
 
 // MarshalKey returns the CA key as PKCS#8 DER, for encryption (ADR 0011).
 func (ca *CA) MarshalKey() ([]byte, error) { return x509.MarshalPKCS8PrivateKey(ca.Key) }
