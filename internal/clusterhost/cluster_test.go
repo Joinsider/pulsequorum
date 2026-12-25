@@ -43,6 +43,10 @@ const (
 	// testRevocationReload is the period in which revoked certificates reach
 	// the handshakes; the production default is 10 s.
 	testRevocationReload = 500 * time.Millisecond
+	// Timings of the CA rotation (ADR 0039), minutes to an hour in production.
+	testCARotationInterval = 100 * time.Millisecond
+	testCARotationDwell    = 500 * time.Millisecond
+	testCARetireWait       = 500 * time.Millisecond
 )
 
 type testNode struct {
@@ -195,6 +199,9 @@ func launch(ctx context.Context, t *testing.T, n *testNode, seeds []string, toke
 		HealthThreshold:     testHealthThreshold,
 		PromotePoll:         n.promotePoll,
 		RevocationReload:    testRevocationReload,
+		CARotationInterval:  testCARotationInterval,
+		CARotationDwell:     testCARotationDwell,
+		CARetireWait:        testCARetireWait,
 	})
 	if err != nil {
 		// The state is not registered for cleanup yet; close it here.

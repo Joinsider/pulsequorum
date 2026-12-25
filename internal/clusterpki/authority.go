@@ -44,6 +44,11 @@ var ErrNoCA = errors.New("cluster CA does not exist yet")
 // its CA is no longer trusted (ADR 0039, 7).
 var ErrUntrustedLeaf = errors.New("certificate is not accepted during the CA rotation")
 
+// ErrRotationInProgress means that a join token cannot be created right now:
+// some voters still have a certificate of the CA that no longer signs, and a
+// node joining through them would reject it (ADR 0039, 3).
+var ErrRotationInProgress = errors.New("a CA rotation is in progress; retry when all voters have a certificate of the active CA")
+
 // Applier proposes commands to the Raft cluster.
 type Applier interface {
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
@@ -63,6 +68,9 @@ type Authority struct {
 	Keyring Keyring
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
+	// JoinReady returns an error, usually ErrRotationInProgress, while no join
+	// token may be created; nil always allows it.
+	JoinReady func(ctx context.Context) error
 }
 
 func (a *Authority) now() time.Time {
@@ -86,22 +94,12 @@ func (a *Authority) Ensure(ctx context.Context, isLeader bool) error {
 	if err != nil {
 		return fmt.Errorf("cluster ID: %w", err)
 	}
-	ca, err := pki.NewCA(clusterID.String(), a.now())
+	fp, certDER, keyEnc, err := a.newCA(clusterID.String())
 	if err != nil {
 		return err
 	}
-	keyDER, err := ca.MarshalKey()
-	if err != nil {
-		return fmt.Errorf("marshal CA key: %w", err)
-	}
-	fp := pki.Fingerprint(ca.Cert)
-	keyEnc, err := a.Keyring.Encrypt(keyDER, caKeyAAD(fp))
-	clear(keyDER)
-	if err != nil {
-		return fmt.Errorf("encrypt CA key: %w", err)
-	}
 	cmd, err := cluster.NewPutClusterCA(bootstrapCARequestID, fp, cluster.CADocument{
-		ClusterID: clusterID.String(), CertDER: ca.Cert.Raw, KeyEnc: keyEnc,
+		ClusterID: clusterID.String(), CertDER: certDER, KeyEnc: keyEnc,
 	})
 	if err != nil {
 		return err
@@ -118,6 +116,50 @@ func (a *Authority) Ensure(ctx context.Context, isLeader bool) error {
 		return fmt.Errorf("store cluster CA: %w", err)
 	}
 	return nil
+}
+
+// newCA creates a CA and encrypts its key, which leaves this function only as
+// ciphertext bound to the CA (ADR 0011).
+func (a *Authority) newCA(clusterID string) (fingerprint string, certDER []byte, keyEnc string, err error) {
+	ca, err := pki.NewCA(clusterID, a.now())
+	if err != nil {
+		return "", nil, "", err
+	}
+	keyDER, err := ca.MarshalKey()
+	if err != nil {
+		return "", nil, "", fmt.Errorf("marshal CA key: %w", err)
+	}
+	fingerprint = pki.Fingerprint(ca.Cert)
+	keyEnc, err = a.Keyring.Encrypt(keyDER, caKeyAAD(fingerprint))
+	clear(keyDER)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("encrypt CA key: %w", err)
+	}
+	return fingerprint, ca.Cert.Raw, keyEnc, nil
+}
+
+// AddNext creates a new CA for the same cluster and starts its rotation
+// (ADR 0039, 2). It runs on the leader. The FSM rejects it while another
+// rotation is in progress.
+func (a *Authority) AddNext(ctx context.Context, actor *pb.Actor, emergency, manual bool) (string, error) {
+	active, err := a.current(ctx)
+	if err != nil {
+		return "", err
+	}
+	fp, certDER, keyEnc, err := a.newCA(active.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	res, err := a.Cluster.Apply(ctx, cluster.NewAddClusterCA(uuid.NewString(), actor, cluster.AddClusterCADocument{
+		Fingerprint: fp, CertDER: certDER, KeyEnc: keyEnc, Emergency: emergency, Manual: manual,
+	}))
+	if err == nil {
+		err = res.Err
+	}
+	if err != nil {
+		return "", fmt.Errorf("add cluster CA: %w", err)
+	}
+	return fp, nil
 }
 
 func ignoreNoCA(err error) error {
@@ -304,6 +346,11 @@ func (a *Authority) CreateJoinTokenFor(ctx context.Context, role pki.Role, tenan
 		return "", time.Time{}, fmt.Errorf("token lifetime must be between 0 and %s", MaxTokenTTL)
 	case tenantID != "" && role != pki.RoleProbe:
 		return "", time.Time{}, errors.New("only probe tokens can be bound to a tenant")
+	}
+	if a.JoinReady != nil {
+		if err := a.JoinReady(ctx); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	bundle, _, err := a.Bundle(ctx)
 	if err != nil {

@@ -32,6 +32,10 @@ type ProbeSessionInfo struct {
 	ConnectedVoterID string
 	ConnectedSinceMs int64
 	LastMessageMs    int64
+	// IssuerFingerprint and BundleFingerprints are the CA of the probe's
+	// certificate and the CAs it trusts (ADR 0039, 4).
+	IssuerFingerprint  string
+	BundleFingerprints []string
 }
 
 type probeHealthState struct {

@@ -50,6 +50,7 @@ var Access = map[string]clusternet.Access{
 	pb.ClusterService_GetStatus_FullMethodName:            clusternet.VoterOnly,
 	pb.ClusterService_RemoveNode_FullMethodName:           clusternet.VoterOnly,
 	pb.ClusterService_RestoreBackup_FullMethodName:        clusternet.VoterOnly,
+	pb.ClusterService_RotateCA_FullMethodName:             clusternet.VoterOnly,
 	pb.ReplicationService_StreamHeartbeats_FullMethodName: clusternet.VoterOnly,
 	pb.ReplicationService_GetWatermarks_FullMethodName:    clusternet.VoterOnly,
 	pb.ReplicationService_FetchRange_FullMethodName:       clusternet.VoterOnly,
@@ -101,6 +102,8 @@ type Service struct {
 	// directory).
 	Restore         func(ctx context.Context, src io.ReadSeeker, o backup.Opener) (backup.Summary, error)
 	RestoreSpoolDir string
+	// Rotator runs the actions of RotateCA; nil disables it.
+	Rotator *CARotator
 }
 
 // OwnSignals are the signals of this node that GetStatus reports (ADR 0025).
@@ -116,6 +119,8 @@ type OwnSignals struct {
 	WALBytes func() (state, metrics int64)
 	// CertNotAfter returns the expiry of the node certificate; zero if there is none.
 	CertNotAfter func() time.Time
+	// ClusterTrust returns the state of this node in a CA rotation.
+	ClusterTrust func() ClusterTrust
 	// ReplicationLagMs returns the largest lag to a connected peer in
 	// milliseconds, -1 if a connected peer never caught up, 0 without peers.
 	ReplicationLagMs func() int64
@@ -126,6 +131,15 @@ type OwnSignals struct {
 	// MetricsImportPending reports that the cluster was restored from a backup
 	// with metrics and this node has not imported them (ADR 0038, point 5).
 	MetricsImportPending func(ctx context.Context) bool
+}
+
+// ClusterTrust says how far a node followed a CA rotation (ADR 0039, 4).
+type ClusterTrust struct {
+	// Issuer is the fingerprint of the CA of the node certificate, Serial its
+	// serial, Bundle the fingerprints of the trusted CAs.
+	Issuer string
+	Serial string
+	Bundle []string
 }
 
 var _ pb.ClusterServiceServer = (*Service)(nil)
@@ -517,6 +531,10 @@ func (o OwnSignals) fill(out *pb.GetStatusResponse) {
 		if t := o.CertNotAfter(); !t.IsZero() {
 			out.CertNotAfterMs = t.UnixMilli()
 		}
+	}
+	if o.ClusterTrust != nil {
+		t := o.ClusterTrust()
+		out.CertIssuerFingerprint, out.CertSerial, out.TrustBundleFingerprints = t.Issuer, t.Serial, t.Bundle
 	}
 	if o.ReplicationLagMs != nil {
 		out.ReplicationLagMs = o.ReplicationLagMs()

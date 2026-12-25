@@ -435,6 +435,37 @@ func (n *NodeCert) Reissue(ctx context.Context, issue IssueFunc) error {
 	return n.reissue(ctx, issue)
 }
 
+// StoreBundle keeps the trust bundle on disk in step with the replicated
+// state. It is the trust anchor of this node before it can read the state
+// (ADR 0039, 3). Without a certificate, or if nothing changed, it does nothing.
+func (n *NodeCert) StoreBundle(bundle []*x509.Certificate) error {
+	n.renewMu.Lock()
+	defer n.renewMu.Unlock()
+	if n.Leaf() == nil || len(bundle) == 0 {
+		return nil
+	}
+	n.mu.RLock()
+	same := slices.EqualFunc(n.bundle, bundle, (*x509.Certificate).Equal)
+	n.mu.RUnlock()
+	path := filepath.Join(n.DataDir, tlsDir, bundleFile)
+	if same {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+	}
+	var out []byte
+	for _, c := range bundle {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	if err := writeAtomic(path, out, 0o644); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	n.bundle = slices.Clone(bundle)
+	n.mu.Unlock()
+	return nil
+}
+
 func (n *NodeCert) reissue(ctx context.Context, issue IssueFunc) error {
 	key, csr, err := n.NewCSR()
 	if err != nil {
