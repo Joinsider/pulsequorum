@@ -270,7 +270,7 @@ func auditBackup(ctx context.Context, state *sqlite.StateStore, localAddr string
 		logger.Warn("backup recorded locally only",
 			"backup_id", rb.GetBackupId(),
 			"recipient_fingerprints", rb.GetRecipientFingerprints(),
-			"passphrase", rb.GetPassphrase(),
+			"recipients", len(rb.GetRecipientFingerprints()), // 0: encrypted with a passphrase
 			"command_level", level,
 			"required_level", cluster.BackupCommandLevel)
 		return nil
