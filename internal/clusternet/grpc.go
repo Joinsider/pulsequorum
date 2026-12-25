@@ -160,7 +160,7 @@ func authorize(ctx context.Context, levels map[string]Access, method string) err
 func DialVoter(address string, sec Security) (*grpc.ClientConn, error) {
 	cfg := pki.ClientConfig(sec.Holder, sec.Verifier, "", pki.OnlyVoters, ALPNGRPC)
 	return grpc.NewClient(address,
-		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+		grpc.WithTransportCredentials(trackedCreds{TransportCredentials: credentials.NewTLS(cfg), tracker: sec.Conns}),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: true}),
 	)
 }
