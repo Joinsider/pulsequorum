@@ -19,6 +19,7 @@ import (
 	"github.com/hashicorp/raft"
 	"google.golang.org/grpc"
 
+	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
@@ -317,6 +318,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		NodeID: opts.NodeID, Advertise: opts.Advertise, DataDir: opts.DataDir, Timeout: opts.Timeout,
 		Transport: transport, Join: opts.Prepared.Joining, Logger: opts.Log,
 		Forwarder:         &membership.Forwarder{Client: h.leaderClientFor},
+		LeaderCommitIndex: h.leaderCommitIndex,
 		RaftLogLevel:      opts.RaftLogLevel,
 		RaftLogJSON:       opts.RaftLogJSON,
 		MaxCommandVersion: opts.MaxCommandVersion,
@@ -378,10 +380,14 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	}
 
 	h.grpc = grpc.NewServer(clusternet.ServerOptions(membership.Access)...)
+	// The restore (ADR 0038, 4) runs on the voter only; the incoming file is
+	// spooled into the data directory.
+	restorer := &backup.Restorer{Node: node, State: opts.State, KEK: opts.KEK, Log: opts.Log, DataDir: opts.DataDir}
 	h.service = &membership.Service{
 		Node: node, State: opts.State, Authority: h.Authority, Manager: h.Manager,
 		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, DialLeader: h.dial, Log: opts.Log, Clock: clock,
 		SelfCheck: opts.SelfCheck, Own: h.ownSignals(opts), SSRFProtection: opts.SSRFProtection,
+		Restore: restorer.Restore, RestoreSpoolDir: opts.DataDir,
 	}
 	h.service.Own.ProbeSessions = h.ProbeGW.Sessions
 	pb.RegisterClusterServiceServer(h.grpc, h.service)
@@ -661,6 +667,20 @@ func (h *Host) leaderClientFor(address string) (pb.ClusterServiceClient, error) 
 	h.leaderAddr = address
 	h.leaderClient = pb.NewClusterServiceClient(conn)
 	return h.leaderClient, nil
+}
+
+// leaderCommitIndex asks the leader at address for its commit index over the
+// connection the forwarder uses (ADR 0038, 3B step 1).
+func (h *Host) leaderCommitIndex(ctx context.Context, address string) (uint64, error) {
+	client, err := h.leaderClientFor(address)
+	if err != nil {
+		return 0, err
+	}
+	st, err := client.GetStatus(ctx, &pb.GetStatusRequest{})
+	if err != nil {
+		return 0, err
+	}
+	return st.GetCommitIndex(), nil
 }
 
 func (h *Host) closeLeaderConn() {

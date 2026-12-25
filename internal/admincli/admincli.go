@@ -52,6 +52,9 @@ func commands() []command {
 		{"raft-info", "show this node's Raft log position and configuration (node stopped)", runRaftInfo},
 		{"recover", "make this node the only voter after quorum loss (node stopped)", runRecover},
 		{"reset-password", "set a new password for a local user (node running)", runResetPassword},
+		{"backup", "write an encrypted backup of this node's data (node running)", runBackup},
+		{"restore", "restore a backup into this fresh cluster; dry run without --yes (node running)", runRestore},
+		{"restore-metrics", "import the metrics of the backup this cluster was restored from (local, idempotent)", runRestoreMetrics},
 	}
 }
 

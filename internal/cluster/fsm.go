@@ -361,6 +361,8 @@ func applyPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command) (json.
 		return applyPruneAudit(ctx, tx, cmd, p.PruneAudit)
 	case *pb.Command_Batch:
 		return applyBatch(ctx, tx, cmd, p.Batch)
+	case *pb.Command_RecordBackup:
+		return applyRecordBackup(ctx, tx, cmd, p.RecordBackup)
 	case nil:
 		return nil, invalid("command without payload")
 	default:

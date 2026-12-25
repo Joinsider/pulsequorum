@@ -5,10 +5,15 @@ package clusterhost
 
 import (
 	"context"
+	"database/sql"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"github.com/joinsider/pulsequorum/internal/pki"
+	"github.com/joinsider/pulsequorum/internal/store"
+	"github.com/joinsider/pulsequorum/internal/store/sqlite"
+	"github.com/joinsider/pulsequorum/internal/store/sqlite/sqlitetest"
 	"github.com/joinsider/pulsequorum/internal/sysalert"
 )
 
@@ -82,5 +87,68 @@ func TestSignalTrackerExpires(t *testing.T) {
 	got := tr.snapshot(now)
 	if _, ok := got["fresh"]; !ok || len(got) != 1 {
 		t.Errorf("snapshot = %v, want only the fresh peer", got)
+	}
+}
+
+// ADR 0038, point 5: a restored node with metrics whose metrics.db does not
+// carry the import of that backup reports the import as pending.
+func TestMetricsImportPending(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const backupID = "0190a6c2-7d1e-7b00-8000-0000000000c3"
+	tests := []struct {
+		name        string
+		marker      string // restored_from; empty for no restore
+		withMetrics string // restored_metrics value
+		imported    string // metrics marker; empty for none
+		noMetrics   bool   // no metrics store at all
+		want        bool
+	}{
+		{name: "not restored"},
+		{name: "restored without metrics", marker: backupID, withMetrics: "0", want: false},
+		{name: "metrics not imported", marker: backupID, withMetrics: "1", want: true},
+		{name: "metrics imported", marker: backupID, withMetrics: "1", imported: backupID, want: false},
+		{name: "imported from another backup", marker: backupID, withMetrics: "1", imported: "0190a6c2-7d1e-7b00-8000-0000000000d4", want: true},
+		{name: "no metrics store", marker: backupID, withMetrics: "1", noMetrics: true, want: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			st := sqlitetest.OpenState(t, dir)
+			if tc.marker != "" {
+				db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, sqlite.StateFile)+"?_pragma=busy_timeout(5000)")
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = db.Close() }()
+				if _, err := db.ExecContext(ctx, `INSERT OR REPLACE INTO fsm_meta (key, value) VALUES (?, ?), (?, ?)`,
+					sqlite.MetaRestoredFrom, tc.marker, sqlite.MetaRestoredMetrics, tc.withMetrics); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var metrics store.Metrics
+			if !tc.noMetrics {
+				m, err := sqlite.OpenMetrics(ctx, dir, sqlite.MetricsOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = m.Close() })
+				if tc.imported != "" {
+					db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, sqlite.MetricsFile)+"?_pragma=busy_timeout(5000)")
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer func() { _ = db.Close() }()
+					if _, err := db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)`,
+						sqlite.MetaRestoredMetricsFrom, tc.imported); err != nil {
+						t.Fatal(err)
+					}
+				}
+				metrics = m
+			}
+			if got := metricsImportPending(ctx, st, metrics); got != tc.want {
+				t.Errorf("metricsImportPending = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

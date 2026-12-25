@@ -64,6 +64,7 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_RegisterNode]():       auditAlways,
 	reflect.TypeFor[*pb.Command_RegisterProbe]():      auditAlways,
 	reflect.TypeFor[*pb.Command_SetFeatureLevel]():    auditAlways,
+	reflect.TypeFor[*pb.Command_RecordBackup]():       auditAlways,
 
 	// Operational commands: state, alert delivery, sessions, health, history,
 	// system alerts, checkpoints and the pruning itself.
@@ -282,6 +283,8 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return auditRegisterProbeRecords(p.RegisterProbe)
 	case *pb.Command_SetFeatureLevel:
 		return []auditRecord{systemRecord("cluster.set_feature_level", "cluster", strconv.FormatUint(uint64(p.SetFeatureLevel.GetLevel()), 10))}
+	case *pb.Command_RecordBackup:
+		return backupRecords(p.RecordBackup)
 	}
 	return nil
 }

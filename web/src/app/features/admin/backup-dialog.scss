@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 The Pulsequorum Authors
+
+mat-form-field {
+  width: 100%;
+}
+
+.recipients {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  word-break: break-all;
+}
+
+mat-checkbox {
+  margin-bottom: 0.5rem;
+}
+
+mat-progress-bar {
+  margin-top: 0.5rem;
+}
+
+.hint {
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.backup-id {
+  font-size: 0.8125rem;
+  word-break: break-all;
+}
+
+.notice,
+.error {
+  margin: 0;
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+  border: 1px solid currentColor;
+  border-radius: 8px;
+}
+
+.error {
+  color: var(--danger);
+}
+
+.detail {
+  display: block;
+  margin-top: 0.25rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}

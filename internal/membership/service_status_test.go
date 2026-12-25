@@ -132,3 +132,29 @@ func TestGetStatusReportsSSRFProtection(t *testing.T) {
 		}
 	}
 }
+
+// ADR 0038, point 5: GetStatus reports whether the node still has to import
+// the metrics of its restored backup; without the hook the field stays false.
+func TestGetStatusReportsMetricsImportPending(t *testing.T) {
+	for _, pending := range []bool{true, false} {
+		s := &Service{
+			Node: statusNode{st: cluster.Status{NodeID: "n1", RaftState: "Follower"}},
+			Own:  OwnSignals{MetricsImportPending: func(context.Context) bool { return pending }},
+		}
+		got, err := s.GetStatus(context.Background(), &pb.GetStatusRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.GetMetricsImportPending() != pending {
+			t.Errorf("MetricsImportPending = %v, want %v", got.GetMetricsImportPending(), pending)
+		}
+	}
+	bare := &Service{Node: statusNode{st: cluster.Status{NodeID: "n2"}}}
+	got, err := bare.GetStatus(context.Background(), &pb.GetStatusRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GetMetricsImportPending() {
+		t.Errorf("bare GetStatus reports a pending import")
+	}
+}

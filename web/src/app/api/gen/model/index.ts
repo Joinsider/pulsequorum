@@ -24,6 +24,7 @@ export * from './auditActorKind';
 export * from './auditEntry';
 export * from './auditLimitParameter';
 export * from './auditPage';
+export * from './backupRequest';
 export * from './badRequestResponse';
 export * from './bulkMonitorResult';
 export * from './bulkMonitorsInput';

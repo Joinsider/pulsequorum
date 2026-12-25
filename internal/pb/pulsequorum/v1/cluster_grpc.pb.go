@@ -27,6 +27,7 @@ const (
 	ClusterService_Apply_FullMethodName            = "/pulsequorum.v1.ClusterService/Apply"
 	ClusterService_GetStatus_FullMethodName        = "/pulsequorum.v1.ClusterService/GetStatus"
 	ClusterService_RemoveNode_FullMethodName       = "/pulsequorum.v1.ClusterService/RemoveNode"
+	ClusterService_RestoreBackup_FullMethodName    = "/pulsequorum.v1.ClusterService/RestoreBackup"
 )
 
 // ClusterServiceClient is the client API for ClusterService service.
@@ -56,6 +57,11 @@ type ClusterServiceClient interface {
 	// admin; requested_by is for the log only. A follower returns
 	// FAILED_PRECONDITION and never forwards again.
 	RemoveNode(ctx context.Context, in *RemoveNodeRequest, opts ...grpc.CallOption) (*RemoveNodeResponse, error)
+	// RestoreBackup restores a backup into this fresh cluster (ADR 0038, 4). Only
+	// the local node's own voter certificate may call it (the admin CLI next to
+	// the node); the server checks the fresh-cluster conditions. The first message
+	// carries the decryption key, the following ones the encrypted file.
+	RestoreBackup(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[RestoreBackupRequest, RestoreBackupResponse], error)
 }
 
 type clusterServiceClient struct {
@@ -116,6 +122,19 @@ func (c *clusterServiceClient) RemoveNode(ctx context.Context, in *RemoveNodeReq
 	return out, nil
 }
 
+func (c *clusterServiceClient) RestoreBackup(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[RestoreBackupRequest, RestoreBackupResponse], error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	stream, err := c.cc.NewStream(ctx, &ClusterService_ServiceDesc.Streams[0], ClusterService_RestoreBackup_FullMethodName, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	x := &grpc.GenericClientStream[RestoreBackupRequest, RestoreBackupResponse]{ClientStream: stream}
+	return x, nil
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ClusterService_RestoreBackupClient = grpc.ClientStreamingClient[RestoreBackupRequest, RestoreBackupResponse]
+
 // ClusterServiceServer is the server API for ClusterService service.
 // All implementations must embed UnimplementedClusterServiceServer
 // for forward compatibility.
@@ -143,6 +162,11 @@ type ClusterServiceServer interface {
 	// admin; requested_by is for the log only. A follower returns
 	// FAILED_PRECONDITION and never forwards again.
 	RemoveNode(context.Context, *RemoveNodeRequest) (*RemoveNodeResponse, error)
+	// RestoreBackup restores a backup into this fresh cluster (ADR 0038, 4). Only
+	// the local node's own voter certificate may call it (the admin CLI next to
+	// the node); the server checks the fresh-cluster conditions. The first message
+	// carries the decryption key, the following ones the encrypted file.
+	RestoreBackup(grpc.ClientStreamingServer[RestoreBackupRequest, RestoreBackupResponse]) error
 	mustEmbedUnimplementedClusterServiceServer()
 }
 
@@ -167,6 +191,9 @@ func (UnimplementedClusterServiceServer) GetStatus(context.Context, *GetStatusRe
 }
 func (UnimplementedClusterServiceServer) RemoveNode(context.Context, *RemoveNodeRequest) (*RemoveNodeResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method RemoveNode not implemented")
+}
+func (UnimplementedClusterServiceServer) RestoreBackup(grpc.ClientStreamingServer[RestoreBackupRequest, RestoreBackupResponse]) error {
+	return status.Error(codes.Unimplemented, "method RestoreBackup not implemented")
 }
 func (UnimplementedClusterServiceServer) mustEmbedUnimplementedClusterServiceServer() {}
 func (UnimplementedClusterServiceServer) testEmbeddedByValue()                        {}
@@ -279,6 +306,13 @@ func _ClusterService_RemoveNode_Handler(srv interface{}, ctx context.Context, de
 	return interceptor(ctx, in, info, handler)
 }
 
+func _ClusterService_RestoreBackup_Handler(srv interface{}, stream grpc.ServerStream) error {
+	return srv.(ClusterServiceServer).RestoreBackup(&grpc.GenericServerStream[RestoreBackupRequest, RestoreBackupResponse]{ServerStream: stream})
+}
+
+// This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
+type ClusterService_RestoreBackupServer = grpc.ClientStreamingServer[RestoreBackupRequest, RestoreBackupResponse]
+
 // ClusterService_ServiceDesc is the grpc.ServiceDesc for ClusterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -307,6 +341,12 @@ var ClusterService_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ClusterService_RemoveNode_Handler,
 		},
 	},
-	Streams:  []grpc.StreamDesc{},
+	Streams: []grpc.StreamDesc{
+		{
+			StreamName:    "RestoreBackup",
+			Handler:       _ClusterService_RestoreBackup_Handler,
+			ClientStreams: true,
+		},
+	},
 	Metadata: "pulsequorum/v1/cluster.proto",
 }

@@ -69,6 +69,8 @@ func minVersion(cmd *pb.Command) uint32 {
 	case *pb.Command_RegisterProbe,
 		*pb.Command_SetProbeAlert:
 		return ProbeCommandLevel
+	case *pb.Command_RecordBackup:
+		return BackupCommandLevel
 	}
 	return 0
 }

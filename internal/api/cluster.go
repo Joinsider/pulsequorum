@@ -189,18 +189,23 @@ func (h *Handlers) ListClusterNodes(ctx context.Context, _ gen.ListClusterNodesR
 	if h.deps.SSRFProtectionByNode != nil {
 		ssrf = h.deps.SSRFProtectionByNode()
 	}
+	var metricsPending map[string]bool
+	if h.deps.MetricsImportPendingByNode != nil {
+		metricsPending = h.deps.MetricsImportPendingByNode()
+	}
 	var probeSessions map[string]ProbeSessionView
 	if h.deps.ProbeSessions != nil {
 		probeSessions = h.deps.ProbeSessions()
 	}
 	view := clusterNodeView{
-		leaderID:   leaderID,
-		self:       self,
-		registered: registeredNodesByID(registry),
-		offsets:    offsets,
-		ssrf:       ssrf,
-		peers:      peers,
-		now:        h.deps.Now(),
+		leaderID:       leaderID,
+		self:           self,
+		registered:     registeredNodesByID(registry),
+		offsets:        offsets,
+		ssrf:           ssrf,
+		metricsPending: metricsPending,
+		peers:          peers,
+		now:            h.deps.Now(),
 	}
 	nodes := make([]gen.ClusterNode, 0, len(members))
 	memberSet := make(map[string]bool, len(members))
@@ -239,6 +244,7 @@ type clusterNodeView struct {
 	registered     map[string]store.Node
 	offsets        map[string]int64
 	ssrf           map[string]bool
+	metricsPending map[string]bool
 	peers          map[string]replication.PeerStatus
 	now            time.Time
 }
@@ -271,6 +277,10 @@ func buildClusterNode(m cluster.Member, view clusterNodeView) (gen.ClusterNode, 
 	// Absent for a node without a recent answer, so the SPA ignores it.
 	if enabled, ok := view.ssrf[m.ID]; ok {
 		node.SsrfProtection = &enabled
+	}
+	// Same rule for the metrics import of a restored cluster (ADR 0038, point 5).
+	if pending, ok := view.metricsPending[m.ID]; ok {
+		node.MetricsImportPending = &pending
 	}
 	if ps, ok := view.peers[m.ID]; ok && m.ID != view.self {
 		applyPeerStatus(&node, ps, view.now)
