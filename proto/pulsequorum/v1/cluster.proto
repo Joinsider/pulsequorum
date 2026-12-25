@@ -42,6 +42,11 @@ service ClusterService {
   // the node); the server checks the fresh-cluster conditions. The first message
   // carries the decryption key, the following ones the encrypted file.
   rpc RestoreBackup(stream RestoreBackupRequest) returns (RestoreBackupResponse);
+
+  // RotateCA shows or drives the CA rotation (ADR 0039, 5). Voters only: it is
+  // called by the admin CLI next to a node. A follower forwards it once to the
+  // leader, which checks the preconditions of each phase.
+  rpc RotateCA(RotateCARequest) returns (RotateCAResponse);
 }
 
 message JoinRequest {
@@ -74,6 +79,9 @@ message RenewCertificateRequest {
   // Accepted only from voter certificates when forwarding a probe's renewal.
   string forward_node_id = 2;
   string forward_tenant_id = 3;
+  // Certificate the forwarded probe authenticated with (DER). The leader needs
+  // its issuer and serial during a CA rotation (ADR 0039, 3).
+  bytes forward_certificate_der = 4;
 }
 
 message RenewCertificateResponse {
@@ -153,6 +161,11 @@ message GetStatusResponse {
   // The cluster was restored from a backup with metrics and this node has not
   // imported them yet (ADR 0038, point 5). Absent reads as false.
   bool metrics_import_pending = 23;
+  // CA that issued the node's certificate, the CAs the node trusts and the
+  // serial of its certificate (ADR 0039, 4). Empty from older nodes.
+  string cert_issuer_fingerprint = 24;
+  repeated string trust_bundle_fingerprints = 25;
+  string cert_serial = 26;
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -199,4 +212,73 @@ message RestoreBackupResponse {
   map<string, int64> counts = 2;
   uint64 applied_index = 3;
   string source_node = 4;
+}
+
+message RotateCARequest {
+  enum Action {
+    ACTION_UNSPECIFIED = 0;
+    // Report the state only.
+    ACTION_STATUS = 1;
+    // Create a new CA and distribute the trust in it.
+    ACTION_ROTATE = 2;
+    // Let the new CA sign, without waiting for the leader loop.
+    ACTION_ACTIVATE = 3;
+    // End the trust in the old CA.
+    ACTION_FINISH = 4;
+    // Return to the old CA. Not possible in an emergency rotation.
+    ACTION_ABORT = 5;
+  }
+  Action action = 1;
+  // Skip the preconditions of ACTION_ACTIVATE and ACTION_FINISH. Nodes that
+  // have not followed yet must join again.
+  bool force = 2;
+  // ACTION_ROTATE only: the old CA key is compromised.
+  bool emergency = 3;
+  // ACTION_ROTATE only: wait for the operator before each phase.
+  bool manual = 4;
+  // Node whose local CLI sent the request, for the audit log.
+  string requested_by = 5;
+}
+
+message RotateCAResponse {
+  enum Phase {
+    PHASE_UNSPECIFIED = 0;
+    PHASE_NONE = 1;
+    // The new CA is trusted, the old one signs.
+    PHASE_TRUST = 2;
+    // The new CA signs, the old one is still trusted.
+    PHASE_ISSUE = 3;
+    // An aborted rotation: the old CA signs again until the new one is removed.
+    PHASE_ABORT = 4;
+  }
+  Phase phase = 1;
+  repeated ClusterCAInfo cas = 2;
+  repeated NodeCertificateInfo nodes = 3;
+  // Unmet preconditions of the next phase, for humans.
+  repeated string blockers = 4;
+  bool emergency = 5;
+  bool manual = 6;
+  // Start of the current phase in Unix milliseconds, 0 without a rotation.
+  int64 phase_since_ms = 7;
+}
+
+message ClusterCAInfo {
+  string fingerprint = 1;
+  // "active", "next" or "previous".
+  string state = 2;
+  int64 not_after_ms = 3;
+  int64 created_ms = 4;
+}
+
+// NodeCertificateInfo says how far a node has followed the rotation.
+message NodeCertificateInfo {
+  string node_id = 1;
+  string name = 2;
+  // "voter" or "probe".
+  string role = 3;
+  bool reachable = 4;
+  // CA of the node's certificate; empty if unknown.
+  string issuer_fingerprint = 5;
+  // The node trusts the CA that is being introduced or active.
+  bool trusts_new_ca = 6;
 }

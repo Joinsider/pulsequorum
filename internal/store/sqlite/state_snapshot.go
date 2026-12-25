@@ -44,6 +44,10 @@ const probeCommandLevel = 10
 // nodes.public_url is left out of the fingerprint.
 const publicURLCommandLevel = 11
 
+// caRotationCommandLevel is the command level of ADR 0039. Below it the rotation
+// columns of cluster_ca and the table issued_certs are left out of the fingerprint.
+const caRotationCommandLevel = 13
+
 const orderByTenantID = "tenant_id, id"
 
 // fingerprintTables lists the replicated tables with a total order. fsm_meta
@@ -82,6 +86,7 @@ var fingerprintTables = []struct {
 	{"api_tokens", orderByTenantID, auditLevel},
 	{"audit_log", "raft_index, sub", auditLevel},
 	{"probe_alerts", "tenant_id, probe_id", probeCommandLevel},
+	{"issued_certs", "serial", caRotationCommandLevel},
 }
 
 // AppliedIndex returns the last applied Raft index stored in state.db.
@@ -294,6 +299,8 @@ func fingerprint(ctx context.Context, tx *sql.Tx) (string, error) {
 			skip = map[string]bool{"source": true}
 		case t.name == "nodes":
 			skip = nodeSkipColumns(level)
+		case t.name == "cluster_ca" && level < caRotationCommandLevel:
+			skip = map[string]bool{"state": true, "activated_ms": true, "emergency": true, "manual": true}
 		}
 		if err := hashTable(ctx, tx, h, t.name, t.orderBy, skip); err != nil {
 			return "", fmt.Errorf("fingerprint %s: %w", t.name, err)

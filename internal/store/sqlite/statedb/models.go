@@ -56,6 +56,10 @@ type ClusterCa struct {
 	CertDer     []byte
 	KeyEnc      string
 	CreatedMs   int64
+	State       string
+	ActivatedMs sql.NullInt64
+	Emergency   int64
+	Manual      int64
 }
 
 type DeletedTenant struct {
@@ -79,6 +83,14 @@ type Incident struct {
 	AffectedNodesJson string
 	Confirmed         int64
 	Reevaluated       int64
+}
+
+type IssuedCert struct {
+	Serial        string
+	NodeID        string
+	CaFingerprint string
+	NotAfterMs    int64
+	IssuedMs      int64
 }
 
 type JoinToken struct {

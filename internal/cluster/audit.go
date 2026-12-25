@@ -65,6 +65,12 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_RegisterProbe]():      auditAlways,
 	reflect.TypeFor[*pb.Command_SetFeatureLevel]():    auditAlways,
 	reflect.TypeFor[*pb.Command_RecordBackup]():       auditAlways,
+	reflect.TypeFor[*pb.Command_AddClusterCa]():       auditAlways,
+	reflect.TypeFor[*pb.Command_ActivateClusterCa]():  auditAlways,
+	reflect.TypeFor[*pb.Command_RemoveClusterCa]():    auditAlways,
+	// Every certificate the cluster hands out is worth an entry: it is what a
+	// compromised CA or voter would be traced by.
+	reflect.TypeFor[*pb.Command_RecordIssuedCertificate](): auditAlways,
 
 	// Operational commands: state, alert delivery, sessions, health, history,
 	// system alerts, checkpoints and the pruning itself.
@@ -285,6 +291,14 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return []auditRecord{systemRecord("cluster.set_feature_level", "cluster", strconv.FormatUint(uint64(p.SetFeatureLevel.GetLevel()), 10))}
 	case *pb.Command_RecordBackup:
 		return backupRecords(p.RecordBackup)
+	case *pb.Command_AddClusterCa:
+		return []auditRecord{systemRecord("cluster_ca.add", "cluster_ca", p.AddClusterCa.GetFingerprint())}
+	case *pb.Command_ActivateClusterCa:
+		return []auditRecord{systemRecord("cluster_ca.activate", "cluster_ca", p.ActivateClusterCa.GetFingerprint())}
+	case *pb.Command_RemoveClusterCa:
+		return []auditRecord{systemRecord("cluster_ca.remove", "cluster_ca", p.RemoveClusterCa.GetFingerprint())}
+	case *pb.Command_RecordIssuedCertificate:
+		return []auditRecord{systemRecord("certificate.issue", "certificate", p.RecordIssuedCertificate.GetSerial())}
 	}
 	return nil
 }

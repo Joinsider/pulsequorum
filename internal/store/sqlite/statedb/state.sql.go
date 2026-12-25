@@ -183,6 +183,27 @@ func (q *Queries) DeleteChannel(ctx context.Context, arg DeleteChannelParams) (i
 	return result.RowsAffected()
 }
 
+const deleteClusterCA = `-- name: DeleteClusterCA :execrows
+DELETE FROM cluster_ca WHERE fingerprint = ?
+`
+
+func (q *Queries) DeleteClusterCA(ctx context.Context, fingerprint string) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteClusterCA, fingerprint)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const deleteIssuedCertsByCA = `-- name: DeleteIssuedCertsByCA :exec
+DELETE FROM issued_certs WHERE ca_fingerprint = ?
+`
+
+func (q *Queries) DeleteIssuedCertsByCA(ctx context.Context, caFingerprint string) error {
+	_, err := q.db.ExecContext(ctx, deleteIssuedCertsByCA, caFingerprint)
+	return err
+}
+
 const deleteJoinToken = `-- name: DeleteJoinToken :execrows
 DELETE FROM join_tokens WHERE id = ?
 `
@@ -474,6 +495,15 @@ func (q *Queries) DeleteTenantUsers(ctx context.Context, tenantID string) error 
 	return err
 }
 
+const deleteUnusedJoinTokens = `-- name: DeleteUnusedJoinTokens :exec
+DELETE FROM join_tokens WHERE used_ms IS NULL
+`
+
+func (q *Queries) DeleteUnusedJoinTokens(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, deleteUnusedJoinTokens)
+	return err
+}
+
 const deleteUser = `-- name: DeleteUser :execrows
 DELETE FROM users WHERE tenant_id = ? AND id = ?
 `
@@ -710,6 +740,23 @@ func (q *Queries) GetIncident(ctx context.Context, arg GetIncidentParams) (GetIn
 		&i.Incident.Confirmed,
 		&i.Incident.Reevaluated,
 		&i.MonitorName,
+	)
+	return i, err
+}
+
+const getIssuedCert = `-- name: GetIssuedCert :one
+SELECT serial, node_id, ca_fingerprint, not_after_ms, issued_ms FROM issued_certs WHERE serial = ?
+`
+
+func (q *Queries) GetIssuedCert(ctx context.Context, serial string) (IssuedCert, error) {
+	row := q.db.QueryRowContext(ctx, getIssuedCert, serial)
+	var i IssuedCert
+	err := row.Scan(
+		&i.Serial,
+		&i.NodeID,
+		&i.CaFingerprint,
+		&i.NotAfterMs,
+		&i.IssuedMs,
 	)
 	return i, err
 }
@@ -1263,8 +1310,8 @@ func (q *Queries) InsertChannel(ctx context.Context, arg InsertChannelParams) er
 }
 
 const insertClusterCA = `-- name: InsertClusterCA :exec
-INSERT INTO cluster_ca (fingerprint, cluster_id, cert_der, key_enc, created_ms)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO cluster_ca (fingerprint, cluster_id, cert_der, key_enc, created_ms, state, activated_ms, emergency, manual)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertClusterCAParams struct {
@@ -1273,6 +1320,10 @@ type InsertClusterCAParams struct {
 	CertDer     []byte
 	KeyEnc      string
 	CreatedMs   int64
+	State       string
+	ActivatedMs sql.NullInt64
+	Emergency   int64
+	Manual      int64
 }
 
 func (q *Queries) InsertClusterCA(ctx context.Context, arg InsertClusterCAParams) error {
@@ -1282,6 +1333,10 @@ func (q *Queries) InsertClusterCA(ctx context.Context, arg InsertClusterCAParams
 		arg.CertDer,
 		arg.KeyEnc,
 		arg.CreatedMs,
+		arg.State,
+		arg.ActivatedMs,
+		arg.Emergency,
+		arg.Manual,
 	)
 	return err
 }
@@ -1881,9 +1936,10 @@ func (q *Queries) ListChannels(ctx context.Context, tenantID string) ([]Notifica
 }
 
 const listClusterCAs = `-- name: ListClusterCAs :many
-SELECT fingerprint, cluster_id, cert_der, key_enc, created_ms FROM cluster_ca ORDER BY created_ms, fingerprint
+SELECT fingerprint, cluster_id, cert_der, key_enc, created_ms, state, activated_ms, emergency, manual FROM cluster_ca ORDER BY state <> 'active', created_ms, fingerprint
 `
 
+// The active CA comes first: it signs, and join tokens pin it (ADR 0039).
 func (q *Queries) ListClusterCAs(ctx context.Context) ([]ClusterCa, error) {
 	rows, err := q.db.QueryContext(ctx, listClusterCAs)
 	if err != nil {
@@ -1899,6 +1955,10 @@ func (q *Queries) ListClusterCAs(ctx context.Context) ([]ClusterCa, error) {
 			&i.CertDer,
 			&i.KeyEnc,
 			&i.CreatedMs,
+			&i.State,
+			&i.ActivatedMs,
+			&i.Emergency,
+			&i.Manual,
 		); err != nil {
 			return nil, err
 		}
@@ -2003,6 +2063,39 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 			&i.Incident.Confirmed,
 			&i.Incident.Reevaluated,
 			&i.MonitorName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listIssuedCerts = `-- name: ListIssuedCerts :many
+SELECT serial, node_id, ca_fingerprint, not_after_ms, issued_ms FROM issued_certs ORDER BY issued_ms, serial
+`
+
+func (q *Queries) ListIssuedCerts(ctx context.Context) ([]IssuedCert, error) {
+	rows, err := q.db.QueryContext(ctx, listIssuedCerts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IssuedCert{}
+	for rows.Next() {
+		var i IssuedCert
+		if err := rows.Scan(
+			&i.Serial,
+			&i.NodeID,
+			&i.CaFingerprint,
+			&i.NotAfterMs,
+			&i.IssuedMs,
 		); err != nil {
 			return nil, err
 		}
@@ -2836,6 +2929,15 @@ func (q *Queries) PruneDedup(ctx context.Context, issuedAtMs int64) (int64, erro
 	return result.RowsAffected()
 }
 
+const pruneIssuedCerts = `-- name: PruneIssuedCerts :exec
+DELETE FROM issued_certs WHERE not_after_ms < ?
+`
+
+func (q *Queries) PruneIssuedCerts(ctx context.Context, notAfterMs int64) error {
+	_, err := q.db.ExecContext(ctx, pruneIssuedCerts, notAfterMs)
+	return err
+}
+
 const pruneJoinTokens = `-- name: PruneJoinTokens :exec
 DELETE FROM join_tokens WHERE expires_ms < ?
 `
@@ -2883,6 +2985,30 @@ type PruneStatusHistoryParams struct {
 // which still defines the status at before_ms.
 func (q *Queries) PruneStatusHistory(ctx context.Context, arg PruneStatusHistoryParams) error {
 	_, err := q.db.ExecContext(ctx, pruneStatusHistory, arg.TenantID, arg.MonitorID, arg.BeforeMs)
+	return err
+}
+
+const putIssuedCert = `-- name: PutIssuedCert :exec
+INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms)
+VALUES (?, ?, ?, ?, ?)
+`
+
+type PutIssuedCertParams struct {
+	Serial        string
+	NodeID        string
+	CaFingerprint string
+	NotAfterMs    int64
+	IssuedMs      int64
+}
+
+func (q *Queries) PutIssuedCert(ctx context.Context, arg PutIssuedCertParams) error {
+	_, err := q.db.ExecContext(ctx, putIssuedCert,
+		arg.Serial,
+		arg.NodeID,
+		arg.CaFingerprint,
+		arg.NotAfterMs,
+		arg.IssuedMs,
+	)
 	return err
 }
 
@@ -3106,6 +3232,24 @@ func (q *Queries) SetChannelState(ctx context.Context, arg SetChannelStateParams
 		arg.ID,
 	)
 	return err
+}
+
+const setClusterCAState = `-- name: SetClusterCAState :execrows
+UPDATE cluster_ca SET state = ?, activated_ms = ? WHERE fingerprint = ?
+`
+
+type SetClusterCAStateParams struct {
+	State       string
+	ActivatedMs sql.NullInt64
+	Fingerprint string
+}
+
+func (q *Queries) SetClusterCAState(ctx context.Context, arg SetClusterCAStateParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setClusterCAState, arg.State, arg.ActivatedMs, arg.Fingerprint)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const setFSMMeta = `-- name: SetFSMMeta :exec

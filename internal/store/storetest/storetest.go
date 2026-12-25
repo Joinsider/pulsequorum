@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -92,6 +93,9 @@ func RunState(t *testing.T, newState func(t *testing.T) store.State) {
 		{"StatusHistoryBatch", testStatusHistoryBatch},
 		{"ClusterCAs", testClusterCAs},
 		{"JoinTokens", testJoinTokens},
+		{"ClusterCARotation", testClusterCARotation},
+		{"IssuedCerts", testIssuedCerts},
+		{"UnusedJoinTokens", testUnusedJoinTokens},
 		{"RevokedCerts", testRevokedCerts},
 		{"RevokedNodes", testRevokedNodes},
 		{"Nodes", testNodes},
@@ -3112,6 +3116,201 @@ func testClusterCAs(t *testing.T, s store.State) {
 	}
 	if cas[1].Fingerprint != "fp-2" {
 		t.Errorf("second CA = %+v, want fp-2 (ordered by creation)", cas[1])
+	}
+}
+
+// setCAState stores the state and activation time of the CA with the fingerprint.
+func setCAState(t *testing.T, s store.State, fingerprint string, state store.CAState, activatedMs int64) error {
+	t.Helper()
+	return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.SetClusterCAState(ctx, fingerprint, state, activatedMs)
+	})
+}
+
+// testClusterCARotation covers the states of a rotation: the active CA is
+// listed first, the state and activation time can be changed, and a CA is
+// deleted with its issued certificates (ADR 0039).
+func testClusterCARotation(t *testing.T, s store.State) {
+	ctx := context.Background()
+	active := newClusterCA("fp-a", 100)
+	active.State = store.CAStateActive
+	previous := newClusterCA("fp-c", 10)
+	previous.State = store.CAStatePrevious
+	next := newClusterCA("fp-b", 50)
+	next.State = store.CAStateNext
+	for _, ca := range []store.ClusterCA{active, previous, next} {
+		if err := putClusterCA(t, s, ca); err != nil {
+			t.Fatalf("put %s: %v", ca.Fingerprint, err)
+		}
+	}
+	cas, err := s.ListClusterCAs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	for _, ca := range cas {
+		order = append(order, ca.Fingerprint)
+	}
+	if strings.Join(order, ",") != "fp-a,fp-c,fp-b" {
+		t.Errorf("order = %v, want the active CA first, then by creation", order)
+	}
+	if cas[1].State != store.CAStatePrevious || cas[2].State != store.CAStateNext {
+		t.Errorf("states = %q, %q; want previous, next", cas[1].State, cas[2].State)
+	}
+
+	if err := setCAState(t, s, "unknown", store.CAStateActive, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("state of unknown CA error = %v, want ErrNotFound", err)
+	}
+	// Swap: fp-b becomes active, fp-a becomes previous and loses its time.
+	if err := setCAState(t, s, "fp-b", store.CAStateActive, 500); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if err := setCAState(t, s, "fp-a", store.CAStatePrevious, 0); err != nil {
+		t.Fatalf("demote: %v", err)
+	}
+	cas, err = s.ListClusterCAs(ctx)
+	if err != nil || len(cas) != 3 {
+		t.Fatalf("CAs = %+v, %v", cas, err)
+	}
+	if cas[0].Fingerprint != "fp-b" || cas[0].State != store.CAStateActive || cas[0].ActivatedMs != 500 {
+		t.Errorf("first CA = %+v, want fp-b active since 500", cas[0])
+	}
+	for _, ca := range cas {
+		if ca.Fingerprint == "fp-a" && (ca.State != store.CAStatePrevious || ca.ActivatedMs != 0) {
+			t.Errorf("fp-a = %+v, want previous without activation time", ca)
+		}
+	}
+
+	// The mode flags are stored with the CA.
+	emergency := newClusterCA("fp-d", 300)
+	emergency.State = store.CAStateNext
+	emergency.Emergency = true
+	emergency.Manual = true
+	if err := putClusterCA(t, s, emergency); err != nil {
+		t.Fatal(err)
+	}
+	cas, err = s.ListClusterCAs(ctx)
+	if err != nil || len(cas) != 4 {
+		t.Fatalf("CAs = %+v, %v", cas, err)
+	}
+	if got := cas[3]; got.Fingerprint != "fp-d" || !got.Emergency || !got.Manual {
+		t.Errorf("emergency CA = %+v, want emergency and manual", got)
+	}
+
+	// Deleting a CA removes its issued certificates and nothing else.
+	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "c1", NodeID: "node-1", CAFingerprint: "fp-c", NotAfterMs: 9000, IssuedMs: 20}); err != nil {
+		t.Fatal(err)
+	}
+	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "a1", NodeID: "node-2", CAFingerprint: "fp-b", NotAfterMs: 9000, IssuedMs: 30}); err != nil {
+		t.Fatal(err)
+	}
+	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.DeleteClusterCA(ctx, "fp-c") }); err != nil {
+		t.Fatalf("delete CA: %v", err)
+	}
+	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.DeleteClusterCA(ctx, "fp-c") }); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("delete unknown CA error = %v, want ErrNotFound", err)
+	}
+	cas, err = s.ListClusterCAs(ctx)
+	if err != nil || len(cas) != 3 {
+		t.Fatalf("CAs after delete = %+v, %v", cas, err)
+	}
+	for _, ca := range cas {
+		if ca.Fingerprint == "fp-c" {
+			t.Error("deleted CA is still listed")
+		}
+	}
+	if _, err := s.GetIssuedCert(ctx, "c1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("certificate of deleted CA error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetIssuedCert(ctx, "a1"); err != nil {
+		t.Errorf("certificate of another CA: %v", err)
+	}
+}
+
+// putIssuedCert records a certificate in its own transaction.
+func putIssuedCert(t *testing.T, s store.State, c store.IssuedCert) error {
+	t.Helper()
+	return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.PutIssuedCert(ctx, c)
+	})
+}
+
+// testIssuedCerts covers the record of issued certificates: unique serials,
+// lookup, ordering by issue time, and pruning of expired entries.
+func testIssuedCerts(t *testing.T, s store.State) {
+	ctx := context.Background()
+	x := store.IssuedCert{Serial: "x", NodeID: "node-1", CAFingerprint: "fp-1", NotAfterMs: 100, IssuedMs: 10}
+	y := store.IssuedCert{Serial: "y", NodeID: "node-2", CAFingerprint: "fp-1", NotAfterMs: 200, IssuedMs: 20}
+	z := store.IssuedCert{Serial: "z", NodeID: "node-3", CAFingerprint: "fp-1", NotAfterMs: 300, IssuedMs: 5}
+	for _, c := range []store.IssuedCert{x, y, z} {
+		if err := putIssuedCert(t, s, c); err != nil {
+			t.Fatalf("put %s: %v", c.Serial, err)
+		}
+	}
+	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "x", NodeID: "node-9", CAFingerprint: "fp-1", NotAfterMs: 400, IssuedMs: 40}); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("duplicate serial error = %v, want ErrConflict", err)
+	}
+	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "w", CAFingerprint: "fp-1", NotAfterMs: 400, IssuedMs: 40}); err == nil {
+		t.Error("certificate without node ID accepted")
+	}
+
+	got, err := s.GetIssuedCert(ctx, "y")
+	if err != nil || got != y {
+		t.Errorf("GetIssuedCert(y) = %+v, %v; want %+v", got, err, y)
+	}
+	if _, err := s.GetIssuedCert(ctx, "unknown"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown serial error = %v, want ErrNotFound", err)
+	}
+
+	list, err := s.ListIssuedCerts(ctx)
+	if err != nil || len(list) != 3 {
+		t.Fatalf("ListIssuedCerts = %+v, %v", list, err)
+	}
+	if list[0] != z || list[1] != x || list[2] != y {
+		t.Errorf("order = %v, want z, x, y by issue time", []string{list[0].Serial, list[1].Serial, list[2].Serial})
+	}
+
+	// Pruning removes the certificates that expired before the cutoff only.
+	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.PruneIssuedCerts(ctx, 200) }); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if _, err := s.GetIssuedCert(ctx, "x"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("expired certificate error = %v, want ErrNotFound", err)
+	}
+	for _, serial := range []string{"y", "z"} {
+		if _, err := s.GetIssuedCert(ctx, serial); err != nil {
+			t.Errorf("certificate %s after prune: %v", serial, err)
+		}
+	}
+}
+
+// testUnusedJoinTokens covers the rule that a CA rotation deletes the join
+// tokens that were not redeemed, and keeps the redeemed ones.
+func testUnusedJoinTokens(t *testing.T, s store.State) {
+	ctx := context.Background()
+	for _, jt := range []store.JoinToken{
+		newJoinToken("unused-1", "voter", "", 100, 5000),
+		newJoinToken("used", "probe", tenantA, 100, 5000),
+		newJoinToken("unused-2", "probe", tenantA, 100, 5000),
+	} {
+		if err := putJoinToken(t, s, jt); err != nil {
+			t.Fatalf("put %s: %v", jt.ID, err)
+		}
+	}
+	if err := markJoinTokenUsed(t, s, "used", 200, "node-1"); err != nil {
+		t.Fatalf("redeem: %v", err)
+	}
+	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.DeleteUnusedJoinTokens(ctx) }); err != nil {
+		t.Fatalf("delete unused: %v", err)
+	}
+	for _, id := range []string{"unused-1", "unused-2"} {
+		if _, err := s.GetJoinToken(ctx, id); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("unused token %s error = %v, want ErrNotFound", id, err)
+		}
+	}
+	got, err := s.GetJoinToken(ctx, "used")
+	if err != nil || got.UsedMs != 200 || got.UsedBy != "node-1" {
+		t.Errorf("used token = %+v, %v; want it kept, used at 200 by node-1", got, err)
 	}
 }
 

@@ -519,11 +519,37 @@ WHERE h.tenant_id = sqlc.arg(tenant_id)
 ORDER BY h.monitor_id, h.since_ms;
 
 -- name: InsertClusterCA :exec
-INSERT INTO cluster_ca (fingerprint, cluster_id, cert_der, key_enc, created_ms)
-VALUES (?, ?, ?, ?, ?);
+INSERT INTO cluster_ca (fingerprint, cluster_id, cert_der, key_enc, created_ms, state, activated_ms, emergency, manual)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ListClusterCAs :many
-SELECT * FROM cluster_ca ORDER BY created_ms, fingerprint;
+-- The active CA comes first: it signs, and join tokens pin it (ADR 0039).
+SELECT * FROM cluster_ca ORDER BY state <> 'active', created_ms, fingerprint;
+
+-- name: SetClusterCAState :execrows
+UPDATE cluster_ca SET state = ?, activated_ms = ? WHERE fingerprint = ?;
+
+-- name: DeleteClusterCA :execrows
+DELETE FROM cluster_ca WHERE fingerprint = ?;
+
+-- name: PutIssuedCert :exec
+INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms)
+VALUES (?, ?, ?, ?, ?);
+
+-- name: GetIssuedCert :one
+SELECT * FROM issued_certs WHERE serial = ?;
+
+-- name: ListIssuedCerts :many
+SELECT * FROM issued_certs ORDER BY issued_ms, serial;
+
+-- name: PruneIssuedCerts :exec
+DELETE FROM issued_certs WHERE not_after_ms < ?;
+
+-- name: DeleteIssuedCertsByCA :exec
+DELETE FROM issued_certs WHERE ca_fingerprint = ?;
+
+-- name: DeleteUnusedJoinTokens :exec
+DELETE FROM join_tokens WHERE used_ms IS NULL;
 
 -- name: InsertJoinToken :exec
 INSERT INTO join_tokens (id, secret_hash, role, tenant_id, expires_ms, created_ms)

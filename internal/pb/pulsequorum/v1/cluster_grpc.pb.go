@@ -28,6 +28,7 @@ const (
 	ClusterService_GetStatus_FullMethodName        = "/pulsequorum.v1.ClusterService/GetStatus"
 	ClusterService_RemoveNode_FullMethodName       = "/pulsequorum.v1.ClusterService/RemoveNode"
 	ClusterService_RestoreBackup_FullMethodName    = "/pulsequorum.v1.ClusterService/RestoreBackup"
+	ClusterService_RotateCA_FullMethodName         = "/pulsequorum.v1.ClusterService/RotateCA"
 )
 
 // ClusterServiceClient is the client API for ClusterService service.
@@ -62,6 +63,10 @@ type ClusterServiceClient interface {
 	// the node); the server checks the fresh-cluster conditions. The first message
 	// carries the decryption key, the following ones the encrypted file.
 	RestoreBackup(ctx context.Context, opts ...grpc.CallOption) (grpc.ClientStreamingClient[RestoreBackupRequest, RestoreBackupResponse], error)
+	// RotateCA shows or drives the CA rotation (ADR 0039, 5). Voters only: it is
+	// called by the admin CLI next to a node. A follower forwards it once to the
+	// leader, which checks the preconditions of each phase.
+	RotateCA(ctx context.Context, in *RotateCARequest, opts ...grpc.CallOption) (*RotateCAResponse, error)
 }
 
 type clusterServiceClient struct {
@@ -135,6 +140,16 @@ func (c *clusterServiceClient) RestoreBackup(ctx context.Context, opts ...grpc.C
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ClusterService_RestoreBackupClient = grpc.ClientStreamingClient[RestoreBackupRequest, RestoreBackupResponse]
 
+func (c *clusterServiceClient) RotateCA(ctx context.Context, in *RotateCARequest, opts ...grpc.CallOption) (*RotateCAResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(RotateCAResponse)
+	err := c.cc.Invoke(ctx, ClusterService_RotateCA_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ClusterServiceServer is the server API for ClusterService service.
 // All implementations must embed UnimplementedClusterServiceServer
 // for forward compatibility.
@@ -167,6 +182,10 @@ type ClusterServiceServer interface {
 	// the node); the server checks the fresh-cluster conditions. The first message
 	// carries the decryption key, the following ones the encrypted file.
 	RestoreBackup(grpc.ClientStreamingServer[RestoreBackupRequest, RestoreBackupResponse]) error
+	// RotateCA shows or drives the CA rotation (ADR 0039, 5). Voters only: it is
+	// called by the admin CLI next to a node. A follower forwards it once to the
+	// leader, which checks the preconditions of each phase.
+	RotateCA(context.Context, *RotateCARequest) (*RotateCAResponse, error)
 	mustEmbedUnimplementedClusterServiceServer()
 }
 
@@ -194,6 +213,9 @@ func (UnimplementedClusterServiceServer) RemoveNode(context.Context, *RemoveNode
 }
 func (UnimplementedClusterServiceServer) RestoreBackup(grpc.ClientStreamingServer[RestoreBackupRequest, RestoreBackupResponse]) error {
 	return status.Error(codes.Unimplemented, "method RestoreBackup not implemented")
+}
+func (UnimplementedClusterServiceServer) RotateCA(context.Context, *RotateCARequest) (*RotateCAResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method RotateCA not implemented")
 }
 func (UnimplementedClusterServiceServer) mustEmbedUnimplementedClusterServiceServer() {}
 func (UnimplementedClusterServiceServer) testEmbeddedByValue()                        {}
@@ -313,6 +335,24 @@ func _ClusterService_RestoreBackup_Handler(srv interface{}, stream grpc.ServerSt
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ClusterService_RestoreBackupServer = grpc.ClientStreamingServer[RestoreBackupRequest, RestoreBackupResponse]
 
+func _ClusterService_RotateCA_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RotateCARequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterServiceServer).RotateCA(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterService_RotateCA_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterServiceServer).RotateCA(ctx, req.(*RotateCARequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ClusterService_ServiceDesc is the grpc.ServiceDesc for ClusterService service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -339,6 +379,10 @@ var ClusterService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RemoveNode",
 			Handler:    _ClusterService_RemoveNode_Handler,
+		},
+		{
+			MethodName: "RotateCA",
+			Handler:    _ClusterService_RotateCA_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{
