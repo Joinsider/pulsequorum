@@ -225,6 +225,8 @@ func (s *Service) redeemJoinToken(ctx context.Context, req *pb.JoinRequest, info
 	case errors.Is(err, clusterpki.ErrInvalidToken):
 		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId(), "address", info.GetAdvertiseAddr())
 		return clusterpki.Issued{}, status.Error(codes.PermissionDenied, "invalid join token")
+	case errors.Is(err, clusterpki.ErrTokenNotSpent):
+		return clusterpki.Issued{}, status.Error(codes.Unavailable, err.Error())
 	case err != nil:
 		return clusterpki.Issued{}, status.Error(codes.InvalidArgument, err.Error())
 	}

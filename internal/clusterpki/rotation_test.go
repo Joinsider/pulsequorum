@@ -94,6 +94,67 @@ func TestIssuedCertificatesAreRecorded(t *testing.T) {
 	}
 }
 
+// failingApplier fails the commands that match, before they reach the cluster.
+type failingApplier struct {
+	Applier
+	fail func(cmd *pb.Command) error
+}
+
+func (f failingApplier) Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error) {
+	if err := f.fail(cmd); err != nil {
+		return cluster.ApplyResult{}, err
+	}
+	return f.Applier.Apply(ctx, cmd)
+}
+
+// A leader change during a join must not cost the node its single-use token
+// (FA-PKI-02), and no certificate leaves without a redeemed token.
+func TestRedeemKeepsTheTokenOnPassingErrors(t *testing.T) {
+	isRecord := func(cmd *pb.Command) bool { return cmd.GetRecordIssuedCertificate() != nil }
+	isRedeem := func(cmd *pb.Command) bool { return cmd.GetRedeemJoinToken() != nil }
+	for _, tt := range []struct {
+		name  string
+		match func(*pb.Command) bool
+		err   error
+		kept  bool
+	}{
+		{"record not applied", isRecord, cluster.ErrNotApplied, true},
+		{"record outcome unknown", isRecord, cluster.ErrUnknownOutcome, true},
+		{"redeem not applied", isRedeem, cluster.ErrNotApplied, true},
+		{"redeem outcome unknown", isRedeem, cluster.ErrUnknownOutcome, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.raiseLevel(t)
+			token, _, err := e.auth.CreateJoinToken(e.ctx, pki.RoleVoter, "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := uuid.NewString()
+			e.auth.Cluster = failingApplier{e.node, func(cmd *pb.Command) error {
+				if tt.match(cmd) {
+					return tt.err
+				}
+				return nil
+			}}
+			issued, err := e.auth.Redeem(e.ctx, token, node, csr(t))
+			if err == nil || issued.Leaf != nil {
+				t.Fatalf("redeem = %+v, %v, want an error and no certificate", issued, err)
+			}
+			if got := errors.Is(err, ErrTokenNotSpent); got != tt.kept {
+				t.Fatalf("err = %v, token kept = %v, want %v", err, got, tt.kept)
+			}
+			if !tt.kept {
+				return
+			}
+			e.auth.Cluster = e.node
+			if _, err := e.auth.Redeem(e.ctx, token, node, csr(t)); err != nil {
+				t.Fatalf("retry with the same token: %v", err)
+			}
+		})
+	}
+}
+
 // FA-PKI-05, ADR 0039 section 7: who holds the old CA key gets neither a
 // connection nor a renewal in an emergency rotation, in both phases.
 func TestRotationTrustsOldCA(t *testing.T) {

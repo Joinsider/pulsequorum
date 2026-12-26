@@ -387,9 +387,16 @@ Präzisierungen aus der Umsetzung, die Entscheidung bleibt gleich:
   Verbindungen selbst schließt.
 - **Wartezeit vor `finish`:** Seit wann alle Nodes erneuert sind, steht nicht im Raft-Zustand. Nach einem Leaderwechsel
   beginnt die Wartezeit neu. Das verlängert nur die Überlappung.
+- **Backups:** Anders als in Abschnitt 7 angenommen, exportiert das Backup nach ADR 0038 die Cluster-Identität nicht, also
+  auch nicht CA, Rotationszustand und `issued_certs`. Ein Restore ändert das Vertrauen nicht. Die Warnung gilt für Kopien
+  von `DATA_DIR`.
 - **Probes:** Eine Probe meldet Aussteller und Bundle beim Verbindungsaufbau. Nach einem Wechsel verbindet sie sich
   deshalb neu. Auch eine private Probe eines Tenants kann eine reguläre Rotation aufhalten, bis sie offline ist oder der
   Betreiber `--force` nutzt.
+- **Beitritt während eines Leaderwechsels:** Seit der Erfassung schreibt ein Beitritt zweimal über Raft. Das Zertifikat
+  wird deshalb erfasst, bevor das Join-Token eingelöst wird, und erst danach ausgeliefert. Scheitert das Erfassen, bleibt
+  das Token gültig und der Node versucht es erneut. Aktiviert jemand dazwischen die neue CA, ist das Token gelöscht und
+  der Node bekommt kein Zertifikat der alten CA. Ein übrig gebliebener Eintrag passt nur auf das verworfene Zertifikat.
 
 ## Offene Fragen an Projektinhaber
 

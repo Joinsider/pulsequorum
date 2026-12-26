@@ -36,6 +36,11 @@ const bootstrapCARequestID = "bootstrap:cluster-ca"
 // whatever the reason (unknown, used, expired, wrong secret or CA).
 var ErrInvalidToken = errors.New("invalid join token")
 
+// ErrTokenNotSpent means that a join failed for a reason that may pass, such as
+// a leader change, and that the token is certainly still usable: the node may
+// retry with it.
+var ErrTokenNotSpent = errors.New("the join token was not used, retry")
+
 // ErrNoCA means the cluster has no CA yet (bootstrap still running).
 var ErrNoCA = errors.New("cluster CA does not exist yet")
 
@@ -401,16 +406,28 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	case err != nil:
 		return Issued{}, err
 	}
-	if stored.UsedMs != 0 || !pki.SecretMatches(tok.Secret, stored.SecretHash) {
+	// The FSM decides on use and expiry; checking here first keeps useless
+	// tokens from issuing and recording certificates.
+	if stored.UsedMs != 0 || a.now().UnixMilli() >= stored.ExpiresMs || !pki.SecretMatches(tok.Secret, stored.SecretHash) {
 		return Issued{}, ErrInvalidToken
 	}
 	// Validate the node ID and CSR before the token is spent.
-	probeID := pki.Identity{ClusterID: clusterID, NodeID: nodeID, Role: pki.Role(stored.Role), TenantID: stored.TenantID}
+	id := pki.Identity{ClusterID: clusterID, NodeID: nodeID, Role: pki.Role(stored.Role), TenantID: stored.TenantID}
 	if err := checkCSR(csrDER); err != nil {
 		return Issued{}, err
 	}
 	if _, err := uuid.Parse(nodeID); err != nil {
 		return Issued{}, errors.New("node ID must be a UUID")
+	}
+
+	// The certificate is issued and recorded before the token is spent, but
+	// returned only after: a leader change between the two writes must not cost
+	// the node its single-use token. A certificate whose token was not redeemed
+	// is dropped here; its record only ever matches that certificate. An
+	// activation in between deletes the token, so the redemption fails.
+	issued, err := a.issue(ctx, csrDER, id)
+	if err != nil {
+		return Issued{}, fmt.Errorf("%w: %w", ErrTokenNotSpent, err)
 	}
 
 	// A random request ID on purpose: a request ID derived from the token
@@ -424,6 +441,9 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	if errors.As(err, &cmdErr) {
 		return Issued{}, ErrInvalidToken
 	}
+	if errors.Is(err, cluster.ErrNotApplied) {
+		return Issued{}, fmt.Errorf("%w: %w", ErrTokenNotSpent, err)
+	}
 	if err != nil {
 		return Issued{}, fmt.Errorf("redeem join token: %w", err)
 	}
@@ -434,8 +454,10 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	if res.Duplicate {
 		return Issued{}, ErrInvalidToken
 	}
-	probeID.Role, probeID.TenantID = pki.Role(granted.Role), granted.TenantID
-	return a.issue(ctx, csrDER, probeID)
+	if pki.Role(granted.Role) != issued.Identity.Role || granted.TenantID != issued.Identity.TenantID {
+		return Issued{}, ErrInvalidToken
+	}
+	return issued, nil
 }
 
 // Renew issues a new certificate for an authenticated peer, keeping its
