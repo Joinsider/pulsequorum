@@ -60,7 +60,9 @@
         </div>
         <div>
           <dt>{{ t('monitorDetail.meta.target') }}</dt>
-          <dd class="target">{{ target() }}</dd>
+          <dd class="target">
+            {{ m.type === 'push' ? t('monitorDetail.push.target') : target() }}
+          </dd>
         </div>
         <div>
           <dt>{{ t('monitorDetail.meta.interval') }}</dt>
@@ -68,6 +70,10 @@
         </div>
       </dl>
     </section>
+
+    @if (m.type === 'push') {
+      <app-push-section [monitorId]="m.id" />
+    }
 
     @if (testBusy()) {
       <output class="card muted">{{ t('monitorDetail.test.running') }}</output>

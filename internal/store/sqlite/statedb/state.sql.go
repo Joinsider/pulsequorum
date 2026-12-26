@@ -447,6 +447,15 @@ func (q *Queries) DeleteTenantProbeAlerts(ctx context.Context, tenantID string) 
 	return err
 }
 
+const deleteTenantPushMonitors = `-- name: DeleteTenantPushMonitors :exec
+DELETE FROM push_monitors WHERE tenant_id = ?
+`
+
+func (q *Queries) DeleteTenantPushMonitors(ctx context.Context, tenantID string) error {
+	_, err := q.db.ExecContext(ctx, deleteTenantPushMonitors, tenantID)
+	return err
+}
+
 const deleteTenantRow = `-- name: DeleteTenantRow :execrows
 DELETE FROM tenants WHERE id = ?
 `
@@ -969,6 +978,49 @@ func (q *Queries) GetProbeAlert(ctx context.Context, arg GetProbeAlertParams) (P
 		&i.Active,
 		&i.SinceMs,
 		&i.UpdatedMs,
+	)
+	return i, err
+}
+
+const getPushMonitor = `-- name: GetPushMonitor :one
+SELECT tenant_id, monitor_id, token_hash, token_ms, last_ms, last_down, last_message FROM push_monitors WHERE tenant_id = ? AND monitor_id = ?
+`
+
+type GetPushMonitorParams struct {
+	TenantID  string
+	MonitorID string
+}
+
+func (q *Queries) GetPushMonitor(ctx context.Context, arg GetPushMonitorParams) (PushMonitor, error) {
+	row := q.db.QueryRowContext(ctx, getPushMonitor, arg.TenantID, arg.MonitorID)
+	var i PushMonitor
+	err := row.Scan(
+		&i.TenantID,
+		&i.MonitorID,
+		&i.TokenHash,
+		&i.TokenMs,
+		&i.LastMs,
+		&i.LastDown,
+		&i.LastMessage,
+	)
+	return i, err
+}
+
+const getPushMonitorByToken = `-- name: GetPushMonitorByToken :one
+SELECT tenant_id, monitor_id, token_hash, token_ms, last_ms, last_down, last_message FROM push_monitors WHERE token_hash = ?
+`
+
+func (q *Queries) GetPushMonitorByToken(ctx context.Context, tokenHash string) (PushMonitor, error) {
+	row := q.db.QueryRowContext(ctx, getPushMonitorByToken, tokenHash)
+	var i PushMonitor
+	err := row.Scan(
+		&i.TenantID,
+		&i.MonitorID,
+		&i.TokenHash,
+		&i.TokenMs,
+		&i.LastMs,
+		&i.LastDown,
+		&i.LastMessage,
 	)
 	return i, err
 }
@@ -3125,6 +3177,36 @@ func (q *Queries) PutRevokedNode(ctx context.Context, arg PutRevokedNodeParams) 
 	return err
 }
 
+const recordPush = `-- name: RecordPush :execrows
+UPDATE push_monitors
+SET last_ms = ?1, last_down = ?2, last_message = ?3
+WHERE tenant_id = ?4 AND monitor_id = ?5 AND (last_ms IS NULL OR last_ms < ?1)
+`
+
+type RecordPushParams struct {
+	LastMs      sql.NullInt64
+	LastDown    int64
+	LastMessage string
+	TenantID    string
+	MonitorID   string
+}
+
+// Only a newer push replaces the stored one; pushes may arrive out of order
+// because every voter collects its own (ADR 0045, section 5).
+func (q *Queries) RecordPush(ctx context.Context, arg RecordPushParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordPush,
+		arg.LastMs,
+		arg.LastDown,
+		arg.LastMessage,
+		arg.TenantID,
+		arg.MonitorID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const resolveIncident = `-- name: ResolveIncident :execrows
 UPDATE incidents SET resolved_ms = ?1
 WHERE tenant_id = ?2 AND monitor_id = ?3 AND resolved_ms = 0
@@ -3318,6 +3400,30 @@ func (q *Queries) SetNodeConnectivity(ctx context.Context, arg SetNodeConnectivi
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const setPushToken = `-- name: SetPushToken :exec
+INSERT INTO push_monitors (tenant_id, monitor_id, token_hash, token_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (tenant_id, monitor_id) DO UPDATE SET token_hash = excluded.token_hash, token_ms = excluded.token_ms
+`
+
+type SetPushTokenParams struct {
+	TenantID  string
+	MonitorID string
+	TokenHash string
+	TokenMs   int64
+}
+
+// A new token keeps the last push, so replacing it does not raise an alert.
+func (q *Queries) SetPushToken(ctx context.Context, arg SetPushTokenParams) error {
+	_, err := q.db.ExecContext(ctx, setPushToken,
+		arg.TenantID,
+		arg.MonitorID,
+		arg.TokenHash,
+		arg.TokenMs,
+	)
+	return err
 }
 
 const setUserLastLogin = `-- name: SetUserLastLogin :execrows

@@ -39,6 +39,7 @@ var typeTables = map[string]string{
 	TypeUser:                "users",
 	TypeNotificationChannel: "notification_channels",
 	TypeMonitor:             "monitors",
+	TypePushMonitor:         "push_monitors",
 	TypeMonitorChannel:      "monitor_channels",
 	TypeMaintenanceWindow:   "maintenance_windows",
 	TypeAPIToken:            "api_tokens",
@@ -50,6 +51,7 @@ var typeTables = map[string]string{
 // restoreDeleteOrder lists the exported tables of StateTables, children before
 // parents. The clearing does not depend on the cascades of the foreign keys.
 var restoreDeleteOrder = []string{
+	"push_monitors",
 	"monitor_tags",
 	"monitor_channels",
 	"monitor_status_history",
@@ -81,7 +83,9 @@ var restoreColumns = map[string][]string{
 	"monitors": {"tenant_id", "id", "name", "description", "type", "config_json", "interval_s",
 		"timeout_s", "retries", "recovery_threshold", "resend_interval_min", "assignment_json",
 		"consensus_policy", "paused", "revision", "created_ms", "updated_ms", "secrets_json"},
-	"monitor_tags":     {"tenant_id", "monitor_id", "tag"},
+	"monitor_tags": {"tenant_id", "monitor_id", "tag"},
+	"push_monitors": {"tenant_id", "monitor_id", "token_hash", "token_ms", "last_ms", "last_down",
+		"last_message"},
 	"monitor_channels": {"tenant_id", "monitor_id", "channel_id"},
 	"maintenance_windows": {"tenant_id", "id", "name", "description", "monitor_ids_json",
 		"schedule_json", "active", "revision", "created_ms", "updated_ms"},
@@ -203,6 +207,13 @@ func (t *SQLiteTarget) Put(ctx context.Context, typ string, rec any) error {
 			}
 		}
 		return t.written(typ, nil)
+	case TypePushMonitor:
+		v, err := recordAs[PushMonitor](typ, rec)
+		if err != nil {
+			return err
+		}
+		return t.written(typ, t.insert(ctx, "push_monitors", v.TenantID, v.MonitorID, v.TokenHash,
+			v.TokenMs, v.LastMs, v.LastDown, v.LastMessage))
 	case TypeMonitorChannel:
 		v, err := recordAs[MonitorChannel](typ, rec)
 		if err != nil {

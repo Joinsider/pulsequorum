@@ -263,6 +263,16 @@
         "label": "IP version",
         "options": { "auto": "Automatic", "ipv4": "IPv4", "ipv6": "IPv6" }
       }
+    },
+    "push": {
+      "periodSeconds": {
+        "label": "Expected interval (seconds)",
+        "hint": "Longest time between two pings, 30 seconds to 31 days"
+      },
+      "graceSeconds": {
+        "label": "Grace period (seconds)",
+        "hint": "Extra time after the expected ping before the monitor goes DOWN. 0 to 86400."
+      }
     }
   }
 }

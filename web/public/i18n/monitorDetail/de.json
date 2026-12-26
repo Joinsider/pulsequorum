@@ -93,5 +93,27 @@
     "notFound": "Dieser Monitor existiert nicht oder du hast keinen Zugriff darauf.",
     "section": "Dieser Bereich konnte nicht geladen werden.",
     "action": "Die Aktion ist fehlgeschlagen. Bitte versuche es erneut."
+  },
+  "push": {
+    "title": "Push",
+    "target": "Empfängt Pings vom überwachten System",
+    "url": "Push-URL",
+    "existsSince": "Eingerichtet seit {{ when }}",
+    "none": "Noch keine Push-URL",
+    "last": "Letzter Ping",
+    "noPush": "Noch kein Ping",
+    "create": "Push-URL erstellen",
+    "replace": {
+      "button": "Push-URL ersetzen",
+      "title": "Push-URL ersetzen?",
+      "message": "Die bisherige URL funktioniert sofort nicht mehr. Trage die neue URL im überwachten System ein, sonst geht der Monitor auf DOWN.",
+      "confirm": "Ersetzen"
+    },
+    "urlLabel": "Push-URL",
+    "onceOnly": "Diese URL wird nur jetzt angezeigt. Behandle sie wie ein Passwort: Wer sie kennt, kann Pings für diesen Monitor senden. Bewahre sie sicher auf.",
+    "copy": "URL kopieren",
+    "copied": "Kopiert",
+    "example": "Beispiel für einen Cronjob. Die Wiederholungen fangen kurze Netzwerkunterbrechungen ab.",
+    "close": "Schließen"
   }
 }
