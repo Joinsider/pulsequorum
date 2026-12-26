@@ -124,7 +124,35 @@
       "notMember": "Dieser Node ist kein Mitglied des Clusters.",
       "conflict": "Der Cluster hat die Änderung wegen seines aktuellen Zustands abgelehnt."
     },
-    "backup": "Backup erstellen"
+    "backup": "Backup erstellen",
+    "ca": {
+      "title": "Cluster-CA",
+      "phaseLabel": "Phase",
+      "phase": {
+        "none": "Es läuft keine Rotation.",
+        "trust": "Rotation läuft: Der neuen CA wird vertraut, die alte CA signiert noch.",
+        "issue": "Rotation läuft: Die neue CA signiert, der alten CA wird noch vertraut.",
+        "abort": "Rotation abgebrochen: Die alte CA signiert wieder, bis die neue CA entfernt ist."
+      },
+      "since": "Seit {{ when }}",
+      "emergency": "Notfall-Rotation: Der CA-Schlüssel ist abgeflossen.",
+      "manual": "Manuelle Schritte: Jede Phase wartet auf einen Befehl.",
+      "casTitle": "CAs",
+      "state": {
+        "active": "Aktiv",
+        "next": "Nächste",
+        "previous": "Vorherige"
+      },
+      "expires": "Läuft ab",
+      "pendingTitle": "Nodes, die noch nicht umgestellt sind",
+      "pendingNone": "Alle Nodes sind umgestellt.",
+      "reachable": "erreichbar",
+      "unreachable": "nicht erreichbar",
+      "signedBy": "Signiert von",
+      "signedByUnknown": "Signierende CA unbekannt",
+      "blockersTitle": "Blocker des nächsten Schritts",
+      "hint": "Rotationen werden nur auf einem Voter mit dem folgenden Befehl gestartet und fortgeschaltet. Diese Ansicht ist schreibgeschützt."
+    }
   },
   "alerts": {
     "title": "Aktive Systemalarme",
@@ -148,6 +176,7 @@
       "mixed_versions": "Gemischte Versionen",
       "probe_offline": "Probe offline",
       "quorum": "Quorum",
+      "ca_rotation_stalled": "CA-Rotation hängt",
       "test": "Testalarm"
     }
   },

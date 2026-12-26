@@ -154,7 +154,7 @@ func applyPutClusterCA(ctx context.Context, tx store.StateTx, cmd *pb.Command, p
 		}
 	}
 	if len(cas) > 0 {
-		// Replacing the CA is rotation, which comes with P5.
+		// Replacing the CA is a rotation (AddClusterCA, ADR 0039).
 		return nil, &CommandError{Code: CodeConflict, Message: "cluster CA already exists"}
 	}
 	err = tx.PutClusterCA(ctx, store.ClusterCA{

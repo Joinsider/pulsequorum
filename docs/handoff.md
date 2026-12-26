@@ -1,6 +1,6 @@
 # Handoff für den nächsten KI-Agenten
 
-**Stand:** 2026-12-04. `origin/master` (`55bd6d8`, PR #67) enthält P0–P4, AP-6.5 (ADR 0042), die P5-ADRs 0034–0044 und AP-5.1, AP-5.2, AP-5.2c, AP-5.2b und AP-5.3. **Aktueller Branch: `feat/AP5.5a-backup-format`** (30 Commits vor `master`, nicht gepusht) mit **AP-5.5a (Backup, Export und Restore nach ADR 0038)**. Der Export-, Restore- und Messdaten-Pfad ist implementiert; offen ist der Restore-Test mit echtem Mehrknoten-Cluster. **Als Nächstes:** diesen Test schreiben und AP-5.5a abschließen, danach AP-5.5b (CA-Rotation, ADR 0039). Diese Datei ergänzt [CLAUDE.md](../CLAUDE.md) und ersetzt es nicht; bei Widerspruch gelten CLAUDE.md, das Pflichtenheft und die akzeptierten ADRs.
+**Stand:** 2026-12-25. `origin/master` enthält P0–P4, AP-6.5 (ADR 0042), die P5-ADRs 0034–0044 und AP-5.1, AP-5.2, AP-5.2c, AP-5.2b und AP-5.3. Darauf liegen zwei gestapelte Branches: `feat/AP5.5a-backup-format` (AP-5.5a Backup, fertig, PR #68) und `feat/AP5.5b-ca-rotation` (AP-5.5b CA-Rotation, Code und Tests fertig). **Als Nächstes:** das Runbook der CA-Rotation gegen einen Compose-Cluster testen, danach AP-5.4. Diese Datei ergänzt [CLAUDE.md](../CLAUDE.md) und ersetzt es nicht; bei Widerspruch gelten CLAUDE.md, das Pflichtenheft und die akzeptierten ADRs.
 
 ## 1. Zuerst lesen
 
@@ -13,8 +13,8 @@
    - [0043](adr/0043-eigenes-probe-image.md): Eigenes Probe-Binary und -Image (AP-5.2b, ✅ Option A)
    - [0036](adr/0036-externes-frontend-und-client-failover.md): Externes Frontend & Client-Failover (AP-5.3, ✅)
    - [0037](adr/0037-postgresql-backend-und-lease-leader.md): PostgreSQL-Vorarbeiten (AP-5.4, ⬜ nur Vorarbeiten in P5)
-   - [0038](adr/0038-backup-export-und-restore.md): Backup, Export und Restore (AP-5.5a, 🔄)
-   - [0039](adr/0039-ca-rotation.md): CA-Rotation (AP-5.5b, ⬜)
+   - [0038](adr/0038-backup-export-und-restore.md): Backup, Export und Restore (AP-5.5a, ✅)
+   - [0039](adr/0039-ca-rotation.md): CA-Rotation (AP-5.5b, 🔄)
    - [0040](adr/0040-ci-cd-haertung-und-manuelle-releases.md): CI/CD-Härtung und Releases (AP-5.0, 🔄)
 4. [docs/betrieb/probe.md](betrieb/probe.md) und [deploy/probe/compose.yaml](../deploy/probe/compose.yaml): Probe-Betrieb (öffentlich & privat).
 5. [docs/betrieb/backup.md](betrieb/backup.md): Runbook für Backup, Export und Restore (AP-5.5a).
@@ -27,7 +27,7 @@
 | P0 Fundament | fertig; AP-0.9/0.10 sind in AP-5.0 aufgegangen |
 | P1 Kern, P2 Cluster, P3 HA-Logik | abgenommen (`docs/abnahme/p1-kern.md`, `p2-cluster.md`, `p3-ha.md`) |
 | P4 Mandanten | abgenommen (`docs/abnahme/p4-mandanten.md`) |
-| P5 Reichweite | AP-5.1 ✅, AP-5.2 ✅, AP-5.2c ✅, AP-5.2b ✅, AP-5.3 ✅; **AP-5.5a 🔄 (aktiv)**; AP-5.0 🔄; offen: AP-5.5b, AP-5.4 (Vorarbeiten), AP-5.6 |
+| P5 Reichweite | AP-5.1 ✅, AP-5.2 ✅, AP-5.2c ✅, AP-5.2b ✅, AP-5.3 ✅; AP-5.5a ✅; **AP-5.5b 🔄 (aktiv)**; AP-5.0 🔄; offen: AP-5.4 (Vorarbeiten), AP-5.6 |
 | P6 Ausbau | AP-6.5 ✅ (ADR 0042); AP-6.1..6.4 offen |
 
 **Was AP-5.1 gebracht hat:** Probe-Rolle mit `ProbeService` (`Subscribe`, `Upload`, `GetBufferStatus`), `RegisterProbe` hinter Befehlsstufe 10, Voter-Gateway `internal/probegw`, Probe-Runtime `internal/probe` mit lokalem Puffer, Failover und `ErrCertRejected`.
@@ -78,10 +78,8 @@
 
 ## 4. Nächste Schritte
 
-1. **AP-5.5a abschließen (`feat/AP5.5a-backup-format`):**
-   - Restore-Test mit echtem Mehrknoten-Cluster: Follower tritt per InstallSnapshot bei, Fingerprints stimmen überein, Neustart eines Knotens. Das ist die Abnahme laut **FA-OBS-03**.
-   - Danach Roadmap-Status auf ✅ setzen und im selben Commit mitführen.
-2. **AP-5.5b – CA-Rotation in drei Phasen über Raft (ADR 0039, Befehlsstufe 13, FA-PKI-05):** erst nach Abschluss von AP-5.5a. Runbook mitliefern.
+1. **AP-5.5a:** PR #68 mergen, sobald die CI grün ist.
+2. **AP-5.5b (`feat/AP5.5b-ca-rotation`):** `docs/betrieb/ca-rotation.md` gegen einen Compose-Cluster mit drei Votern durchspielen und das Testprotokoll ausfüllen. Das ist die Abnahme laut **FA-PKI-05**. Danach Roadmap auf ✅ setzen.
 3. **AP-5.4 – PostgreSQL-Vorarbeiten (ADR 0037):** nur Koordinations-Schnittstelle und geteilter Apply-Kern in P5; das PostgreSQL-Backend selbst folgt nach 1.0.
 4. **AP-5.0 – Release `v0.0.1`:** Repository öffentlich schalten (ADR 0040 F6, Projektinhaber), dann signierter Tag über `make release`.
 5. **AP-5.6 – Abnahme AS-08 & 24-h-NAT-Langzeittest**, Release-Reife 1.0.
@@ -90,7 +88,6 @@
 ## 5. Offene Punkte
 
 **Aus AP-5.5a (neu):**
-- Restore-Test mit echtem Mehrknoten-Cluster fehlt (siehe Schritt 1 oben, FA-OBS-03).
 - ADR 0038 verlangt, dass offene Incidents beim Restore mit einer Kennzeichnung `restored` geschlossen werden. Der Code (`internal/backup/sqlitetarget.go`, `Finish`) setzt nur `resolved_ms = MAX(started_ms, cutoff_ms)`, ohne Kennzeichnung. Entweder den Code anpassen oder ADR 0038 und Pflichtenheft nachziehen; das ist eine Abweichung vom akzeptierten ADR und braucht Entscheidung des Projektinhabers.
 - Die Begrenzung auf einen Export je Node (ADR 0038, Punkt 3) gilt nur für die REST-API (`backup.ErrExportBusy` in `internal/backup/service.go`). Die CLI `admin backup` ruft `ExportLocal` direkt auf und hat keine Sperre.
 
@@ -99,7 +96,7 @@
 - Image-Builds und Release-Lauf für `pulsequorum-probe` sowie der Image-Scan sind lokal nicht ausgeführt und werden erst im nächsten CI-Lauf geprüft (AP-5.2b, AP-5.3).
 - Frage an den Projektinhaber aus AP-5.3: Soll 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholt werden? Offen außerdem O3/O5 (später).
 - 24-h-NAT-Langzeittest (`FA-PRB-04`) steht für AP-5.6 aus; in `probe_test.go` ist bisher die verkürzte Simulation abgedeckt.
-- Überlappendes CA-Bundle (`ca-bundle.pem`) wird bei Join, Renewal und Snapshot ausgeliefert; die dreistufige CA-Rotation selbst folgt in AP-5.5b (ADR 0039).
+- Überlappendes CA-Bundle (`ca-bundle.pem`) wird bei Join, Renewal und Snapshot ausgeliefert. Die Rotation nutzt es seit AP-5.5b (ADR 0039).
 - `TestResolverSSRF` (`internal/checker/dnscheck/dnscheck_test.go`) kann bei parallelen `./...`-Läufen sporadisch an einem belegten lokalen Port scheitern (`address already in use`); der Einzellauf ist zuverlässig.
 - Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6); Projektinhaber entscheidet.
 

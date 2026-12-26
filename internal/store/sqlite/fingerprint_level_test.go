@@ -14,9 +14,10 @@ import (
 // TestFingerprintLevelGates covers ADR 0029, ADR 0031, ADR 0034, ADR 0035,
 // ADR 0036 and ADR 0018: the plans, the tombstones and the column
 // tenants.source enter the fingerprint from command level 8 on, the API tokens
-// and the audit log from level 9 on, the probe columns from level 10 on and
-// nodes.public_url from level 11 on, so that a rolling update does not look
-// like divergence.
+// and the audit log from level 9 on, the probe columns from level 10 on,
+// nodes.public_url from level 11 on, and the CA rotation columns and the
+// issued certificates (ADR 0039) from level 13 on, so that a rolling update
+// does not look like divergence.
 // Rows are changed directly in SQL, bypassing the command level on purpose.
 func TestFingerprintLevelGates(t *testing.T) {
 	t.Parallel()
@@ -39,9 +40,16 @@ func TestFingerprintLevelGates(t *testing.T) {
 		{"node incarnation", `UPDATE nodes SET incarnation = 'inc-1' WHERE id = 'p1'`, 10},
 		{"node public_url", `UPDATE nodes SET public_url = 'https://n1.example.com' WHERE id = 'p1'`, 11},
 		{"probe alert", `INSERT INTO probe_alerts (tenant_id, probe_id, active, since_ms, updated_ms) VALUES ('t1', 'p1', 1, 10, 20)`, 10},
+		{"CA state", `UPDATE cluster_ca SET state = 'next' WHERE fingerprint = 'fp-1'`, 13},
+		{"CA activation time", `UPDATE cluster_ca SET activated_ms = 500 WHERE fingerprint = 'fp-1'`, 13},
+		{"CA emergency flag", `UPDATE cluster_ca SET emergency = 1 WHERE fingerprint = 'fp-1'`, 13},
+		{"CA manual flag", `UPDATE cluster_ca SET manual = 1 WHERE fingerprint = 'fp-1'`, 13},
+		{"issued certificate", `INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms)
+			VALUES ('1a2b', 'p1', 'fp-1', 9000, 10)`, 13},
 		{"tenant name (control, always hashed)", `UPDATE tenants SET name = 'Other' WHERE id = 't1'`, 0},
+		{"CA creation time (control, always hashed)", `UPDATE cluster_ca SET created_ms = 2 WHERE fingerprint = 'fp-1'`, 0},
 	}
-	for _, level := range []uint32{7, 8, 9, 10, 11} {
+	for _, level := range []uint32{7, 8, 9, 10, 11, 12, 13} {
 		for _, c := range changes {
 			t.Run(fmt.Sprintf("level %d: %s", level, c.name), func(t *testing.T) {
 				t.Parallel()
@@ -52,6 +60,10 @@ func TestFingerprintLevelGates(t *testing.T) {
 						return err
 					}
 					if err := tx.PutTenant(ctx, store.Tenant{ID: "t1", Name: "T1", Plan: "default", Source: "admin", CreatedMs: 1, UpdatedMs: 1}); err != nil {
+						return err
+					}
+					if err := tx.PutClusterCA(ctx, store.ClusterCA{Fingerprint: "fp-1", ClusterID: "c1", CertDER: []byte("der"),
+						KeyEnc: "enc:v1:key-1:AAAA", CreatedMs: 1, State: store.CAStateActive}); err != nil {
 						return err
 					}
 					return tx.PutNode(ctx, store.Node{ID: "p1", Name: "probe1", Role: store.NodeRoleProbe, Healthy: true, HealthChangedMs: 1, RegisteredMs: 1, UpdatedMs: 1})

@@ -5,6 +5,7 @@ package membership
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -49,6 +50,7 @@ var Access = map[string]clusternet.Access{
 	pb.ClusterService_GetStatus_FullMethodName:            clusternet.VoterOnly,
 	pb.ClusterService_RemoveNode_FullMethodName:           clusternet.VoterOnly,
 	pb.ClusterService_RestoreBackup_FullMethodName:        clusternet.VoterOnly,
+	pb.ClusterService_RotateCA_FullMethodName:             clusternet.VoterOnly,
 	pb.ReplicationService_StreamHeartbeats_FullMethodName: clusternet.VoterOnly,
 	pb.ReplicationService_GetWatermarks_FullMethodName:    clusternet.VoterOnly,
 	pb.ReplicationService_FetchRange_FullMethodName:       clusternet.VoterOnly,
@@ -100,6 +102,8 @@ type Service struct {
 	// directory).
 	Restore         func(ctx context.Context, src io.ReadSeeker, o backup.Opener) (backup.Summary, error)
 	RestoreSpoolDir string
+	// Rotator runs the actions of RotateCA; nil disables it.
+	Rotator *CARotator
 }
 
 // OwnSignals are the signals of this node that GetStatus reports (ADR 0025).
@@ -115,6 +119,8 @@ type OwnSignals struct {
 	WALBytes func() (state, metrics int64)
 	// CertNotAfter returns the expiry of the node certificate; zero if there is none.
 	CertNotAfter func() time.Time
+	// ClusterTrust returns the state of this node in a CA rotation.
+	ClusterTrust func() ClusterTrust
 	// ReplicationLagMs returns the largest lag to a connected peer in
 	// milliseconds, -1 if a connected peer never caught up, 0 without peers.
 	ReplicationLagMs func() int64
@@ -125,6 +131,15 @@ type OwnSignals struct {
 	// MetricsImportPending reports that the cluster was restored from a backup
 	// with metrics and this node has not imported them (ADR 0038, point 5).
 	MetricsImportPending func(ctx context.Context) bool
+}
+
+// ClusterTrust says how far a node followed a CA rotation (ADR 0039, 4).
+type ClusterTrust struct {
+	// Issuer is the fingerprint of the CA of the node certificate, Serial its
+	// serial, Bundle the fingerprints of the trusted CAs.
+	Issuer string
+	Serial string
+	Bundle []string
 }
 
 var _ pb.ClusterServiceServer = (*Service)(nil)
@@ -210,6 +225,8 @@ func (s *Service) redeemJoinToken(ctx context.Context, req *pb.JoinRequest, info
 	case errors.Is(err, clusterpki.ErrInvalidToken):
 		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId(), "address", info.GetAdvertiseAddr())
 		return clusterpki.Issued{}, status.Error(codes.PermissionDenied, "invalid join token")
+	case errors.Is(err, clusterpki.ErrTokenNotSpent):
+		return clusterpki.Issued{}, status.Error(codes.Unavailable, err.Error())
 	case err != nil:
 		return clusterpki.Issued{}, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -357,7 +374,7 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "client certificate required")
 	}
-	target := peer
+	target, current := peer, clusternet.PeerCertificate(ctx)
 	if fwdID := req.GetForwardNodeId(); fwdID != "" {
 		if peer.Role != pki.RoleVoter {
 			return nil, status.Error(codes.PermissionDenied, "only voters may forward certificate renewals")
@@ -372,6 +389,15 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 			NodeID:    fwdID,
 			TenantID:  req.GetForwardTenantId(),
 		}
+		// The voter has verified the probe's certificate; Authority.Renew
+		// checks it against the CAs once more.
+		current = nil
+		if der := req.GetForwardCertificateDer(); len(der) > 0 {
+			var err error
+			if current, err = x509.ParseCertificate(der); err != nil {
+				return nil, status.Error(codes.InvalidArgument, "invalid forwarded certificate")
+			}
+		}
 	} else if !s.Node.IsLeader() {
 		if peer.Role == pki.RoleProbe {
 			return s.forwardRenew(ctx, peer, req)
@@ -382,7 +408,11 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if err := s.stillMember(ctx, target); err != nil {
 		return nil, err
 	}
-	issued, err := s.Authority.Renew(ctx, target, req.GetCsrDer())
+	issued, err := s.Authority.Renew(ctx, target, current, req.GetCsrDer())
+	if errors.Is(err, clusterpki.ErrUntrustedLeaf) {
+		s.Log.Warn("certificate renewal rejected during the CA rotation", "node_id", target.NodeID)
+		return nil, status.Error(codes.PermissionDenied, err.Error())
+	}
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
@@ -402,10 +432,15 @@ func (s *Service) forwardRenew(ctx context.Context, peer pki.Identity, req *pb.R
 		return nil, status.Errorf(codes.Unavailable, "connect to leader: %v", err)
 	}
 	defer done()
+	var current []byte
+	if c := clusternet.PeerCertificate(ctx); c != nil {
+		current = c.Raw
+	}
 	return client.RenewCertificate(metadata.AppendToOutgoingContext(ctx, forwardedKey, "1"), &pb.RenewCertificateRequest{
-		CsrDer:          req.GetCsrDer(),
-		ForwardNodeId:   peer.NodeID,
-		ForwardTenantId: peer.TenantID,
+		ForwardCertificateDer: current,
+		CsrDer:                req.GetCsrDer(),
+		ForwardNodeId:         peer.NodeID,
+		ForwardTenantId:       peer.TenantID,
 	})
 }
 
@@ -498,6 +533,10 @@ func (o OwnSignals) fill(out *pb.GetStatusResponse) {
 		if t := o.CertNotAfter(); !t.IsZero() {
 			out.CertNotAfterMs = t.UnixMilli()
 		}
+	}
+	if o.ClusterTrust != nil {
+		t := o.ClusterTrust()
+		out.CertIssuerFingerprint, out.CertSerial, out.TrustBundleFingerprints = t.Issuer, t.Serial, t.Bundle
 	}
 	if o.ReplicationLagMs != nil {
 		out.ReplicationLagMs = o.ReplicationLagMs()

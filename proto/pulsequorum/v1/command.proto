@@ -72,6 +72,11 @@ message Command {
     SetProbeAlert set_probe_alert = 46;
     // Platform backup records (ADR 0038, command level 12).
     RecordBackup record_backup = 47;
+    // CA rotation (ADR 0039, command level 13).
+    AddClusterCA add_cluster_ca = 48;
+    ActivateClusterCA activate_cluster_ca = 49;
+    RemoveClusterCA remove_cluster_ca = 50;
+    RecordIssuedCertificate record_issued_certificate = 51;
   }
 }
 
@@ -543,4 +548,42 @@ message RecordBackup {
   string source_node = 7;
   // Whether the backup is encrypted with a passphrase instead of recipients.
   bool passphrase = 8;
+}
+
+// AddClusterCA starts a CA rotation (ADR 0039, phase "trust"): the new CA is
+// stored as "next". Every node trusts it from then on; it signs nothing yet.
+// The leader creates the key; only its ciphertext arrives here (ADR 0011).
+message AddClusterCA {
+  string fingerprint = 1;
+  bytes cert_der = 2;
+  string key_enc = 3;
+  // The old CA key is compromised: certificates of the old CA are only
+  // accepted if their serial was recorded, and there is no way back to it.
+  bool emergency = 4;
+  // The leader waits for the operator before each phase.
+  bool manual = 5;
+}
+
+// ActivateClusterCA makes a CA the signing one (phase "issue"). The target
+// "next" turns the active CA into "previous"; the target "previous" is the
+// rollback and turns the active CA into "next". All unused join tokens are
+// deleted, because they pin the CA that is no longer active.
+message ActivateClusterCA {
+  string fingerprint = 1;
+}
+
+// RemoveClusterCA ends the trust in a CA that is not active (phase "retire",
+// or the end of an abort) and deletes its key and its issued certificates.
+message RemoveClusterCA {
+  string fingerprint = 1;
+}
+
+// RecordIssuedCertificate records a node certificate before the leader hands
+// it out (ADR 0039, 1).
+message RecordIssuedCertificate {
+  // Serial as in the revocation list, lower-case hex.
+  string serial = 1;
+  string node_id = 2;
+  string ca_fingerprint = 3;
+  int64 not_after_ms = 4;
 }

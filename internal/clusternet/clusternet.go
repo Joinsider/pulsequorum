@@ -39,6 +39,9 @@ const (
 type Security struct {
 	Holder   *pki.Holder
 	Verifier *pki.Verifier
+	// Conns tracks the open connections, so that a removed CA takes effect on
+	// them (ADR 0039, 3); nil tracks nothing.
+	Conns *ConnTracker
 }
 
 // Mux accepts TLS connections and hands them to Raft or gRPC.
@@ -90,11 +93,12 @@ func (m *Mux) Serve() error {
 			}
 			return fmt.Errorf("accept on cluster port: %w", err)
 		}
-		go m.dispatch(tls.Server(c, cfg))
+		raw := m.sec.Conns.wrap(c)
+		go m.dispatch(raw, tls.Server(raw, cfg))
 	}
 }
 
-func (m *Mux) dispatch(conn *tls.Conn) {
+func (m *Mux) dispatch(raw *trackedConn, conn *tls.Conn) {
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
 	defer cancel()
 	if err := conn.HandshakeContext(ctx); err != nil {
@@ -103,6 +107,7 @@ func (m *Mux) dispatch(conn *tls.Conn) {
 		return
 	}
 	state := conn.ConnectionState()
+	m.sec.Conns.add(raw, state.PeerCertificates)
 	var target chan net.Conn
 	switch state.NegotiatedProtocol {
 	case ALPNRaft:
@@ -207,14 +212,24 @@ func (l *raftLayer) Addr() net.Addr { return advertiseAddr(l.m.advertise) }
 // as server.
 func (l *raftLayer) Dial(address raft.ServerAddress, timeout time.Duration) (net.Conn, error) {
 	cfg := pki.ClientConfig(l.m.sec.Holder, l.m.sec.Verifier, "", pki.OnlyVoters, ALPNRaft)
-	d := &tls.Dialer{NetDialer: &net.Dialer{Timeout: timeout}, Config: cfg}
+	if host, _, err := net.SplitHostPort(string(address)); err == nil {
+		cfg.ServerName = host // SNI only; the peer is verified by its identity
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	c, err := d.DialContext(ctx, "tcp", string(address))
+	tcp, err := (&net.Dialer{}).DialContext(ctx, "tcp", string(address))
 	if err != nil {
 		return nil, err
 	}
-	if c.(*tls.Conn).ConnectionState().NegotiatedProtocol != ALPNRaft {
+	raw := l.m.sec.Conns.wrap(tcp)
+	c := tls.Client(raw, cfg)
+	if err := c.HandshakeContext(ctx); err != nil {
+		_ = c.Close()
+		return nil, err
+	}
+	state := c.ConnectionState()
+	l.m.sec.Conns.add(raw, state.PeerCertificates)
+	if state.NegotiatedProtocol != ALPNRaft {
 		_ = c.Close()
 		return nil, fmt.Errorf("peer %s did not negotiate %s", address, ALPNRaft)
 	}

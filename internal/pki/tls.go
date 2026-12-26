@@ -36,6 +36,10 @@ type Verifier struct {
 	// its certificates issued before that time are rejected, a later re-join
 	// gets a valid one.
 	RevokedNode func(nodeID string) (time.Time, bool)
+	// Accept may reject a leaf whose chain is valid; nil accepts all. In an
+	// emergency CA rotation it admits only recorded certificates of the
+	// compromised CA (ADR 0039, 7).
+	Accept func(leaf *x509.Certificate) error
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
 }
@@ -62,6 +66,11 @@ func (v *Verifier) Verify(chain []*x509.Certificate, usage x509.ExtKeyUsage) (Id
 	}
 	if v.Revoked != nil && v.Revoked(SerialString(leaf)) {
 		return Identity{}, ErrRevoked
+	}
+	if v.Accept != nil {
+		if err := v.Accept(leaf); err != nil {
+			return Identity{}, err
+		}
 	}
 	id, err := IdentityOf(leaf)
 	if err != nil {
@@ -199,7 +208,7 @@ func JoinClientConfig(fingerprint string, ca *atomic.Pointer[x509.Certificate]) 
 				return errors.New("server CA does not match the fingerprint in the join token")
 			}
 			v := Verifier{
-				ClusterID: clusterIDOfCA(pinned),
+				ClusterID: ClusterIDOfCA(pinned),
 				Roots:     func() []*x509.Certificate { return []*x509.Certificate{pinned} },
 			}
 			id, err := v.Verify(cs.PeerCertificates[:1], x509.ExtKeyUsageServerAuth)
@@ -217,7 +226,8 @@ func JoinClientConfig(fingerprint string, ca *atomic.Pointer[x509.Certificate]) 
 	}
 }
 
-func clusterIDOfCA(cert *x509.Certificate) string {
+// ClusterIDOfCA returns the cluster ID in a CA certificate, or "".
+func ClusterIDOfCA(cert *x509.Certificate) string {
 	if len(cert.URIs) == 1 {
 		return cert.URIs[0].Host
 	}

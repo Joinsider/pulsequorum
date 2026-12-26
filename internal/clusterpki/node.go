@@ -94,10 +94,13 @@ func (r *Revocations) Run(ctx context.Context, state store.State, interval time.
 
 // File names in DATA_DIR/tls. The key never leaves this node (FA-PKI-01).
 const (
-	tlsDir     = "tls"
-	keyFile    = "node-key.pem"
-	certFile   = "node-cert.pem"
-	bundleFile = "ca-bundle.pem"
+	tlsDir  = "tls"
+	keyFile = "node-key.pem"
+	// nextKeyFile holds the key of a certificate that is being installed; see
+	// writePair.
+	nextKeyFile = "node-key.next.pem"
+	certFile    = "node-cert.pem"
+	bundleFile  = "ca-bundle.pem"
 )
 
 // NodeCert manages this node's key and certificate and serves them through
@@ -109,6 +112,10 @@ type NodeCert struct {
 	// Now is the wall clock for renewal decisions; nil uses time.Now. Tests
 	// set it to simulate clock skew between nodes (ADR 0020).
 	Now func() time.Time
+
+	// renewMu serializes renewals, so two triggers do not install a key and a
+	// certificate of different requests.
+	renewMu sync.Mutex
 
 	// mu guards key, leaf, ca and bundle: handshakes read them while renewal
 	// replaces them.
@@ -122,30 +129,9 @@ type NodeCert struct {
 // Load reads the stored key and certificate, if any. A certificate whose key
 // does not match is an error, not a reason to silently start over.
 func (n *NodeCert) Load() error {
-	keyPEM, err := os.ReadFile(filepath.Join(n.DataDir, tlsDir, keyFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read node key: %w", err)
-	}
-	certPEM, err := os.ReadFile(filepath.Join(n.DataDir, tlsDir, certFile))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read node certificate: %w", err)
-	}
-	key, err := parseKey(keyPEM)
-	if err != nil {
+	key, chain, err := loadPair(filepath.Join(n.DataDir, tlsDir))
+	if err != nil || key == nil {
 		return err
-	}
-	chain, err := parseChain(certPEM)
-	if err != nil {
-		return err
-	}
-	if !key.PublicKey.Equal(chain[0].PublicKey) {
-		return errors.New("node key does not match the node certificate")
 	}
 	id, err := pki.IdentityOf(chain[0])
 	if err != nil {
@@ -165,6 +151,113 @@ func (n *NodeCert) Load() error {
 		return fmt.Errorf("read CA bundle: %w", err)
 	}
 	n.set(key, chain, bundle)
+	return nil
+}
+
+// loadPairAttempts and loadPairWait bound the retries of loadPair. The files are
+// inconsistent only between two renames.
+const (
+	loadPairAttempts = 5
+	loadPairWait     = 20 * time.Millisecond
+)
+
+// loadPair reads the certificate and the key that belongs to it, or a nil key
+// if there is none yet. An admin command may read while the node replaces the
+// files, so a mismatch counts only if it persists.
+func loadPair(dir string) (*ecdsa.PrivateKey, []*x509.Certificate, error) {
+	for attempt := 1; ; attempt++ {
+		key, chain, err := readPair(dir)
+		if !errors.Is(err, errKeyMismatch) || attempt == loadPairAttempts {
+			return key, chain, err
+		}
+		time.Sleep(loadPairWait)
+	}
+}
+
+var errKeyMismatch = errors.New("node key does not match the node certificate")
+
+func readPair(dir string) (*ecdsa.PrivateKey, []*x509.Certificate, error) {
+	key, err := readKey(filepath.Join(dir, keyFile))
+	if err != nil {
+		return nil, nil, err
+	}
+	certPEM, err := os.ReadFile(filepath.Join(dir, certFile)) //nolint:gosec // G304: fixed name in DATA_DIR
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, fmt.Errorf("read node certificate: %w", err)
+	}
+	chain, err := parseChain(certPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	if key != nil && key.PublicKey.Equal(chain[0].PublicKey) {
+		return key, chain, nil
+	}
+	// The node stopped, or is right now, between the certificate and its key.
+	next, err := readKey(filepath.Join(dir, nextKeyFile))
+	if err != nil {
+		return nil, nil, err
+	}
+	if next != nil && next.PublicKey.Equal(chain[0].PublicKey) {
+		return next, chain, nil
+	}
+	return nil, nil, errKeyMismatch
+}
+
+// readKey returns the key in path, or nil if the file does not exist.
+func readKey(path string) (*ecdsa.PrivateKey, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: fixed names in DATA_DIR
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read node key: %w", err)
+	}
+	return parseKey(data)
+}
+
+// writePair replaces key and certificate so that the key of the stored
+// certificate is on disk at every moment: the new key is written next to the
+// old one, then the certificate is replaced, then the key takes its place.
+// Without that a crash in between would leave a node that cannot start.
+func writePair(dir string, keyPEM, certPEM []byte) error {
+	next := filepath.Join(dir, nextKeyFile)
+	if err := finishInstall(dir); err != nil {
+		return err
+	}
+	if err := writeAtomic(next, keyPEM, 0o600); err != nil {
+		return err
+	}
+	if err := writeAtomic(filepath.Join(dir, certFile), certPEM, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(next, filepath.Join(dir, keyFile)); err != nil {
+		return fmt.Errorf("replace node key: %w", err)
+	}
+	return nil
+}
+
+// finishInstall completes an interrupted writePair: if the certificate already
+// belongs to the next key, that key must not be overwritten.
+func finishInstall(dir string) error {
+	next := filepath.Join(dir, nextKeyFile)
+	key, err := readKey(next)
+	if err != nil || key == nil {
+		return nil // nothing usable is lost by overwriting it
+	}
+	certPEM, err := os.ReadFile(filepath.Join(dir, certFile)) //nolint:gosec // G304: fixed name in DATA_DIR
+	if err != nil {
+		return nil // no certificate that needs the key
+	}
+	chain, err := parseChain(certPEM)
+	if err != nil || !key.PublicKey.Equal(chain[0].PublicKey) {
+		return nil
+	}
+	if err := os.Rename(next, filepath.Join(dir, keyFile)); err != nil {
+		return fmt.Errorf("replace node key: %w", err)
+	}
 	return nil
 }
 
@@ -283,12 +376,7 @@ func (n *NodeCert) Install(key *ecdsa.PrivateKey, issued Issued) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", dir, err)
 	}
-	// Key first: a crash between the two writes leaves a mismatch that Load
-	// reports instead of a certificate without its key.
-	if err := writeAtomic(filepath.Join(dir, keyFile), keyPEM, 0o600); err != nil {
-		return err
-	}
-	if err := writeAtomic(filepath.Join(dir, certFile), certPEM, 0o644); err != nil {
+	if err := writePair(dir, keyPEM, certPEM); err != nil {
 		return err
 	}
 	if len(bundlePEM) > 0 {
@@ -410,6 +498,8 @@ type IssueFunc func(ctx context.Context, csrDER []byte) (Issued, error)
 // is due (FA-PKI-03), obtains a new one with a fresh key through issue. A nil
 // issue only loads.
 func (n *NodeCert) Renew(ctx context.Context, now time.Time, issue IssueFunc) error {
+	n.renewMu.Lock()
+	defer n.renewMu.Unlock()
 	if n.Leaf() == nil {
 		if err := n.Load(); err != nil {
 			return err
@@ -418,6 +508,49 @@ func (n *NodeCert) Renew(ctx context.Context, now time.Time, issue IssueFunc) er
 	if !n.NeedsRenewal(now) || issue == nil {
 		return nil
 	}
+	return n.reissue(ctx, issue)
+}
+
+// Reissue obtains a new certificate although the current one is not due: the
+// CA or the trust bundle changed (ADR 0039, 3).
+func (n *NodeCert) Reissue(ctx context.Context, issue IssueFunc) error {
+	n.renewMu.Lock()
+	defer n.renewMu.Unlock()
+	return n.reissue(ctx, issue)
+}
+
+// StoreBundle keeps the trust bundle on disk in step with the replicated
+// state. It is the trust anchor of this node before it can read the state
+// (ADR 0039, 3). Without a certificate, or if nothing changed, it does nothing.
+func (n *NodeCert) StoreBundle(bundle []*x509.Certificate) error {
+	n.renewMu.Lock()
+	defer n.renewMu.Unlock()
+	if n.Leaf() == nil || len(bundle) == 0 {
+		return nil
+	}
+	n.mu.RLock()
+	same := slices.EqualFunc(n.bundle, bundle, (*x509.Certificate).Equal)
+	n.mu.RUnlock()
+	path := filepath.Join(n.DataDir, tlsDir, bundleFile)
+	if same {
+		if _, err := os.Stat(path); err == nil {
+			return nil
+		}
+	}
+	var out []byte
+	for _, c := range bundle {
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	if err := writeAtomic(path, out, 0o644); err != nil {
+		return err
+	}
+	n.mu.Lock()
+	n.bundle = slices.Clone(bundle)
+	n.mu.Unlock()
+	return nil
+}
+
+func (n *NodeCert) reissue(ctx context.Context, issue IssueFunc) error {
 	key, csr, err := n.NewCSR()
 	if err != nil {
 		return err

@@ -723,7 +723,7 @@ func TestRenewCertFailureIsLogged(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 
-	c.renewCert(context.Background(), conn)
+	c.renewCert(context.Background(), conn, false)
 
 	got := string(logs.Bytes())
 	if !strings.Contains(got, "renewing probe certificate failed") {
@@ -731,5 +731,49 @@ func TestRenewCertFailureIsLogged(t *testing.T) {
 	}
 	if strings.Contains(got, "probe certificate renewed") {
 		t.Errorf("log = %q, must not report a successful renewal", got)
+	}
+}
+
+// A new CA or bundle triggers a renewal although the certificate is not due
+// (ADR 0039, 6); an unchanged one does not.
+func TestMaybeRenewFollowsCAChanges(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name   string
+		resp   func(issuer string, bundle []string) *pb.SubscribeResponse
+		renews bool
+	}{
+		{"unchanged", func(i string, b []string) *pb.SubscribeResponse {
+			return &pb.SubscribeResponse{ActiveCaFingerprint: i, TrustBundleFingerprints: b}
+		}, false},
+		{"older voter without CA fields", func(string, []string) *pb.SubscribeResponse { return &pb.SubscribeResponse{} }, false},
+		{"bundle grew", func(i string, b []string) *pb.SubscribeResponse {
+			return &pb.SubscribeResponse{ActiveCaFingerprint: i, TrustBundleFingerprints: append([]string{"new-ca"}, b...)}
+		}, true},
+		{"other active CA", func(_ string, b []string) *pb.SubscribeResponse {
+			return &pb.SubscribeResponse{ActiveCaFingerprint: "new-ca", TrustBundleFingerprints: b}
+		}, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			logs := &syncBuffer{}
+			cert := newTestNodeCert(t, "probe-unit", "t1")
+			c := newUnitClient(t, func(o *ClientOptions) {
+				o.Cert = cert
+				o.Log = slog.New(slog.NewTextHandler(logs, nil))
+			})
+			conn, err := newBufconnDialer(map[string]*fakeProbeVoter{"voter-a:443": newFakeProbeVoter(t)})(context.Background(), "voter-a:443")
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+
+			c.maybeRenew(context.Background(), conn, tt.resp(cert.IssuerFingerprint(), cert.BundleFingerprints()))
+
+			// The fake voter has no cluster service: an attempt shows as a failure.
+			if got := strings.Contains(string(logs.Bytes()), "renewing probe certificate failed"); got != tt.renews {
+				t.Errorf("renewal attempted = %v, want %v", got, tt.renews)
+			}
+		})
 	}
 }

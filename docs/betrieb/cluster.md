@@ -89,7 +89,7 @@ Ein Node mit älterem Binary kann einem Cluster mit höherer Befehlsversion nich
 
 - Node-Zertifikate sind 90 Tage gültig.
 - Sie werden nach zwei Dritteln der Laufzeit erneuert, also nach etwa 60 Tagen. Der Node prüft das stündlich. Ein Leader erneuert sein Zertifikat direkt; ein Follower lässt es über den Leader ausstellen.
-- Die Dateien liegen in `DATA_DIR/tls`: `node-cert.pem` (Zertifikatskette) und `node-key.pem` (privater Schlüssel, Modus 0600). Der private Schlüssel verlässt den Node nicht.
+- Die Dateien liegen in `DATA_DIR/tls`: `node-cert.pem` (Zertifikatskette) und `node-key.pem` (privater Schlüssel, Modus 0600). Der private Schlüssel verlässt den Node nicht. Bei einer Erneuerung liegt der neue Schlüssel kurz als `node-key.next.pem` daneben. Nach einem Absturz in diesem Moment startet der Node mit dem passenden der beiden Schlüssel.
 - Verbindungen werden spätestens nach einer Stunde geschlossen und neu aufgebaut. Damit übernehmen auch laufende Verbindungen ein erneuertes Zertifikat spätestens nach 1 Stunde.
 - Gesperrte Zertifikate werden alle 10 Sekunden aus dem replizierten Zustand nachgeladen.
 
@@ -124,5 +124,6 @@ Die Voter messen die Abweichung jedes anderen Voters alle 15 s über `GetStatus`
 ## Verwandte Dokumente
 
 - [recovery.md](recovery.md): Quorumverlust, Recovery-CLI und Zurücksetzen des Admin-Passworts
+- [ca-rotation.md](ca-rotation.md): CA-Rotation und Notfallrotation
 - [compose.md](compose.md): Konfiguration eines einzelnen Knotens und Variablen
 - [icmp.md](icmp.md): ICMP-Prüfungen im Container

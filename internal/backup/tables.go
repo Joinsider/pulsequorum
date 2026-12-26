@@ -50,6 +50,7 @@ var StateTables = map[string]Handling{
 	"monitor_states": Regenerated,
 
 	"cluster_ca":        NewIdentity,
+	"issued_certs":      NewIdentity,
 	"nodes":             NewIdentity,
 	"node_incarnations": NewIdentity,
 	"revoked_nodes":     NewIdentity,

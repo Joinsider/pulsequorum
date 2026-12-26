@@ -52,6 +52,7 @@ func (s *Server) Subscribe(req *pb.SubscribeRequest, stream pb.ProbeService_Subs
 	defer cancel()
 	token := s.sessions.registerSubscribe(caller.NodeID, req.GetIncarnation(), s.now().UnixMilli(), req.GetBuffer(), cancel)
 	defer s.sessions.unregisterSubscribe(caller.NodeID, token)
+	s.sessions.setTrust(caller.NodeID, req.GetCertIssuerFingerprint(), req.GetTrustBundleFingerprints())
 
 	if level < cluster.ProbeCommandLevel {
 		s.log.Warn("cluster command level below 10; serving empty assignment to probe", "node_id", caller.NodeID, "level", level)

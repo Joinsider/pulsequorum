@@ -16,6 +16,8 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"github.com/joinsider/pulsequorum/internal/store"
 )
 
 // Sources are the read-only views the collector takes on each scrape. A nil
@@ -42,6 +44,9 @@ type Sources struct {
 	SystemAlertsActive func(ctx context.Context) (map[string]int, error)
 	// ClockOffsets maps peer to its clock offset (ADR 0020).
 	ClockOffsets func() map[string]time.Duration
+	// ClusterCAs returns the replicated cluster CAs, the active one first (ADR 0039).
+	// It reads only the local state.
+	ClusterCAs func(ctx context.Context) ([]store.ClusterCA, error)
 	// Version is the build version exported in pulsequorum_build_info.
 	Version string
 }

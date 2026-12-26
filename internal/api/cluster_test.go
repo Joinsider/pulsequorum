@@ -45,6 +45,10 @@ type fakeClusterAdmin struct {
 	membersErr error
 	leaderID   string
 	selfID     string
+
+	caView *pb.RotateCAResponse
+	caErr  error
+	caCall int
 }
 
 func (f *fakeClusterAdmin) CreateJoinToken(_ context.Context, role pki.Role, tenantID string, ttl time.Duration, actor *pb.Actor) (string, time.Time, error) {
@@ -67,6 +71,11 @@ func (f *fakeClusterAdmin) Members() ([]cluster.Member, uint64, error) {
 func (f *fakeClusterAdmin) Leader() (string, string) { return "n1:9443", f.leaderID }
 
 func (f *fakeClusterAdmin) ID() string { return f.selfID }
+
+func (f *fakeClusterAdmin) CARotation(_ context.Context) (*pb.RotateCAResponse, error) {
+	f.caCall++
+	return f.caView, f.caErr
+}
 
 const (
 	platformAdmin = "default:platform-admin"

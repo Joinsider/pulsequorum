@@ -182,7 +182,8 @@ func voterSecurity(ctx context.Context, dataDir, nodeID string, state store.Stat
 	if self.Role != pki.RoleVoter {
 		return clusternet.Security{}, errors.New("this node is not a voter")
 	}
-	roots, _, err := (&clusterpki.Authority{State: state}).Bundle(ctx)
+	authority := &clusterpki.Authority{State: state}
+	roots, _, err := authority.Bundle(ctx)
 	if err != nil {
 		return clusternet.Security{}, fmt.Errorf("cluster CA: %w", err)
 	}
@@ -197,6 +198,7 @@ func voterSecurity(ctx context.Context, dataDir, nodeID string, state store.Stat
 			Roots:       func() []*x509.Certificate { return roots },
 			Revoked:     revocations.Revoked,
 			RevokedNode: revocations.RevokedNode,
+			Accept:      func(leaf *x509.Certificate) error { return authority.AcceptLeaf(ctx, leaf) },
 		},
 	}, nil
 }

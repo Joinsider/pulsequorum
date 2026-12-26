@@ -334,10 +334,12 @@ func (t *probeSessionTracker) snapshot(now time.Time) map[string]membership.Prob
 		}
 		for _, s := range entry.sessions {
 			info := membership.ProbeSessionInfo{
-				NodeID:           s.GetNodeId(),
-				ConnectedVoterID: voterID,
-				ConnectedSinceMs: s.GetConnectedSinceMs(),
-				LastMessageMs:    s.GetLastMessageMs(),
+				NodeID:             s.GetNodeId(),
+				ConnectedVoterID:   voterID,
+				ConnectedSinceMs:   s.GetConnectedSinceMs(),
+				LastMessageMs:      s.GetLastMessageMs(),
+				IssuerFingerprint:  s.GetCertIssuerFingerprint(),
+				BundleFingerprints: s.GetTrustBundleFingerprints(),
 			}
 			if cur, ok := out[info.NodeID]; !ok || info.LastMessageMs > cur.LastMessageMs {
 				out[info.NodeID] = info

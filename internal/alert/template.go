@@ -324,6 +324,9 @@ func systemText(p cluster.AlertPayload) string {
 	if s == nil {
 		return "System alert"
 	}
+	if s.Kind == sysalert.KindCARotationStalled && s.Active {
+		return caRotationStalledText(s)
+	}
 	var d map[string]float64
 	_ = json.Unmarshal(s.Details, &d)
 	switch {
@@ -338,6 +341,21 @@ func systemText(p cluster.AlertPayload) string {
 	default:
 		return fmt.Sprintf("System alert %s (%s) cleared", s.Kind, s.Subject)
 	}
+}
+
+// caRotationStalledText names the phase of a CA rotation that has lasted more
+// than 24 hours and the voters and probes that block it (ADR 0039, section 8).
+func caRotationStalledText(s *cluster.SystemAlertInfo) string {
+	var d struct {
+		Phase    string   `json:"phase"`
+		Blockers []string `json:"blockers"`
+	}
+	_ = json.Unmarshal(s.Details, &d)
+	text := fmt.Sprintf("CA rotation stalled in the %s phase for more than %d h", d.Phase, int(sysalert.CARotationStalledAfter/time.Hour))
+	if len(d.Blockers) == 0 {
+		return text
+	}
+	return text + "\nBlocked by: " + strings.Join(d.Blockers, "; ")
 }
 
 func probeDisplayName(p cluster.AlertPayload) string {

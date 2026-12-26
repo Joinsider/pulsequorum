@@ -5,6 +5,8 @@ package probegw
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"maps"
 	"slices"
 	"sync"
@@ -26,6 +28,8 @@ type probeSession struct {
 	connectedSinceMs int64
 	lastMessageMs    int64
 	buffer           *pb.ProbeBufferStatus
+	issuer           string
+	bundle           []string
 	expectedRate     float64
 
 	subToken  uint64
@@ -121,6 +125,38 @@ func (r *sessionRegistry) touch(nodeID string, nowMs int64) {
 	}
 }
 
+// maxReportedCAs bounds the CAs a probe may report; a cluster has at most two.
+const maxReportedCAs = 4
+
+// reportedFingerprints keeps what looks like a CA fingerprint (pki.Fingerprint).
+// Private probes belong to tenants, and every voter and the admin CLI get to
+// see these values.
+func reportedFingerprints(in []string) []string {
+	var out []string
+	for _, fp := range in {
+		// The decoder skips line breaks, so the length of the text counts too.
+		raw, err := base64.RawURLEncoding.Strict().DecodeString(fp)
+		valid := err == nil && len(raw) == sha256.Size && len(fp) == base64.RawURLEncoding.EncodedLen(sha256.Size)
+		if valid && len(out) < maxReportedCAs {
+			out = append(out, fp)
+		}
+	}
+	return out
+}
+
+// setTrust stores the CA fingerprints the probe reported (ADR 0039, 4).
+func (r *sessionRegistry) setTrust(nodeID, issuer string, bundle []string) {
+	if len(reportedFingerprints([]string{issuer})) == 0 {
+		issuer = ""
+	}
+	bundle = reportedFingerprints(bundle)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s, ok := r.sessions[nodeID]; ok {
+		s.issuer, s.bundle = issuer, bundle
+	}
+}
+
 func (r *sessionRegistry) setExpectedRate(nodeID string, rate float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -182,9 +218,11 @@ func (r *sessionRegistry) sessionsProto() []*pb.ProbeSession {
 	for _, id := range ids {
 		s := r.sessions[id]
 		out = append(out, &pb.ProbeSession{
-			NodeId:           s.nodeID,
-			ConnectedSinceMs: s.connectedSinceMs,
-			LastMessageMs:    s.lastMessageMs,
+			NodeId:                  s.nodeID,
+			ConnectedSinceMs:        s.connectedSinceMs,
+			LastMessageMs:           s.lastMessageMs,
+			CertIssuerFingerprint:   s.issuer,
+			TrustBundleFingerprints: s.bundle,
 		})
 	}
 	return out
