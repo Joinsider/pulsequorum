@@ -39,6 +39,18 @@ func TestSystemText(t *testing.T) {
 			want:   "System alert cert_expiry (ca), level 7",
 		},
 		{
+			name: "ca rotation stalled",
+			system: &cluster.SystemAlertInfo{Kind: "ca_rotation_stalled", Subject: "ca", Active: true, Level: 2,
+				Details: json.RawMessage(`{"phase":"trust","blockers":["voter n2 does not trust the new CA yet","probe p1 has no session at the moment"]}`)},
+			want: "CA rotation stalled in the trust phase for more than 24 h\nBlocked by: voter n2 does not trust the new CA yet; probe p1 has no session at the moment",
+		},
+		{
+			name: "ca rotation stalled without blockers",
+			system: &cluster.SystemAlertInfo{Kind: "ca_rotation_stalled", Subject: "ca", Active: true, Level: 4,
+				Details: json.RawMessage(`{"phase":"abort","blockers":[]}`)},
+			want: "CA rotation stalled in the abort phase for more than 24 h",
+		},
+		{
 			name:   "raised without level",
 			system: &cluster.SystemAlertInfo{Kind: "voter_offline", Subject: "n2", Active: true},
 			want:   "System alert voter_offline (n2)",

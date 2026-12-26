@@ -139,6 +139,10 @@ type world struct {
 	level   uint32
 	logs    *bytes.Buffer
 	col     *Collector
+	// rotation answers CARotation; nil means no rotation. rotationCalls counts
+	// the asks, so that tests can check the gate in front of it.
+	rotation      func() (*pb.RotateCAResponse, error)
+	rotationCalls int
 }
 
 // newWorld creates a cluster of three voters: n1 is this node, n2 and n3 are
@@ -203,9 +207,16 @@ func (w *world) newCollector() *Collector {
 			return out
 		},
 		ClockOffsets: func() map[string]int64 { return w.offsets },
-		Interval:     testInterval,
-		Now:          func() time.Time { return w.now },
-		Logger:       logger,
+		CARotation: func(context.Context) (*pb.RotateCAResponse, error) {
+			w.rotationCalls++
+			if w.rotation == nil {
+				return &pb.RotateCAResponse{}, nil
+			}
+			return w.rotation()
+		},
+		Interval: testInterval,
+		Now:      func() time.Time { return w.now },
+		Logger:   logger,
 	})
 }
 
