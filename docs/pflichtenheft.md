@@ -4,7 +4,7 @@
 |---|---|
 | **Dokument** | Pflichtenheft (Software Requirements Specification) |
 | **Produkt** | Pulsequorum (Arbeitstitel, E20) |
-| **Version** | 1.8 |
+| **Version** | 1.9 (Entwurf, abhängig von ADR 0045) |
 | **Status** | Freigegeben (ADRs 0001–0027 Accepted) |
 | **Datum** | 2026-11-27 |
 | **Grundlage** | [Konzept v0.3](../pulsequorum-konzept.md), Recherche zu Pitfalls (Kap. 12) |
@@ -24,6 +24,7 @@
 | 1.6 | 2026-11-22 | Lokale Richtlinie privater Probes gemäß ADR 0044 (FA-PRB-08..10) |
 | 1.7 | 2026-11-22 | Optionales Probe-Image `pulsequorum-probe` gemäß ADR 0043 (Z-M-04, FA-NODE-01) |
 | 1.8 | 2026-11-27 | Externes Frontend und Client-Failover gemäß ADR 0036: `public_url` im Node-Register, `GET /api/v1/cluster/nodes`, `Health.stale`, CORS/CSP aus dem Register, Unterbefehl `pulsequorum frontend`, Image `pulsequorum-web`, `FRONTEND_*` (FA-UI-02/03, FA-NODE-05) |
+| 1.9 | 2026-12-26 | Entwurf: Push-Monitore gemäß ADR 0045 (FA-CHK-50..53); gilt erst mit Annahme des ADR |
 
 ---
 
@@ -337,6 +338,15 @@ Spalten: **ID** · **Anforderung** · **P**riorität · **Ph**ase · **Abnahmekr
 | FA-CHK-40 | Record-Typen A, AAAA, CNAME, MX, TXT, NS, SOA, SRV, CAA; erwarteter Wert; eigener Resolver (IP:Port) oder System-Resolver. | M | P1 | Tests gegen eingebetteten Test-DNS-Server. |
 | FA-CHK-41 **[neu]** | Bei abgeschnittener Antwort (TC-Bit) automatischer Wiederholungsversuch per TCP. Vergleich von Mehrfachantworten **reihenfolgeunabhängig** (Mengenvergleich), Modi „enthält“ und „gleich“. | M | P1 | Tests. (PF-18) |
 | FA-CHK-42 | AD-Bit wird als Detail ausgewiesen; DNSSEC-Validierung ist kein Fehlerkriterium in 1.0. | K | P6 | – |
+
+**Push** (gilt mit Annahme von ADR 0045)
+
+| ID | Anforderung | P | Ph | Abnahmekriterium |
+|----|-------------|---|----|------------------|
+| FA-CHK-50 | Push-Monitor: Das überwachte System meldet sich über eine URL; bleibt die Meldung länger als Intervall plus Karenz aus, ist das Ergebnis DOWN. Vor der ersten Meldung gibt es kein Ergebnis. | K | P6 | Tabellentest der Fristen, Lauf mit echtem Voter. |
+| FA-CHK-51 | Meldungen gehen bei einer Leaderwahl oder kurzem Quorumverlust nicht verloren; ein Voter ohne Leader bewertet Push-Monitore nicht. | K | P6 | Test mit fehlschlagendem Schreiben und Test ohne Leader. |
+| FA-CHK-52 | Das Push-Token wird nur als Hash gespeichert, einmalig angezeigt, ist ersetzbar und erscheint nicht in Logs. Alle Ablehnungen sind nicht unterscheidbar (404). | K | P6 | API- und Log-Test. |
+| FA-CHK-53 | Die Raft-Last durch Meldungen ist unabhängig von ihrer Zahl begrenzt (höchstens ein Befehl je Voter und Sekunde). | K | P6 | Test der Bündelung. |
 
 ### 6.7 Scheduler und Zuweisung (FA-SCH)
 
