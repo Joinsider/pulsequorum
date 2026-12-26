@@ -1,4 +1,4 @@
-# Recovery: Quorumverlust und Admin-Passwort
+# Recovery: Quorumverlust, abweichender Zustand und Admin-Passwort
 
 Dieses Runbook beschreibt die Befehle unter `pulsequorum admin` (ADR 0019, FA-OBS-04, FA-CLU-08). Sie laufen im selben Image wie der Server und lesen dieselbe Konfiguration (`DATA_DIR`, `CLUSTER_ADVERTISE`, …), z.B. mit `docker compose run --rm <dienst> admin …` bei gestopptem Node oder `docker compose exec <dienst> /pulsequorum admin …` bei laufendem. In den Beispielen unten steht verkürzt `pulsequorum admin …`.
 
@@ -71,6 +71,34 @@ Lokal gespeicherte Heartbeats dieser Nodes gehen dabei verloren. Die Kopien, die
 ### 6. Aufräumen
 
 Läuft der Cluster wieder mit voller Ausfallreserve, können die Sicherung `recovery-backup-<zeit>/` und die beiseitegelegten Datenverzeichnisse gelöscht werden.
+
+## Fingerprint weicht ab
+
+**Woran man es erkennt:** Der Systemalert „FSM-Fingerprint weicht ab“ (`fingerprint_mismatch`), im Log des Leaders `fsm fingerprints differ`. Einmal pro Stunde bilden alle Voter eine Prüfsumme über ihren replizierten Zustand am selben Log-Index (ADR 0025). Unterscheiden sich die Prüfsummen, haben Nodes trotz gleichem Log verschiedene Daten. Der Cluster repariert das nicht selbst.
+
+Häufige Ursachen sind ein Fehler im Programm, ein Eingriff in `state.db` von Hand oder ein defekter Datenträger. Ein Neustart behebt die Abweichung nicht, weil der Node mit seiner vorhandenen `state.db` weiterarbeitet.
+
+### 1. Den abweichenden Node bestimmen
+
+Das Feld `groups` im Alert und im Log fasst die Nodes mit gleicher Prüfsumme zusammen, die größte Gruppe zuerst. Bei `[["n1","n3"],["n2"]]` weicht `n2` ab.
+
+Gibt es **keine Mehrheit** (`[["n1"],["n2"]]`), hatte vermutlich noch nicht jeder Voter den Prüfpunkt gemeldet. Den nächsten Prüfpunkt nach einer Stunde abwarten; er löst einen eigenen Alert aus. Bleibt es ohne Mehrheit, **nichts ersetzen**, sondern von jedem Voter eine Kopie sichern (Schritt 2) und den Fall melden.
+
+### 2. Beweise sichern
+
+Den abweichenden Node stoppen und sein `DATA_DIR` vollständig kopieren. Die Kopie enthält Schlüssel (`master.key`, Zertifikate) und gehört an einen geschützten Ort. Solange der Node steht, fehlt eine Ausfallreserve; bei drei Votern darf kein weiterer ausfallen.
+
+Ist der abweichende Node der **Leader**, gibt er beim regulären Stopp die Führung ab. Vor Schritt 3 prüfen, dass der neue Leader zur Mehrheitsgruppe gehört: Ein beitretender Node erhält seinen Zustand vom Leader.
+
+### 3. Den Node ersetzen
+
+Den Node nach [cluster.md, „Node ersetzen“](cluster.md#node-ersetzen) entfernen, sein Datenverzeichnis leeren und ihn mit neuem Join-Token beitreten lassen. Er erhält den Zustand der Mehrheit. Messdaten, die er noch nicht an andere Voter übertragen hatte, gehen verloren.
+
+Mit externem Master-Key muss `MASTER_KEY` bzw. `MASTER_KEY_FILE` wie bisher gesetzt sein.
+
+### 4. Prüfen
+
+Nach dem nächsten Prüfpunkt, also spätestens nach einer Stunde, darf kein neuer Alert erscheinen. Tritt die Abweichung erneut auf, liegt es nicht am Datenbestand des Nodes: Datenträger und Arbeitsspeicher des Hosts prüfen und den Fall mit der Kopie aus Schritt 2 melden.
 
 ## Admin-Passwort zurücksetzen
 
