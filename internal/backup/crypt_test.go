@@ -221,6 +221,28 @@ func TestCryptParseRecipientsEmpty(t *testing.T) {
 	}
 }
 
+// TestCryptParseRecipientsRejectsMixedTypes: a classic recipient next to a
+// hybrid one would make the file decryptable by a quantum computer.
+func TestCryptParseRecipientsRejectsMixedTypes(t *testing.T) {
+	_, classic := cryptIdentity(t)
+	var hybrids []string
+	for range 2 {
+		id, err := age.GenerateHybridIdentity()
+		if err != nil {
+			t.Fatal(err)
+		}
+		hybrids = append(hybrids, id.Recipient().String())
+	}
+	if _, err := ParseRecipients(hybrids...); err != nil {
+		t.Fatalf("two hybrid recipients: %v", err)
+	}
+	for _, in := range [][]string{{classic, hybrids[0]}, {hybrids[0], hybrids[1], classic}} {
+		if _, err := ParseRecipients(in...); !errors.Is(err, ErrMixedRecipients) {
+			t.Errorf("mixed recipients: err = %v, want ErrMixedRecipients", err)
+		}
+	}
+}
+
 func TestCryptParseRecipientsRejectsSSH(t *testing.T) {
 	const ssh = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 	_, err := ParseRecipients(ssh)

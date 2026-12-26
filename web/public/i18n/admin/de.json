@@ -318,12 +318,13 @@
     "title": "Backup erstellen",
     "intro": "Exportiert den gesamten Cluster-Zustand als eine verschlüsselte Datei. Die Datei wird an die unten angegebenen age-Public-Keys verschlüsselt. Der Server hält keine Passphrase und kann die Datei nicht lesen.",
     "recipientsLabel": "age-Public-Keys (einer pro Zeile)",
-    "recipientsPlaceholder": "age1…",
-    "recipientsHint": "Public-Keys beginnen mit age1. Die zugehörigen Private-Keys offline aufbewahren.",
+    "recipientsPlaceholder": "age1pq1…",
+    "recipientsHint": "Empfohlen sind hybride Schlüssel (age1pq1…, erzeugt mit age-keygen -pq), die auch gegen Quantencomputer schützen. Klassische Schlüssel (age1…) gehen ebenfalls. Die zugehörigen Private-Keys offline aufbewahren.",
     "recipients": {
       "required": "Gib mindestens einen age-Public-Key ein.",
       "tooMany": "Höchstens {{ max }} Empfänger sind erlaubt.",
-      "invalid": "Zeile {{ line }} ist kein age-Public-Key (age1…)."
+      "invalid": "Zeile {{ line }} ist kein age-Public-Key (age1…).",
+      "mixed": "Hybride (age1pq1…) und klassische Schlüssel (age1…) lassen sich nicht mischen. Verwende nur eine Art."
     },
     "includeMetrics": "Metriken einschließen",
     "metricsSince": "Zeitraum",

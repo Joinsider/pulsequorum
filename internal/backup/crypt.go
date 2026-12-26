@@ -35,6 +35,7 @@ var (
 	ErrNoRecipients    = errors.New("backup: at least one recipient is required")
 	ErrShortPassphrase = fmt.Errorf("backup: passphrase must have at least %d characters", MinPassphraseLen)
 	ErrRecipientType   = errors.New("backup: only X25519 or hybrid age recipients are allowed")
+	ErrMixedRecipients = errors.New("backup: hybrid (age1pq1…) and classic (age1…) recipients cannot be mixed")
 	ErrDecrypt         = errors.New("backup: cannot decrypt (wrong identity or passphrase, or damaged file)")
 	ErrNoIdentities    = errors.New("backup: at least one identity is required")
 )
@@ -49,10 +50,12 @@ type Recipients struct {
 // ParseRecipients parses age recipients, one per line or entry. Blank lines and
 // lines starting with '#' are ignored (age recipients-file syntax). Only native
 // public-key recipients (X25519 and the hybrid post-quantum type) are accepted;
-// passphrases go through PassphraseRecipient and SSH keys are rejected.
+// passphrases go through PassphraseRecipient and SSH keys are rejected. The two
+// types cannot be mixed: a classic recipient would undo the protection of the
+// hybrid ones, and age refuses it, but only once the export has started.
 func ParseRecipients(entries ...string) (Recipients, error) {
 	var out Recipients
-	n := 0
+	n, hybrid := 0, 0
 	for _, e := range entries {
 		for line := range strings.SplitSeq(e, "\n") {
 			line = strings.TrimSpace(line)
@@ -76,12 +79,18 @@ func ParseRecipients(entries ...string) (Recipients, error) {
 			if slices.Contains(out.strings, s) {
 				continue
 			}
+			if _, ok := rs[0].(*age.HybridRecipient); ok {
+				hybrid++
+			}
 			out.list = append(out.list, rs[0])
 			out.strings = append(out.strings, s)
 		}
 	}
 	if len(out.list) == 0 {
 		return Recipients{}, ErrNoRecipients
+	}
+	if hybrid > 0 && hybrid < len(out.list) {
+		return Recipients{}, ErrMixedRecipients
 	}
 	return out, nil
 }
