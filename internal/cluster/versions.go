@@ -76,6 +76,9 @@ func minVersion(cmd *pb.Command) uint32 {
 		*pb.Command_RemoveClusterCa,
 		*pb.Command_RecordIssuedCertificate:
 		return CARotationCommandLevel
+	case *pb.Command_SetPushToken,
+		*pb.Command_RecordPushes:
+		return PushCommandLevel
 	}
 	return 0
 }

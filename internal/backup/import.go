@@ -188,6 +188,8 @@ func decodeRecord(rec Record) (any, error) {
 		return Decode[NotificationChannel](rec)
 	case TypeMonitor:
 		return Decode[Monitor](rec)
+	case TypePushMonitor:
+		return Decode[PushMonitor](rec)
 	case TypeMonitorChannel:
 		return Decode[MonitorChannel](rec)
 	case TypeMaintenanceWindow:

@@ -95,6 +95,7 @@ func RunState(t *testing.T, newState func(t *testing.T) store.State) {
 		{"JoinTokens", testJoinTokens},
 		{"ClusterCARotation", testClusterCARotation},
 		{"IssuedCerts", testIssuedCerts},
+		{"PushMonitors", testPushMonitors},
 		{"UnusedJoinTokens", testUnusedJoinTokens},
 		{"RevokedCerts", testRevokedCerts},
 		{"RevokedNodes", testRevokedNodes},
@@ -3113,6 +3114,129 @@ func testIssuedCerts(t *testing.T, s store.State) {
 		if _, err := s.GetIssuedCert(ctx, serial); err != nil {
 			t.Errorf("certificate %s after prune: %v", serial, err)
 		}
+	}
+}
+
+// testPushMonitors covers the push state of push monitors (ADR 0045): the
+// lookup by monitor and by token hash, the rule that only a newer push is
+// stored, the token replacement that keeps the last push, and the removal
+// with the monitor.
+func testPushMonitors(t *testing.T, s store.State) {
+	ctx := context.Background()
+	seedTenants(t, s, tenantA, tenantB)
+	for _, id := range []string{"push-1", "push-3"} {
+		m := newMonitor(tenantA, id)
+		m.Type = "push"
+		if err := put(t, s, m, 0); err != nil {
+			t.Fatalf("put %s: %v", id, err)
+		}
+	}
+	m := newMonitor(tenantB, "push-2")
+	m.Type = "push"
+	if err := put(t, s, m, 0); err != nil {
+		t.Fatalf("put push-2: %v", err)
+	}
+
+	hashA, hashB, hashC := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
+	setToken := func(tenantID, monitorID, hash string, tokenMs int64) error {
+		return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+			return tx.SetPushToken(ctx, tenantID, monitorID, hash, tokenMs)
+		})
+	}
+	recordPush := func(p store.Push) bool {
+		t.Helper()
+		var stored bool
+		if err := update(t, s, func(ctx context.Context, tx store.StateTx) error {
+			var err error
+			stored, err = tx.RecordPush(ctx, p)
+			return err
+		}); err != nil {
+			t.Fatalf("RecordPush(%s, %d): %v", p.MonitorID, p.ReceivedMs, err)
+		}
+		return stored
+	}
+
+	if err := setToken(tenantA, "push-1", hashA, 100); err != nil {
+		t.Fatalf("SetPushToken: %v", err)
+	}
+	got, err := s.GetPushMonitor(ctx, tenantA, "push-1")
+	if err != nil || got.TokenHash != hashA || got.TokenMs != 100 || got.LastMs != 0 {
+		t.Fatalf("GetPushMonitor after token = %+v, %v", got, err)
+	}
+	byToken, err := s.GetPushMonitorByToken(ctx, hashA)
+	if err != nil || byToken.TenantID != tenantA || byToken.MonitorID != "push-1" {
+		t.Errorf("GetPushMonitorByToken(hashA) = %+v, %v", byToken, err)
+	}
+	if _, err := s.GetPushMonitorByToken(ctx, hashB); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown hash error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetPushMonitor(ctx, tenantA, "unknown"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("unknown monitor error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetPushMonitor(ctx, tenantB, "push-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("another tenant's monitor error = %v, want ErrNotFound", err)
+	}
+	if err := setToken(tenantB, "push-1", hashB, 100); err == nil {
+		t.Error("token for another tenant's monitor accepted")
+	}
+	if err := setToken(tenantA, "unknown", hashB, 100); err == nil {
+		t.Error("token for an unknown monitor accepted")
+	}
+
+	// Only a newer push is stored; an equal or older one is ignored.
+	if !recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 200, Message: "ok"}) {
+		t.Fatal("newer push not stored")
+	}
+	if recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 150, Down: true, Message: "old"}) {
+		t.Error("older push stored")
+	}
+	if recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 200, Down: true, Message: "same"}) {
+		t.Error("push with equal time stored")
+	}
+	if !recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 300, Down: true, Message: "fail"}) {
+		t.Fatal("push newer than the stored one not stored")
+	}
+	got, err = s.GetPushMonitor(ctx, tenantA, "push-1")
+	if err != nil || got.LastMs != 300 || !got.LastDown || got.LastMessage != "fail" {
+		t.Errorf("GetPushMonitor after pushes = %+v, %v; want last 300, down, fail", got, err)
+	}
+
+	// Another token replaces the old one, keeps the last push and invalidates the old hash.
+	if err := setToken(tenantA, "push-1", hashC, 400); err != nil {
+		t.Fatalf("replace token: %v", err)
+	}
+	got, err = s.GetPushMonitor(ctx, tenantA, "push-1")
+	if err != nil || got.TokenHash != hashC || got.TokenMs != 400 || got.LastMs != 300 || !got.LastDown || got.LastMessage != "fail" {
+		t.Errorf("GetPushMonitor after replacing the token = %+v, %v", got, err)
+	}
+	if _, err := s.GetPushMonitorByToken(ctx, hashA); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("old hash error = %v, want ErrNotFound", err)
+	}
+	if pm, err := s.GetPushMonitorByToken(ctx, hashC); err != nil || pm.MonitorID != "push-1" {
+		t.Errorf("GetPushMonitorByToken(hashC) = %+v, %v", pm, err)
+	}
+
+	// A monitor without token has no push state, so its pushes are skipped.
+	if recordPush(store.Push{TenantID: tenantA, MonitorID: "push-3", ReceivedMs: 500}) {
+		t.Error("push for a monitor without token stored")
+	}
+	if _, err := s.GetPushMonitor(ctx, tenantA, "push-3"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("push-3 without token error = %v, want ErrNotFound", err)
+	}
+	if err := setToken(tenantA, "push-3", hashC, 1); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("duplicate token hash error = %v, want ErrConflict", err)
+	}
+
+	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.DeleteMonitor(ctx, tenantA, "push-1")
+	}); err != nil {
+		t.Fatalf("delete monitor: %v", err)
+	}
+	if _, err := s.GetPushMonitor(ctx, tenantA, "push-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("push state after delete error = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetPushMonitorByToken(ctx, hashC); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("token after delete error = %v, want ErrNotFound", err)
 	}
 }
 

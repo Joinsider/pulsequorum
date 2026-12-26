@@ -58,7 +58,7 @@ func countWhere(t *testing.T, db *sql.DB, table, column string, value any) int {
 var stateTenantTables = []string{
 	"alert_outbox", "api_tokens", "audit_log", "incidents", "join_tokens", "maintenance_windows", "monitor_channels",
 	"monitor_states", "monitor_status_history", "monitor_tags", "monitors", "notification_channels",
-	"probe_alerts", "refresh_sessions", "unconfirmed_alerts", "users",
+	"probe_alerts", "push_monitors", "refresh_sessions", "unconfirmed_alerts", "users",
 }
 
 // populateStateTenant writes one row of every kind of tenant data with the
@@ -126,6 +126,19 @@ func populateStateTenant(t *testing.T, s *StateStore, tid string, auditIndex uin
 			return err
 		}
 		if err := tx.PutProbeAlert(ctx, store.ProbeAlert{TenantID: tid, ProbeID: "prb" + x, Active: true, SinceMs: 1, UpdatedMs: 2}); err != nil {
+			return err
+		}
+		// A push monitor with a token and a push, so that its row is covered.
+		if err := tx.PutMonitor(ctx, store.Monitor{TenantID: tid, ID: "push" + x, Name: "push" + x, Type: "push",
+			IntervalSeconds: 60, TimeoutSeconds: 48, Retries: 1, RecoveryThreshold: 1, Assignment: store.Assignment{Mode: "all"},
+			ConsensusPolicy: "majority", CreatedMs: 1, UpdatedMs: 1}, 0); err != nil {
+			return err
+		}
+		// The hash is unique per tenant, because the index on token_hash is global.
+		if err := tx.SetPushToken(ctx, tid, "push"+x, fmt.Sprintf("%064x", auditIndex), 1); err != nil {
+			return err
+		}
+		if _, err := tx.RecordPush(ctx, store.Push{TenantID: tid, MonitorID: "push" + x, ReceivedMs: 2, Message: "ok"}); err != nil {
 			return err
 		}
 		return tx.InsertUnconfirmedAlerts(ctx, []store.UnconfirmedAlert{{NodeID: "node" + x, LocalID: 1, TenantID: tid,

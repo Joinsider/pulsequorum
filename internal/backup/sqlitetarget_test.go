@@ -43,6 +43,8 @@ var tgtSeedAStmts = []string{
 		VALUES ('t-a', 'm-1', 'First', 'desc', 'http', '{"url":"x"}', 30, 5, 0, 1, 0, '{}', 'majority', 1,
 		2, 62, 63, '{"auth":"enc:v1:k1:BBBB"}')`,
 	`INSERT INTO monitor_tags (tenant_id, monitor_id, tag) VALUES ('t-a', 'm-1', 'zeta'), ('t-a', 'm-1', 'alpha')`,
+	`INSERT INTO push_monitors (tenant_id, monitor_id, token_hash, token_ms, last_ms, last_down, last_message)
+		VALUES ('t-a', 'm-1', 'sha256-push', 70, 75, 1, 'boom')`,
 	`INSERT INTO monitor_channels (tenant_id, monitor_id, channel_id) VALUES ('t-a', 'm-1', 'ch-1')`,
 	`INSERT INTO maintenance_windows (tenant_id, id, name, description, monitor_ids_json, schedule_json,
 		active, revision, created_ms, updated_ms)
@@ -452,7 +454,8 @@ func TestTgtVerifyDryRun(t *testing.T) {
 		t.Errorf("backup id = %q", sum.Header.BackupID)
 	}
 	// Three plans: the bootstrap plans of a fresh store and the test plan.
-	for typ, n := range map[string]int64{TypePlan: 3, TypeTenant: 1, TypeMonitor: 1, TypeIncident: 1, TypeAudit: 1} {
+	for typ, n := range map[string]int64{TypePlan: 3, TypeTenant: 1, TypeMonitor: 1, TypePushMonitor: 1,
+		TypeIncident: 1, TypeAudit: 1} {
 		if got := sum.Counts[typ]; got != n {
 			t.Errorf("count %s = %d, want %d", typ, got, n)
 		}
