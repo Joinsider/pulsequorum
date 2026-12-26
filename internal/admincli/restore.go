@@ -40,28 +40,11 @@ const maxIdentityFileBytes = 64 << 10
 // dry run prints what it contains. With --yes the local node streams the file
 // to the leader, which checks the fresh-cluster conditions and imports it.
 func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) error {
-	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
-	fs.SetOutput(env.Stderr)
-	in := fs.String("in", "", "backup file to restore (required)")
-	identityFile := fs.String("identity-file", "", "age identity file that opens the backup")
-	passphraseFile := fs.String("passphrase-file", "", "read the backup passphrase from this file instead of stdin")
-	yes := fs.Bool("yes", false, "restore for real; without it only the dry run is printed")
-	fs.Usage = func() {
-		_, _ = fmt.Fprint(env.Stderr, "usage: pulsequorum admin restore --in <file> (--identity-file <file> | --passphrase-file <file> | passphrase on stdin) [--yes]\n\n"+
-			"Restores a backup into a fresh cluster: exactly one voter and no data. Without --yes only the\n"+
-			"dry run is printed. The node must be running. Refresh sessions and signing keys are not restored.\n\n")
-		fs.PrintDefaults()
+	opts, err := parseRestoreFlags(args, env)
+	if errors.Is(err, flag.ErrHelp) {
+		return nil
 	}
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return nil
-		}
-		return usageError("%v", err)
-	}
-	if fs.NArg() > 0 {
-		return usageError("unexpected arguments: %s", strings.Join(fs.Args(), " "))
-	}
-	if err := validateRestoreFlags(*in, *identityFile, *passphraseFile); err != nil {
+	if err != nil {
 		return err
 	}
 
@@ -69,7 +52,7 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(env.Stderr, nil))
 
-	f, err := os.Open(*in)
+	f, err := os.Open(opts.in)
 	if err != nil {
 		return fmt.Errorf("open backup: %w", err)
 	}
@@ -77,13 +60,13 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 
 	// The key is read once; the start message for the cluster and the opener
 	// for the dry run come from the same bytes.
-	start, opener, err := restoreKey(env, *identityFile, *passphraseFile)
+	start, opener, err := restoreKey(env, opts.identityFile, opts.passphraseFile)
 	if err != nil {
 		return err
 	}
 	summary, err := backup.Verify(ctx, f, opener)
 	if err != nil {
-		return fmt.Errorf("verify %s: %w", *in, err)
+		return fmt.Errorf("verify %s: %w", opts.in, err)
 	}
 	printRestorePlan(env.Stdout, summary)
 	if summary.Header.AuthMode != string(cfg.AuthMode) {
@@ -91,7 +74,7 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 			"restore keeps the tenant-organisation bindings, so the new cluster must use the same AUTH_MODE and issuer\n",
 			summary.Header.AuthMode, cfg.AuthMode)
 	}
-	if !*yes {
+	if !opts.yes {
 		_, _ = fmt.Fprintln(env.Stdout, "dry run only; rerun with --yes to restore into this fresh cluster")
 		return nil
 	}
@@ -133,6 +116,53 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("rewind backup: %w", err)
 	}
+	if err := sendBackup(stream, f); err != nil {
+		return err
+	}
+	resp, err := stream.CloseAndRecv()
+	if err != nil {
+		return mapRestoreError(err)
+	}
+	logger.Info("restore applied", "backup_id", resp.GetBackupId(), "applied_index", resp.GetAppliedIndex())
+	printRestoreResult(env.Stdout, resp, summary.Header.Scope.Metrics, opts.in)
+	return nil
+}
+
+// restoreOptions are the flags of admin restore.
+type restoreOptions struct {
+	in, identityFile, passphraseFile string
+	yes                              bool
+}
+
+// parseRestoreFlags returns flag.ErrHelp if only the help was printed.
+func parseRestoreFlags(args []string, env Env) (restoreOptions, error) {
+	var o restoreOptions
+	fs := flag.NewFlagSet("restore", flag.ContinueOnError)
+	fs.SetOutput(env.Stderr)
+	fs.StringVar(&o.in, "in", "", "backup file to restore (required)")
+	fs.StringVar(&o.identityFile, "identity-file", "", "age identity file that opens the backup")
+	fs.StringVar(&o.passphraseFile, "passphrase-file", "", "read the backup passphrase from this file instead of stdin")
+	fs.BoolVar(&o.yes, "yes", false, "restore for real; without it only the dry run is printed")
+	fs.Usage = func() {
+		_, _ = fmt.Fprint(env.Stderr, "usage: pulsequorum admin restore --in <file> (--identity-file <file> | --passphrase-file <file> | passphrase on stdin) [--yes]\n\n"+
+			"Restores a backup into a fresh cluster: exactly one voter and no data. Without --yes only the\n"+
+			"dry run is printed. The node must be running. Refresh sessions and signing keys are not restored.\n\n")
+		fs.PrintDefaults()
+	}
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return o, err
+		}
+		return o, usageError("%v", err)
+	}
+	if fs.NArg() > 0 {
+		return o, usageError("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	return o, validateRestoreFlags(o.in, o.identityFile, o.passphraseFile)
+}
+
+// sendBackup streams the encrypted file to the node in chunks.
+func sendBackup(stream pb.ClusterService_RestoreBackupClient, f io.Reader) error {
 	buf := make([]byte, restoreChunkBytes)
 	for {
 		n, rerr := f.Read(buf)
@@ -142,19 +172,12 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 			}
 		}
 		if errors.Is(rerr, io.EOF) {
-			break
+			return nil
 		}
 		if rerr != nil {
 			return fmt.Errorf("read backup: %w", rerr)
 		}
 	}
-	resp, err := stream.CloseAndRecv()
-	if err != nil {
-		return mapRestoreError(err)
-	}
-	logger.Info("restore applied", "backup_id", resp.GetBackupId(), "applied_index", resp.GetAppliedIndex())
-	printRestoreResult(env.Stdout, resp, summary.Header.Scope.Metrics, *in)
-	return nil
 }
 
 // validateRestoreFlags checks the flag combinations that need no cluster.

@@ -94,24 +94,8 @@ func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Ta
 		return Summary{}, ErrNoMetrics
 	}
 
-	var keys []SecretKey
-	defer func() { Wipe(keys) }()
-	keysDone := false
-	flushKeys := func() error {
-		if keysDone {
-			return nil
-		}
-		keysDone = true
-		if tgt == nil {
-			return nil
-		}
-		wrapped, err := WrapKeys(kek, keys)
-		if err != nil {
-			return err
-		}
-		return tgt.PutSecretKeys(ctx, wrapped)
-	}
-
+	im := &importer{kek: kek, state: tgt, metrics: mtgt}
+	defer im.wipe()
 	for {
 		if err := ctx.Err(); err != nil {
 			return Summary{}, err
@@ -123,54 +107,97 @@ func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Ta
 		if err != nil {
 			return Summary{}, err
 		}
-		if rec.Type == TypeSecretKey {
-			k, err := Decode[SecretKey](rec)
-			if err != nil {
-				return Summary{}, fmt.Errorf("backup: %s: %w", rec.Type, err)
-			}
-			keys = append(keys, k)
-			if err := k.Validate(); err != nil {
-				return Summary{}, err
-			}
-			continue
-		}
-		if err := flushKeys(); err != nil {
+		if err := im.record(ctx, rec); err != nil {
 			return Summary{}, err
 		}
-		v, err := decodeRecord(rec)
-		if err != nil {
-			return Summary{}, fmt.Errorf("backup: %s: %w", rec.Type, err)
-		}
-		if IsMetricsType(rec.Type) {
-			if mtgt != nil {
-				if err := mtgt.Put(ctx, rec.Type, v); err != nil {
-					return Summary{}, fmt.Errorf("backup: import %s: %w", rec.Type, err)
-				}
-			}
-			continue
-		}
-		if tgt == nil {
-			continue
-		}
-		if err := tgt.Put(ctx, rec.Type, v); err != nil {
-			return Summary{}, fmt.Errorf("backup: import %s: %w", rec.Type, err)
-		}
 	}
-	// A backup without state records still carries its keys.
-	if err := flushKeys(); err != nil {
+	if err := im.finish(ctx, h); err != nil {
 		return Summary{}, err
 	}
-	if tgt != nil {
-		if err := tgt.Finish(ctx, h); err != nil {
-			return Summary{}, fmt.Errorf("backup: finish import: %w", err)
-		}
-	}
-	if mtgt != nil {
-		if err := mtgt.Finish(ctx, h); err != nil {
-			return Summary{}, fmt.Errorf("backup: finish metrics import: %w", err)
-		}
-	}
 	return Summary{Header: h, Counts: rd.Counts()}, nil
+}
+
+// importer checks the records of one backup and feeds them to its targets;
+// both targets are optional.
+type importer struct {
+	kek     *secrets.KEK
+	state   Target
+	metrics MetricsTarget
+	// keys are the plaintext data keys; they come before all other records.
+	keys     []SecretKey
+	keysDone bool
+}
+
+func (im *importer) wipe() { Wipe(im.keys) }
+
+func (im *importer) record(ctx context.Context, rec Record) error {
+	if rec.Type == TypeSecretKey {
+		return im.addKey(rec)
+	}
+	if err := im.flushKeys(ctx); err != nil {
+		return err
+	}
+	v, err := decodeRecord(rec)
+	if err != nil {
+		return fmt.Errorf("backup: %s: %w", rec.Type, err)
+	}
+	switch {
+	case IsMetricsType(rec.Type):
+		if im.metrics != nil {
+			err = im.metrics.Put(ctx, rec.Type, v)
+		}
+	case im.state != nil:
+		err = im.state.Put(ctx, rec.Type, v)
+	}
+	if err != nil {
+		return fmt.Errorf("backup: import %s: %w", rec.Type, err)
+	}
+	return nil
+}
+
+// addKey keeps the key before it is validated, so that wipe also clears an
+// invalid one.
+func (im *importer) addKey(rec Record) error {
+	k, err := Decode[SecretKey](rec)
+	if err != nil {
+		return fmt.Errorf("backup: %s: %w", rec.Type, err)
+	}
+	im.keys = append(im.keys, k)
+	return k.Validate()
+}
+
+// flushKeys stores the data keys once, wrapped with the master key.
+func (im *importer) flushKeys(ctx context.Context) error {
+	if im.keysDone {
+		return nil
+	}
+	im.keysDone = true
+	if im.state == nil {
+		return nil
+	}
+	wrapped, err := WrapKeys(im.kek, im.keys)
+	if err != nil {
+		return err
+	}
+	return im.state.PutSecretKeys(ctx, wrapped)
+}
+
+func (im *importer) finish(ctx context.Context, h Header) error {
+	// A backup without state records still carries its keys.
+	if err := im.flushKeys(ctx); err != nil {
+		return err
+	}
+	if im.state != nil {
+		if err := im.state.Finish(ctx, h); err != nil {
+			return fmt.Errorf("backup: finish import: %w", err)
+		}
+	}
+	if im.metrics != nil {
+		if err := im.metrics.Finish(ctx, h); err != nil {
+			return fmt.Errorf("backup: finish metrics import: %w", err)
+		}
+	}
+	return nil
 }
 
 // decodeRecord decodes rec into the value type of its record type.

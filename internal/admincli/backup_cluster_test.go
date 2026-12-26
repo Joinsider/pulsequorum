@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/config"
@@ -296,5 +298,66 @@ func TestRunBackupCanceledContext(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("backup file exists after cancellation: %v", err)
+	}
+}
+
+// TestRunBackupRefusesWithoutNodeCertificate: a node that has state but no
+// cluster certificate yet cannot read from the cluster, so nothing is written.
+func TestRunBackupRefusesWithoutNodeCertificate(t *testing.T) {
+	dir := t.TempDir()
+	writeNodeID(t, dir, uuid.NewString())
+	state, err := sqlite.OpenState(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Close(); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(t.TempDir(), "backup.sealed")
+	env, _, _ := backupEnv("")
+	cfg := config.Config{DataDir: dir, AuthMode: config.AuthLocal}
+	err = runBackup(context.Background(), cfg, []string{"--out", out, "--passphrase-file", backupTestPassFile(t)}, env)
+	if err == nil {
+		t.Fatal("runBackup without node certificate succeeded")
+	}
+	if _, err := os.Stat(out); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("backup file exists: %v", err)
+	}
+}
+
+// TestRunBackupInvalidMasterKey: a master key that does not load stops the
+// backup after the read index, before anything is exported or audited.
+func TestRunBackupInvalidMasterKey(t *testing.T) {
+	v := newVoterDataDir(t)
+	v.setCommandLevel(t, cluster.BackupCommandLevel)
+	fake := &fakeCluster{}
+	addr := startFakeCluster(t, v, fake)
+	cfg := v.config(addr)
+	cfg.MasterKey = "not a key"
+	out := filepath.Join(t.TempDir(), "backup.sealed")
+	env, _, _ := backupEnv("")
+	err := runBackup(context.Background(), cfg, []string{"--out", out, "--passphrase-file", backupTestPassFile(t)}, env)
+	if err == nil || !strings.Contains(err.Error(), "master key:") {
+		t.Fatalf("err = %v, want a master key error", err)
+	}
+	if applied, _, _ := fake.snapshot(); len(applied) != 0 {
+		t.Errorf("applied %d commands, want none", len(applied))
+	}
+}
+
+// TestRunBackupUnwritableOutput: a file that cannot be created stops the backup
+// before the audit record is proposed.
+func TestRunBackupUnwritableOutput(t *testing.T) {
+	v := newVoterDataDir(t)
+	v.setCommandLevel(t, cluster.BackupCommandLevel)
+	fake := &fakeCluster{}
+	addr := startFakeCluster(t, v, fake)
+	out := filepath.Join(t.TempDir(), "missing", "backup.sealed")
+	env, _, _ := backupEnv("")
+	if err := runBackup(context.Background(), v.config(addr), []string{"--out", out, "--passphrase-file", backupTestPassFile(t)}, env); err == nil {
+		t.Fatal("runBackup into a missing directory succeeded")
+	}
+	if applied, _, _ := fake.snapshot(); len(applied) != 0 {
+		t.Errorf("applied %d commands, want none", len(applied))
 	}
 }

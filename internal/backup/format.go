@@ -447,7 +447,7 @@ func (r *Reader) finish(env wireRecord) error {
 	if t.Counts == nil {
 		return fmt.Errorf("line %d: %w: trailer without counts", r.line, ErrInvalidRecord)
 	}
-	if got := hex.EncodeToString(r.digest.Sum(nil)); got != t.SHA256 {
+	if hex.EncodeToString(r.digest.Sum(nil)) != t.SHA256 {
 		return fmt.Errorf("line %d: %w", r.line, ErrChecksum)
 	}
 	for k, n := range t.Counts {
