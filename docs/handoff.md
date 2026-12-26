@@ -6,7 +6,7 @@
 
 1. [CLAUDE.md](../CLAUDE.md): Regeln für Delegation (Haiku 5.5), ADRs, Git und Sprache.
 2. [docs/roadmap.md](roadmap.md): „Aktueller Stand“, Tabelle „P5 – Reichweite“ mit Stack-Reihenfolge und Befehlsstufen (10–13).
-3. [docs/adr/README.md](adr/README.md): ADRs 0001 bis 0044 sind `Accepted`, 0045 und 0046 `Proposed`. Nächster freier ADR: **0047**. Für P5 zentral:
+3. [docs/adr/README.md](adr/README.md): ADRs 0001 bis 0044 sind `Accepted`, 0045 bis 0047 `Proposed`. Nächster freier ADR: **0048**. Für P5 zentral:
    - [0034](adr/0034-probe-protokoll-und-puffer.md): Probe-Protokoll, Keepalive, Failover, Puffer (AP-5.1, ✅)
    - [0035](adr/0035-private-probes-und-mandantenbindung.md): Private Probes, Mandantenbindung, Probe-Alerts (AP-5.2, ✅)
    - [0044](adr/0044-haertung-privater-probes.md): Härtung privater Probes, lokale Zielrichtlinie (AP-5.2c, ✅)
@@ -108,7 +108,7 @@
 - **AP-4.1:** PocketID-Claim-Fixture & STRIDE-Ergänzung für OIDC fehlen; Zitadel Login V2 ignoriert `prompt=none`; `web/scripts/audit-exceptions.json` leer (CI-Security-Regeln nicht ohne Zustimmung ändern).
 
 **Aus P3:**
-- `raft_stale`-Schwellen (1000 Einträge / 10 s) vorläufig; `mixed_versions`-Karenzzeit beginnt nach Leaderwechsel neu; fehlgeschlagener Checkpoint wartet 1 h; Runbook „Fingerprint weicht ab“ fehlt; Degraded-Modus ohne UI-Anzeige.
+- `raft_stale`-Schwellen (1000 Einträge / 10 s) vorläufig; `mixed_versions`-Karenzzeit beginnt nach Leaderwechsel neu; fehlgeschlagener Checkpoint wartet 1 h; Degraded-Modus ohne UI-Anzeige.
 
 ## 6. Technische Stolpersteine
 

@@ -52,3 +52,4 @@ Nur der Projektinhaber setzt einen ADR auf **Accepted**.
 | [0044](0044-haertung-privater-probes.md) | Härtung privater Probes im Kundennetz (lokale Zielrichtlinie und Betriebsvorgaben) | Accepted | 2026-11-22 |
 | [0045](0045-push-monitore.md) | Push-Monitore (Heartbeat-Monitore) | Proposed | 2026-12-26 |
 | [0046](0046-oeffentliche-statusseiten.md) | Öffentliche Statusseiten pro Mandant | Proposed | 2026-12-26 |
+| [0047](0047-weitere-monitortypen.md) | Weitere Monitortypen in Stufen | Proposed | 2026-12-26 |

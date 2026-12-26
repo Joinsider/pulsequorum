@@ -13,7 +13,7 @@ Arbeitsgrundlage für die Umsetzung. Anforderungen: [Pflichtenheft](pflichtenhef
 | | |
 |---|---|
 | **Aktive Phase** | P5 – Reichweite (P1 bis P4 abgenommen; AP-0.9/0.10 in AP-5.0 aufgegangen) |
-| **Wartet auf Projektinhaber** | ADR 0045 (Push-Monitore) und ADR 0046 (Statusseiten) prüfen; Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6; F1–F5 entschieden); Frage aus AP-5.3: 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholen? |
+| **Wartet auf Projektinhaber** | ADR 0045 (Push-Monitore), ADR 0046 (Statusseiten) und ADR 0047 (weitere Monitortypen) prüfen; Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6; F1–F5 entschieden); Frage aus AP-5.3: 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholen? |
 | **Nächster Schritt (Claude)** | AP-5.5b: Runbook der CA-Rotation gegen einen Compose-Cluster testen (Branch `feat/AP5.5b-ca-rotation`); AP-5.5a fertig auf Branch `feat/AP5.5a-backup-format` (PR #68); parallel AP-5.0 bis zum ersten Release `v0.0.1` |
 
 ---
