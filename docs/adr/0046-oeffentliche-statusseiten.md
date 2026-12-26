@@ -106,6 +106,17 @@ Skript dazukommen, ohne die Entscheidung umzuwerfen.
 8. **Daten.** Tabelle `status_pages` mit dem Dokument als JSON, Befehle `PutStatusPage` und `DeleteStatusPage` in der
    nächsten freien Befehlsstufe. Wird ein Monitor gelöscht, entfallen seine Einträge beim Lesen. Im Backup enthalten.
 
+**Bedingungen des Projektinhabers zu 2B (2026-12-26):** Der Eigenbau bleibt klein, und die Seite sieht nicht wesentlich
+schlechter aus als eine Seite mit JavaScript. Daraus folgt:
+
+- **Aufwand.** Nur `html/template` aus der Standardbibliothek, eine Vorlage, eine CSS-Datei und Texte für zwei Sprachen.
+  Kein eigenes Framework, keine neue Abhängigkeit. Modell, Rechte, Zwischenspeicher und Editor fallen bei 2A genauso an.
+- **Aussehen.** Farben, Abstände und Schrift kommen aus denselben CSS-Variablen wie die SPA, mit hellem und dunklem
+  Modus. Tagesbalken, Zustände und auf- und zuklappbare Gruppen brauchen nur HTML und CSS. Es fehlen fließende Live-Updates;
+  die Seite lädt sich stattdessen alle 60 s neu.
+- **Prüfpunkt.** Die Umsetzung beginnt mit einem Entwurf der fertigen Seite, den der Projektinhaber freigibt. Überzeugt er
+  nicht, gilt 2A.
+
 ### Offene Fragen an den Projektinhaber
 
 - **F1:** HTML vom Backend (Vorschlag 2B) oder Route in der SPA (2A)?

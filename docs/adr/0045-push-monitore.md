@@ -169,3 +169,4 @@ nachbauen, was Raft schon leistet:
 | Datum      | Status   | Durch  | Anmerkung |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude | Nachtarbeit auf Anweisung des Projektinhabers; Umsetzung liegt in einem eigenen, obersten Branch des Stacks |
+| 2026-12-26 | Zustimmung | Projektinhaber | im Chat: mit den Entscheidungen einschließlich 1B einverstanden; Status noch nicht gesetzt |
