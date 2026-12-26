@@ -108,7 +108,7 @@
 - **AP-4.1:** PocketID-Claim-Fixture & STRIDE-Ergänzung für OIDC fehlen; Zitadel Login V2 ignoriert `prompt=none`; `web/scripts/audit-exceptions.json` leer (CI-Security-Regeln nicht ohne Zustimmung ändern).
 
 **Aus P3:**
-- `raft_stale`-Schwellen (1000 Einträge / 10 s) vorläufig; `mixed_versions`-Karenzzeit beginnt nach Leaderwechsel neu; fehlgeschlagener Checkpoint wartet 1 h; Runbook „Fingerprint weicht ab“ fehlt; Degraded-Modus ohne UI-Anzeige.
+- `raft_stale`-Schwellen (1000 Einträge / 10 s) vorläufig; `mixed_versions`-Karenzzeit beginnt nach Leaderwechsel neu; fehlgeschlagener Checkpoint wartet 1 h; Degraded-Modus ohne UI-Anzeige.
 
 ## 6. Technische Stolpersteine
 
