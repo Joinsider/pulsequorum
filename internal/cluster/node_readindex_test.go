@@ -38,6 +38,25 @@ func rrWaitFor(t *testing.T, what string, cond func() bool) {
 // follower has no reader at all.
 func rrPair(t *testing.T, reader bool, failing *atomic.Bool) (leader, follower *Node) {
 	t.Helper()
+	leader, follower, _, _ = rrPairWith(t, func(a *Node) func(context.Context, string) (uint64, error) {
+		if !reader {
+			return nil
+		}
+		return func(context.Context, string) (uint64, error) {
+			if failing != nil && failing.Load() {
+				return 0, errors.New("leader unreachable")
+			}
+			return a.Status().CommitIndex, nil
+		}
+	})
+	return leader, follower
+}
+
+// rrPairWith is rrPair with a custom commit index reader. mkReader receives the
+// leader once it runs; a nil result leaves the follower without a reader.
+// partition cuts the leader's replication to the follower and heal restores it.
+func rrPairWith(t *testing.T, mkReader func(leader *Node) func(context.Context, string) (uint64, error)) (leader, follower *Node, partition, heal func()) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 
@@ -54,20 +73,11 @@ func rrPair(t *testing.T, reader bool, failing *atomic.Bool) (leader, follower *
 		t.Fatal(err)
 	}
 
-	var lc func(context.Context, string) (uint64, error)
-	if reader {
-		lc = func(context.Context, string) (uint64, error) {
-			if failing != nil && failing.Load() {
-				return 0, errors.New("leader unreachable")
-			}
-			return a.Status().CommitIndex, nil
-		}
-	}
 	dirB := t.TempDir()
 	addrB, trB := raft.NewInmemTransport("node2:9443")
 	b, err := Start(ctx, Config{NodeID: "22222222-bbbb-2222-8222-222222222222", Advertise: "node2:9443",
 		DataDir: dirB, Timeout: 200 * time.Millisecond, Join: true, Transport: trB,
-		LeaderCommitIndex: lc, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"},
+		LeaderCommitIndex: mkReader(a), Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"},
 		openStore(t, dirB), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +93,9 @@ func rrPair(t *testing.T, reader bool, failing *atomic.Bool) (leader, follower *
 		addr, _ := b.Leader()
 		return addr != ""
 	})
-	return a, b
+	partition = func() { trA.Disconnect(addrB) }
+	heal = func() { trA.Connect(addrB, trB) }
+	return a, b, partition, heal
 }
 
 // A node that is not the leader cannot install a restored state.
@@ -208,5 +220,89 @@ func TestWaitReadIndexFollowerWithoutCommands(t *testing.T) {
 	}
 	if idx < want {
 		t.Errorf("read index = %d, want >= the leader's commit index %d", idx, want)
+	}
+}
+
+// The commit index names an entry the follower has not received yet. The
+// follower is partitioned from the leader while the call starts. The reader
+// makes the leader commit the next entry, and the partition heals only after a
+// short delay. WaitReadIndex must wait for that entry instead of failing on the
+// missing log entry. Without the wait the call fails at once with
+// "read raft log entry N: log not found", because the delay outlasts the scan.
+func TestWaitReadIndexFollowerEntryArrivesLater(t *testing.T) {
+	t.Parallel()
+	var partition, heal func()
+	var leader, follower *Node
+	leader, follower, partition, heal = rrPairWith(t, func(l *Node) func(context.Context, string) (uint64, error) {
+		return func(ctx context.Context, _ string) (uint64, error) {
+			cmd, err := NewPutTenant("readindex:late", "tenant-late", TenantDocument{Name: "late", Plan: "default"})
+			if err != nil {
+				return 0, err
+			}
+			if _, err := l.Apply(ctx, cmd); err != nil {
+				return 0, err
+			}
+			// The follower receives the entry only after the delay.
+			timer := time.AfterFunc(100*time.Millisecond, heal)
+			t.Cleanup(func() { timer.Stop() })
+			return l.Status().CommitIndex, nil
+		}
+	})
+	partition()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	idx, err := follower.WaitReadIndex(ctx, 10*time.Second)
+	if err != nil {
+		t.Fatalf("WaitReadIndex: %v", err)
+	}
+	if idx != leader.Status().CommitIndex {
+		t.Errorf("read index = %d, want the leader's commit index %d", idx, leader.Status().CommitIndex)
+	}
+	if got := follower.FSM().AppliedIndex(); got < idx {
+		t.Errorf("follower FSM applied index = %d after WaitReadIndex, want >= %d", got, idx)
+	}
+}
+
+// A commit index that the leader never reaches ends the wait with the context's
+// deadline error.
+func TestWaitReadIndexFollowerDeadline(t *testing.T) {
+	t.Parallel()
+	_, follower, _, _ := rrPairWith(t, func(l *Node) func(context.Context, string) (uint64, error) {
+		return func(context.Context, string) (uint64, error) {
+			return l.Status().CommitIndex + 1000, nil
+		}
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	_, err := follower.WaitReadIndex(ctx, 300*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("WaitReadIndex for an index never reached: err = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+// Once the applied index covers the commit index, a missing log entry was
+// compacted into a snapshot. lastCommandIndex then reports no command.
+func TestLastCommandIndexMissingEntry(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	n, err := Start(ctx, Config{NodeID: "99999999-9999-9999-8999-999999999999", Advertise: "node1:9443", DataDir: dir,
+		Timeout: 200 * time.Millisecond, Logger: slog.New(slog.DiscardHandler), RaftLogLevel: "error"},
+		openStore(t, dir), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+
+	// No entry at this index exists in the log.
+	got, err := n.lastCommandIndex(0, 1<<40)
+	if err != nil {
+		t.Fatalf("lastCommandIndex with a missing entry: err = %v, want nil", err)
+	}
+	if got != 0 {
+		t.Errorf("lastCommandIndex with a missing entry = %d, want 0", got)
 	}
 }
