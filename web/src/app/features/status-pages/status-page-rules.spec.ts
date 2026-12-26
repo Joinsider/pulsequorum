@@ -49,6 +49,23 @@ describe('suggestSlug', () => {
   });
 });
 
+describe('suggestSlug with long inputs', () => {
+  it('handles a long run of dashes and separators in linear time', () => {
+    const title = '-'.repeat(100000) + 'a' + '-'.repeat(100000);
+    expect(suggestSlug(title)).toBe('a');
+  });
+
+  it('handles a long run of separator characters between words', () => {
+    const title = 'word' + ' !'.repeat(50000) + 'end';
+    expect(suggestSlug(title)).toBe('word-end');
+  });
+
+  it('cuts a long title and keeps only the cut text without trailing dashes', () => {
+    const title = 'x'.repeat(62) + '-'.repeat(50000) + 'y';
+    expect(suggestSlug(title)).toBe('x'.repeat(62));
+  });
+});
+
 describe('isValidSlug and slugValidator', () => {
   it.each(['abc', 'status-1', 'a'.repeat(63), '0-9-x'])('accepts %j', (slug) => {
     expect(isValidSlug(slug)).toBe(true);
@@ -189,6 +206,21 @@ describe('pointerPath', () => {
   it('returns null for relative or empty segments', () => {
     expect(pointerPath('groups/0')).toBeNull();
     expect(pointerPath('/groups//name')).toBeNull();
+  });
+});
+
+describe('publicStatusUrl with long inputs', () => {
+  it('removes a long run of trailing slashes from the base URL', () => {
+    const base = 'https://example.org' + '/'.repeat(100000);
+    expect(publicStatusUrl('ops', base, 'https://ignored.example')).toBe(
+      'https://example.org/status/ops',
+    );
+  });
+
+  it('uses the origin, without trailing slashes, when the base URL is blank', () => {
+    expect(publicStatusUrl('ops', '   ', 'https://origin.example//')).toBe(
+      'https://origin.example/status/ops',
+    );
   });
 });
 

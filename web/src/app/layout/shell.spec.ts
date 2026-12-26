@@ -6,7 +6,7 @@ import { HttpTestingController, provideHttpClientTesting } from '@angular/common
 import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { TranslocoTestingModule } from '@jsverse/transloco';
+import { TranslocoService, TranslocoTestingModule } from '@jsverse/transloco';
 import {
   AbstractSecurityStorage,
   EventTypes,
@@ -176,5 +176,68 @@ describe('Shell', () => {
     const el = render();
     expect(hasNavLink(el, '/users')).toBe(false);
     expect(hasNavLink(el, '/incidents')).toBe(true);
+  });
+
+  it('cycles the theme through system, light and dark and remembers the choice', async () => {
+    setup('local');
+    await signInLocal(['tenant-viewer']);
+    render();
+    localStorage.removeItem('uc.theme');
+    const shell = fixture.componentInstance as unknown as {
+      cycleTheme: () => void;
+      theme: () => string;
+    };
+    expect(shell.theme()).toBe('system');
+
+    shell.cycleTheme();
+    expect(shell.theme()).toBe('light');
+    expect(localStorage.getItem('uc.theme')).toBe('light');
+
+    shell.cycleTheme();
+    expect(shell.theme()).toBe('dark');
+    expect(localStorage.getItem('uc.theme')).toBe('dark');
+
+    shell.cycleTheme();
+    expect(shell.theme()).toBe('system');
+    expect(localStorage.getItem('uc.theme')).toBeNull();
+  });
+
+  it('stores the chosen language and switches the active language', async () => {
+    setup('local');
+    await signInLocal(['tenant-viewer']);
+    render();
+    const transloco = TestBed.inject(TranslocoService);
+    const change = vi.spyOn(transloco, 'setActiveLang');
+    const shell = fixture.componentInstance as unknown as {
+      setLanguage: (lang: string) => void;
+    };
+
+    shell.setLanguage('de');
+
+    expect(change).toHaveBeenCalledWith('de');
+    expect(localStorage.getItem('uc.lang')).toBe('de');
+  });
+
+  it('opens and closes the navigation overlay on a narrow screen and closes it after navigating', async () => {
+    setup('local');
+    await signInLocal(['tenant-viewer']);
+    render();
+    const shell = fixture.componentInstance as unknown as {
+      toggleNav: () => void;
+      onOpenedChange: (opened: boolean) => void;
+      onNavigate: () => void;
+      navOpened: () => boolean;
+    };
+    expect(shell.navOpened()).toBe(false);
+
+    shell.toggleNav();
+    expect(shell.navOpened()).toBe(true);
+
+    shell.onOpenedChange(false);
+    expect(shell.navOpened()).toBe(false);
+
+    shell.toggleNav();
+    shell.onNavigate();
+    expect(shell.navOpened()).toBe(false);
   });
 });

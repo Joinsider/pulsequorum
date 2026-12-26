@@ -107,10 +107,10 @@ describe('BackupDialog', () => {
     fixture?.detectChanges();
   }
 
-  /** Lets the call and the FileReader that reads a blob error body finish. */
+  /** Lets the call and the blob read of an error body finish: a few turns of the microtask queue. */
   async function settle(): Promise<void> {
     for (let i = 0; i < 20; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await Promise.resolve();
       fixture?.detectChanges();
     }
   }

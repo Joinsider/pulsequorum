@@ -15,7 +15,7 @@
     }
 
     @if (result(); as done) {
-      <p class="notice" role="status">{{ t('admin.backup.done') }}</p>
+      <output class="notice">{{ t('admin.backup.done') }}</output>
       @if (done.backupId; as id) {
         <p class="hint">
           {{ t('admin.backup.backupId') }}
@@ -74,7 +74,7 @@
           [attr.aria-label]="t('admin.backup.running')"
           data-testid="backup-progress"
         />
-        <p class="hint" role="status">{{ t('admin.backup.running') }}</p>
+        <output class="hint">{{ t('admin.backup.running') }}</output>
       }
     }
   </mat-dialog-content>

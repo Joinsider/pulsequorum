@@ -160,14 +160,13 @@ export async function backupProblemOf(err: unknown): Promise<Problem | null> {
   return problemOf(err);
 }
 
-/** Text of a blob, or null if it cannot be read. FileReader works in every browser the SPA supports. */
-export function readBlobText(blob: Blob): Promise<string | null> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-    reader.onerror = () => resolve(null);
-    reader.readAsText(blob);
-  });
+/** Text of a blob, or null if it cannot be read. */
+export async function readBlobText(blob: Blob): Promise<string | null> {
+  try {
+    return await blob.text();
+  } catch {
+    return null;
+  }
 }
 
 /**

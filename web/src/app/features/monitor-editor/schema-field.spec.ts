@@ -223,3 +223,216 @@ describe('SchemaField texts', () => {
     expect(fixture.componentInstance['secretMode']()).toBe('entered');
   });
 });
+
+describe('SchemaField controls', () => {
+  let fixture: ComponentFixture<SchemaField>;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [
+        TranslocoTestingModule.forRoot({
+          langs: { en: EN, de: DE },
+          translocoConfig: { availableLangs: ['en', 'de'], defaultLang: 'en' },
+        }),
+      ],
+    });
+  });
+
+  function render(schema: JsonSchema, path: string, value?: unknown, required = false) {
+    fixture = TestBed.createComponent(SchemaField);
+    const control = buildControl(schema, value, required);
+    fixture.componentRef.setInput('schema', schema);
+    fixture.componentRef.setInput('control', control);
+    fixture.componentRef.setInput('required', required);
+    fixture.componentRef.setInput('i18nPrefix', PREFIX);
+    fixture.componentRef.setInput('path', path);
+    fixture.detectChanges();
+    return { field: fixture.componentInstance, control };
+  }
+
+  function root(): HTMLElement {
+    return fixture.nativeElement as HTMLElement;
+  }
+
+  function buttonWith(label: string): HTMLButtonElement | undefined {
+    return [...root().querySelectorAll('button')].find((b) => b.textContent.includes(label));
+  }
+
+  it('shows a boolean as a toggle with its plain hint', () => {
+    const { control } = render({ type: 'boolean', description: 'Plain hint' }, 'flag', true);
+
+    expect(root().querySelector('mat-slide-toggle')).not.toBeNull();
+    expect(root().textContent).toContain('Plain hint');
+    expect(control.value).toBe(true);
+  });
+
+  it('limits a number input to the schema bounds and explains a value above the maximum', () => {
+    const { control } = render({ type: 'integer', minimum: 1, maximum: 10 }, 'maxBodyBytes');
+    const input = root().querySelector('input[type="number"]');
+
+    expect(input?.getAttribute('min')).toBe('1');
+    expect(input?.getAttribute('max')).toBe('10');
+    control.setValue(42);
+    control.markAsTouched();
+    fixture.detectChanges();
+
+    expect(root().querySelector('mat-error')?.textContent).toContain('monitorEditor.errors.max');
+  });
+
+  it('shows a server error of a number field as it is', () => {
+    const { control } = render({ type: 'number' }, 'maxBodyBytes', 3);
+    control.setErrors({ server: 'must be a multiple of 512' });
+    control.markAsTouched();
+    fixture.detectChanges();
+
+    expect(root().querySelector('mat-error')?.textContent).toContain('must be a multiple of 512');
+  });
+
+  it('asks for a value of a required enum and shows the server text when set', () => {
+    const { control } = render(
+      { type: 'string', enum: ['basic', 'bearer'] },
+      'auth.type',
+      null,
+      true,
+    );
+    control.setValue(null);
+    control.markAsTouched();
+    fixture.detectChanges();
+    expect(root().querySelector('mat-error')?.textContent).toContain(
+      'monitorEditor.errors.required',
+    );
+
+    control.setErrors({ server: 'unknown scheme' });
+    fixture.detectChanges();
+    expect(root().querySelector('mat-error')?.textContent).toContain('unknown scheme');
+  });
+
+  it('uses a URL input for a URI string and shows the server text of the field', () => {
+    const { control } = render({ type: 'string', format: 'uri' }, 'url', 'https://a.example');
+    expect(root().querySelector('input[type="url"]')).not.toBeNull();
+
+    control.setErrors({ server: 'host not allowed' });
+    control.markAsTouched();
+    fixture.detectChanges();
+    expect(root().querySelector('mat-error')?.textContent).toContain('host not allowed');
+  });
+
+  it('shows the JSON hint of a free-form value and marks invalid JSON', () => {
+    const { control } = render({ type: 'object' }, 'headers', { a: 1 });
+    expect(root().querySelector('textarea')?.value).toContain('"a": 1');
+    expect(root().textContent).toContain('monitorEditor.fields.jsonHint');
+
+    control.setValue('{ not json');
+    control.markAsTouched();
+    fixture.detectChanges();
+    expect(root().querySelector('mat-error')).not.toBeNull();
+  });
+
+  it('shows an optional object as a switch and renders its properties only while enabled', () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: { url: { type: 'string' } },
+    };
+    render(schema, 'http');
+    expect(root().textContent).toContain('monitorEditor.fields.enable');
+    expect(root().querySelectorAll('app-schema-field')).toHaveLength(0);
+
+    const toggle = () =>
+      root().querySelector<HTMLButtonElement>('mat-slide-toggle button[role="switch"]');
+    toggle()?.click();
+    fixture.detectChanges();
+    expect(root().querySelectorAll('app-schema-field')).toHaveLength(1);
+
+    toggle()?.click();
+    fixture.detectChanges();
+    expect(root().querySelectorAll('app-schema-field')).toHaveLength(0);
+  });
+
+  it('renders the properties of a required object at once', () => {
+    render(
+      {
+        type: 'object',
+        required: ['url'],
+        properties: { url: { type: 'string' }, n: { type: 'integer' } },
+      },
+      'http',
+      undefined,
+      true,
+    );
+
+    expect(root().querySelectorAll('app-schema-field')).toHaveLength(2);
+  });
+
+  it('adds and removes the entries of a map', () => {
+    const schema: JsonSchema = { type: 'object', additionalProperties: { type: 'string' } };
+    const { control } = render(schema, 'headers', { 'X-Trace': 'on' });
+    const entries = () => (control as unknown as { length: number }).length;
+    expect(entries()).toBe(1);
+    expect(root().querySelectorAll('input[readonly]').length).toBe(0);
+    expect(root().querySelector<HTMLInputElement>('.entry-key input')?.value).toBe('X-Trace');
+
+    buttonWith('monitorEditor.fields.addEntry')?.click();
+    fixture.detectChanges();
+    expect(root().querySelectorAll('.entry-key').length).toBe(2);
+
+    root()
+      .querySelector<HTMLButtonElement>('button[aria-label="monitorEditor.fields.remove"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(root().querySelectorAll('.entry-key').length).toBe(1);
+    expect(entries()).toBe(1);
+  });
+
+  it('adds and removes the items of an array', () => {
+    const schema: JsonSchema = { type: 'array', items: { type: 'string' } };
+    render(schema, 'tags', ['x', 'y']);
+    expect(root().querySelectorAll('.row')).toHaveLength(2);
+
+    buttonWith('monitorEditor.fields.addItem')?.click();
+    fixture.detectChanges();
+    expect(root().querySelectorAll('.row')).toHaveLength(3);
+
+    root()
+      .querySelector<HTMLButtonElement>('button[aria-label="monitorEditor.fields.remove"]')
+      ?.click();
+    fixture.detectChanges();
+    expect(root().querySelectorAll('.row')).toHaveLength(2);
+  });
+
+  it('removes a stored optional secret on request and keeps it again on undo', () => {
+    render({ type: 'string', writeOnly: true }, 'token', '***');
+    buttonWith('monitorEditor.secret.remove')?.click();
+    fixture.detectChanges();
+
+    expect(root().textContent).toContain('monitorEditor.secret.removed');
+    buttonWith('monitorEditor.secret.keep')?.click();
+    fixture.detectChanges();
+
+    expect(root().textContent).toContain('monitorEditor.secret.stored');
+  });
+
+  it('offers no removal for a stored required secret', () => {
+    render({ type: 'string', writeOnly: true }, 'token', '***', true);
+
+    expect(buttonWith('monitorEditor.secret.remove')).toBeUndefined();
+    expect(buttonWith('monitorEditor.secret.replace')).not.toBeUndefined();
+  });
+
+  it('cancels the replacement of a stored secret and shows the stored state again', () => {
+    render({ type: 'string', writeOnly: true }, 'token', '***');
+    buttonWith('monitorEditor.secret.replace')?.click();
+    fixture.detectChanges();
+    expect(root().querySelector('input[type="password"]')).not.toBeNull();
+
+    buttonWith('common.cancel')?.click();
+    fixture.detectChanges();
+    expect(root().textContent).toContain('monitorEditor.secret.stored');
+  });
+
+  it('shows a new secret as a password input without any stored state', () => {
+    render({ type: 'string', writeOnly: true }, 'token', '');
+
+    expect(root().querySelector('input[type="password"]')).not.toBeNull();
+    expect(root().textContent).not.toContain('monitorEditor.secret.stored');
+  });
+});

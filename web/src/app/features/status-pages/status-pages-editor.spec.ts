@@ -61,6 +61,13 @@ function problem(status: number, body: Record<string, unknown>): HttpErrorRespon
   });
 }
 
+/** Lets the promise chains of the component run to their next request, without timers. */
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
+}
+
 describe('StatusPagesEditor', () => {
   let fixture: ComponentFixture<StatusPagesEditor>;
   let editor: EditorInternals;
@@ -77,7 +84,7 @@ describe('StatusPagesEditor', () => {
       fixture.componentRef.setInput('statusPageId', id);
     }
     fixture.detectChanges();
-    await new Promise((resolve) => setTimeout(resolve));
+    await flushMicrotasks();
     fixture.detectChanges();
     editor = fixture.componentInstance as unknown as EditorInternals;
   }
@@ -286,5 +293,148 @@ describe('StatusPagesEditor', () => {
     expect(editor.form.get('slug')?.errors).toEqual({ slugPattern: true });
     editor.form.get('slug')?.setValue('abc');
     expect(editor.form.get('slug')?.errors).toBeNull();
+  });
+
+  /** A valid new page with the given groups (name and monitors), rendered and filled. */
+  async function renderValidNewPage(groupNames: string[]): Promise<void> {
+    await render();
+    fillBasics('Status Berlin');
+    editor.form.get('timezone')?.setValue('Europe/Berlin');
+    for (const name of groupNames) {
+      editor.addGroup();
+      groups()
+        .at(groups().length - 1)
+        .get('name')
+        ?.setValue(name);
+    }
+    fixture.detectChanges();
+  }
+
+  function element(selector: string): HTMLElement[] {
+    return [...(fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(selector)];
+  }
+
+  it('shows the load error and loads the page again on retry', async () => {
+    api.getStatusPage.mockReturnValueOnce(throwError(() => problem(500, {})));
+    await render('sp-1');
+
+    expect(fixture.nativeElement.textContent).toContain('statusPages.errors.loadOne');
+    element('button')
+      .find((b) => b.textContent.includes('common.retry'))
+      ?.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(api.getStatusPage).toHaveBeenCalledTimes(2);
+    expect(editor.form.get('title')?.value).toBe('Status Berlin');
+  });
+
+  it('moves a group down and up, and disables the moves at the ends', async () => {
+    await renderValidNewPage(['First', 'Second']);
+
+    const down = element('button[aria-label="statusPages.editor.moveGroupDown"]');
+    const up = element('button[aria-label="statusPages.editor.moveGroupUp"]');
+    expect((up[0] as HTMLButtonElement).disabled).toBe(true);
+    expect((down[1] as HTMLButtonElement).disabled).toBe(true);
+
+    (down[0] as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(groups().at(0).get('name')?.value).toBe('Second');
+
+    (
+      element('button[aria-label="statusPages.editor.moveGroupUp"]')[1] as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+    expect(groups().at(0).get('name')?.value).toBe('First');
+  });
+
+  it('removes a group and an entry', async () => {
+    await renderValidNewPage(['Web', 'Api']);
+    editor.form.get('title')?.setValue('Status Berlin');
+
+    (
+      element('button[aria-label="statusPages.editor.removeGroup"]')[1] as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+    expect(groups()).toHaveLength(1);
+
+    editor.addMonitor(groups().at(0) as FormGroup, 0, MONITORS[0]);
+    editor.addMonitor(groups().at(0) as FormGroup, 0, MONITORS[1]);
+    fixture.detectChanges();
+    (
+      element('button[aria-label="statusPages.editor.removeEntry"]')[0] as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+    expect(entries(0)).toHaveLength(1);
+    expect(entries(0).at(0).get('monitorId')?.value).toBe('m2');
+  });
+
+  it('moves an entry within its group', async () => {
+    await renderValidNewPage(['Web']);
+    editor.addMonitor(groups().at(0) as FormGroup, 0, MONITORS[0]);
+    editor.addMonitor(groups().at(0) as FormGroup, 0, MONITORS[1]);
+    fixture.detectChanges();
+
+    (
+      element('button[aria-label="statusPages.editor.moveEntryDown"]')[0] as HTMLButtonElement
+    ).click();
+    fixture.detectChanges();
+
+    expect(entries(0).at(0).get('monitorId')?.value).toBe('m2');
+    expect(entries(0).at(1).get('monitorId')?.value).toBe('m1');
+  });
+
+  it('finds monitors by the search text of a group and adds one of them', async () => {
+    await renderValidNewPage(['Web']);
+    const search = element('.picker input[type="search"]')[0] as HTMLInputElement;
+    search.value = 'gateway';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    const add = element('button[aria-label="statusPages.editor.addToGroup"]');
+    expect(add).toHaveLength(1);
+    expect(fixture.nativeElement.textContent).toContain('API Gateway');
+    (add[0] as HTMLButtonElement).click();
+    fixture.detectChanges();
+
+    expect(entries(0)).toHaveLength(1);
+    expect(entries(0).at(0).get('name')?.value).toBe('API Gateway');
+    expect(groups().at(0).get('search')?.value).toBe('');
+  });
+
+  it('says when no monitor matches the search text', async () => {
+    await renderValidNewPage(['Web']);
+    const search = element('.picker input[type="search"]')[0] as HTMLInputElement;
+    search.value = 'nothing like this';
+    search.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('statusPages.editor.noMonitorMatch');
+  });
+
+  it('shows the empty text of a group without entries', async () => {
+    await renderValidNewPage(['Web']);
+
+    expect(fixture.nativeElement.textContent).toContain('statusPages.editor.noEntries');
+  });
+
+  it('shows the general limit texts of the groups', async () => {
+    await renderValidNewPage(['Web']);
+    groups().setErrors({ groups: true, entries: true });
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.textContent).toContain('statusPages.errors.groups');
+    expect(fixture.nativeElement.textContent).toContain('statusPages.errors.entries');
+  });
+
+  it('shows the general error when the save fails for another reason', async () => {
+    api.createStatusPage.mockReturnValueOnce(throwError(() => problem(500, {})));
+    await renderValidNewPage(['Web']);
+
+    await editor.save();
+    fixture.detectChanges();
+
+    expect(element('.notice[role="alert"]')).toHaveLength(1);
+    expect(api.createStatusPage).toHaveBeenCalledTimes(1);
   });
 });

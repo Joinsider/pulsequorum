@@ -184,6 +184,6 @@ describe('ClusterCaSection', () => {
     f.detectChanges();
     const root = await settle(f);
 
-    expect(root.querySelector('[role="status"]')?.textContent).toContain('common.loading');
+    expect(root.querySelector('output.state')?.textContent).toContain('common.loading');
   });
 });

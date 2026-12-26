@@ -792,11 +792,12 @@ export class StatusPagesEditor implements OnInit {
     this.form.updateValueAndValidity();
   }
 
-  private newGroup(value: GroupValue = { name: '', entries: [] }): GroupForm {
+  private newGroup(value?: GroupValue): GroupForm {
+    const group: GroupValue = value ?? { name: '', entries: [] };
     return this.fb.group({
-      name: this.fb.control(value.name, [textValidator(STATUS_PAGE_LIMITS.nameMax, true)]),
+      name: this.fb.control(group.name, [textValidator(STATUS_PAGE_LIMITS.nameMax, true)]),
       search: this.fb.control(''),
-      entries: this.fb.array<EntryForm>(value.entries.map((e) => this.newEntry(e))),
+      entries: this.fb.array<EntryForm>(group.entries.map((e) => this.newEntry(e))),
     });
   }
 

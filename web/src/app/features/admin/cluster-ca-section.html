@@ -24,9 +24,9 @@
           </p>
         }
         @if (s.emergency) {
-          <p class="banner banner--warn" role="status" data-testid="cluster-ca-emergency">
+          <output class="banner banner--warn" data-testid="cluster-ca-emergency">
             {{ t('admin.cluster.ca.emergency') }}
-          </p>
+          </output>
         }
         @if (s.manual) {
           <p class="hint" data-testid="cluster-ca-manual">{{ t('admin.cluster.ca.manual') }}</p>
@@ -95,7 +95,7 @@
         </ul>
       }
     } @else if (loading()) {
-      <p class="state" role="status">{{ t('common.loading') }}</p>
+      <output class="state">{{ t('common.loading') }}</output>
     }
 
     <p class="hint ca__hint">{{ t('admin.cluster.ca.hint') }} <code>pulsequorum admin ca</code></p>
