@@ -308,13 +308,7 @@ func (a *Aggregator) process(ctx context.Context, w *watch, nowMs int64, registr
 	responsible := a.responsible(w.m, registry)
 	rebuilt := false
 	for {
-		// After a long stall, do not walk through every missed round: the
-		// rounds before the lookback are no reports or are covered by the rebuild.
-		// A rebuild in this call sets w.next itself, possibly before the floor
-		// after a handover (ADR 0033), so the clamp skips it then.
-		if floor := w.slotOf(nowMs) - w.lookback(); !rebuilt && w.ready && w.next < floor {
-			w.next = floor
-		}
+		skipStalledRounds(w, nowMs, rebuilt)
 		k := w.next
 		if !w.due(k, nowMs, responsible) {
 			return
@@ -332,6 +326,18 @@ func (a *Aggregator) process(ctx context.Context, w *watch, nowMs int64, registr
 		if !a.advanceReadyWatch(ctx, w, k, responsible) {
 			return
 		}
+	}
+}
+
+// skipStalledRounds moves the next round of a ready watch up to the lookback
+// after a long stall, instead of walking through every missed round: the rounds
+// before the lookback are no reports or are covered by the rebuild. A rebuild in
+// this call sets w.next itself, possibly before the floor after a handover
+// (ADR 0033), so the clamp skips it then.
+func skipStalledRounds(w *watch, nowMs int64, rebuilt bool) {
+	floor := w.slotOf(nowMs) - w.lookback()
+	if !rebuilt && w.ready && w.next < floor {
+		w.next = floor
 	}
 }
 

@@ -5,6 +5,7 @@ package aggregator
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"testing"
@@ -490,4 +491,70 @@ func TestRunEvaluatesObservedHeartbeats(t *testing.T) {
 
 func equalStrings(a, b []string) bool {
 	return slices.Equal(a, b)
+}
+
+// TestPausedMonitorProposesNothing: a paused monitor is not evaluated, even
+// when all its heartbeats and rounds are due.
+func TestPausedMonitorProposesNothing(t *testing.T) {
+	r := newRig(t, doc(0, 1, true))
+	r.registry = r.nodes("n1")
+	r.deliver(r.slot(0)+100, r.hb("n1", 0, 100, store.CheckUp))
+	r.tick(r.slot(3))
+	r.wantCommands(0)
+}
+
+// TestLongStallSkipsMissedRounds: after a stall of many rounds, the evaluation
+// starts at the lookback instead of walking through every missed round, so the
+// number of proposals stays small.
+func TestLongStallSkipsMissedRounds(t *testing.T) {
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1")
+	r.deliver(r.slot(0)+100, r.hb("n1", 0, 100, store.CheckUp))
+	r.tick(r.slot(1000))
+	if n := len(r.rec.cmds); n == 0 || n > 10 {
+		t.Errorf("proposed %d commands after a stall of 1000 rounds, want a few", n)
+	}
+}
+
+// TestRebuildFailureStopsEvaluation: when the state of a monitor cannot be
+// rebuilt, the round is not evaluated and nothing is proposed; the next step
+// retries.
+func TestRebuildFailureStopsEvaluation(t *testing.T) {
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1")
+	ctx, cancel := context.WithCancel(r.f.ctx)
+	cancel()
+	r.now = time.UnixMilli(r.slot(0) + 100)
+	r.a.step(ctx)
+	r.wantCommands(0)
+}
+
+// TestMaintenanceSlotIsNotEvaluated: a round inside a maintenance window is
+// skipped, so the heartbeats of that round alone propose nothing.
+func TestMaintenanceSlotIsNotEvaluated(t *testing.T) {
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1")
+	r.a.opts.Maintenance = func(_ store.Monitor, at time.Time) bool { return at.UnixMilli() == r.slot(0) }
+	r.deliver(r.slot(0)+100, r.hb("n1", 0, 100, store.CheckUp))
+	r.wantCommands(0)
+}
+
+// TestFailedReadyEvaluationStopsRound: when a status change is superseded, the
+// watch is dropped and the loop stops; the next step rebuilds it.
+func TestFailedReadyEvaluationStopsRound(t *testing.T) {
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1")
+	r.deliver(r.slot(0)+100, r.hb("n1", 0, 100, store.CheckUp))
+	r.wantCommands(1)
+	r.rec.inner = failingApplier{}
+	r.deliver(r.slot(1)+100, r.hb("n1", 1, 100, store.CheckDown))
+	r.wantCommands(2)
+}
+
+// failingApplier rejects every command as not applied, so the change is
+// superseded and the watch is dropped.
+type failingApplier struct{}
+
+func (failingApplier) Apply(context.Context, *pb.Command) (cluster.ApplyResult, error) {
+	return cluster.ApplyResult{}, fmt.Errorf("apply rejected: %w", cluster.ErrNotApplied)
 }

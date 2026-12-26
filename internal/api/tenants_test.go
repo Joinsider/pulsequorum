@@ -6,6 +6,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -201,6 +202,10 @@ func TestTenantValidation(t *testing.T) {
 		{"negative limit", "POST", tenantsPath, map[string]any{"name": "x", "limits": map[string]any{"maxMonitors": -1}}, "/limits"},
 		{"zero interval", "PATCH", tenantsPath + "/default", map[string]any{"limits": map[string]any{"minIntervalSeconds": 0}}, "/limits"},
 		{"org of default", "PATCH", tenantsPath + "/default", map[string]any{"orgId": "acme"}, ""},
+		{"empty name patch", "PATCH", tenantsPath + "/default", map[string]any{"name": ""}, "/name"},
+		{"unknown plan patch", "PATCH", tenantsPath + "/default", map[string]any{"plan": "nope"}, "/plan"},
+		{"unknown limit patch", "PATCH", tenantsPath + "/default", map[string]any{"limits": map[string]any{"maxFoo": 1}}, "/limits"},
+		{"bad org patch", "PATCH", tenantsPath + "/default", map[string]any{"orgId": "bad org"}, "/orgId"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -474,5 +479,24 @@ func TestOwnTenantIsOnlyOwnTenant(t *testing.T) {
 	}
 	if got := decode[gen.OwnTenant](t, e.do("GET", ownTenantPath, principalFor("tenant-b", "tenant-admin"), nil)); got.Id != "tenant-b" {
 		t.Errorf("tenant-b admin sees %s", got.Id)
+	}
+}
+
+// planLookupFailure is a store whose plan reads fail.
+type planLookupFailure struct{ store.State }
+
+func (planLookupFailure) GetPlan(context.Context, string) (store.Plan, error) {
+	return store.Plan{}, errors.New("plan read failed")
+}
+
+// TestTenantPatchPlanLookupFailure: a failing plan read stops the tenant update
+// with a server error and changes nothing.
+func TestTenantPatchPlanLookupFailure(t *testing.T) {
+	t.Parallel()
+	e := newEnvTweaked(t, false, func(d *Deps) { d.State = planLookupFailure{State: d.State} })
+	enableTenantAdmin(t, e)
+	res := e.do("PATCH", tenantsPath+"/default", platformAdmin, map[string]any{"plan": "free"})
+	if res.code != http.StatusInternalServerError {
+		t.Fatalf("= %d, want 500: %s", res.code, res.body)
 	}
 }

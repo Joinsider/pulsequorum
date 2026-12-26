@@ -856,3 +856,87 @@ func TestDayDatesAreCalendarDays(t *testing.T) {
 		t.Errorf("last date = %q, want 2026-06-20 (Berlin day of the fixed clock)", last)
 	}
 }
+
+// failingState is a store.State whose tenant, monitor and incident reads can
+// fail on request. Every other method is the store's.
+type failingState struct {
+	store.State
+	tenant, monitor, incidents bool
+}
+
+func (f failingState) GetTenant(ctx context.Context, id string) (store.Tenant, error) {
+	if f.tenant {
+		return store.Tenant{}, errInjected
+	}
+	return f.State.GetTenant(ctx, id)
+}
+
+func (f failingState) GetMonitor(ctx context.Context, tenantID, id string) (store.Monitor, error) {
+	if f.monitor {
+		return store.Monitor{}, errInjected
+	}
+	return f.State.GetMonitor(ctx, tenantID, id)
+}
+
+func (f failingState) ListIncidents(ctx context.Context, tenantID string, q store.IncidentQuery) (store.IncidentPage, error) {
+	if f.incidents {
+		return store.IncidentPage{}, errInjected
+	}
+	return f.State.ListIncidents(ctx, tenantID, q)
+}
+
+// TestBuildReadFailuresAreReturned: a failing read or an invalid time zone
+// stops the build with its error, and Get returns the tenant read error.
+func TestBuildReadFailuresAreReturned(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.tenant("t1", false)
+	m := w.monitor("t1", "m1", "API", fixedNow.Add(-100*24*time.Hour).Truncate(time.Hour))
+	w.rollUp(m, nil)
+	w.putPage(page("t1", "p1", "reads", group("G", entry(m.ID, "API"))))
+	stored, err := w.state.GetStatusPage(w.ctx, "t1", "p1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for name, state := range map[string]failingState{
+		"monitor":   {State: w.state, monitor: true},
+		"incidents": {State: w.state, incidents: true},
+	} {
+		svc := &Service{State: state, Metrics: w.metrics, Now: w.clock.Now}
+		if _, err := svc.build(w.ctx, stored, fixedNow); !errors.Is(err, errInjected) {
+			t.Errorf("%s: build = %v, want the injected failure", name, err)
+		}
+	}
+	svc := &Service{State: failingState{State: w.state, tenant: true}, Metrics: w.metrics, Now: w.clock.Now}
+	if _, err := svc.Get(w.ctx, "reads"); !errors.Is(err, errInjected) {
+		t.Errorf("Get with failing tenant read = %v, want the injected failure", err)
+	}
+
+	svc = &Service{State: w.state, Metrics: w.metrics, Now: w.clock.Now}
+	bad := stored
+	bad.Timezone = "Mars/Base"
+	if _, err := svc.build(w.ctx, bad, fixedNow); err == nil {
+		t.Error("build with unknown time zone succeeded")
+	}
+}
+
+// TestServiceWithoutClockUsesWallClock: a nil Now makes the service read the
+// wall clock; the page is still served.
+func TestServiceWithoutClockUsesWallClock(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	w.tenant("t1", false)
+	m := w.monitor("t1", "m1", "API", fixedNow.Add(-100*24*time.Hour).Truncate(time.Hour))
+	w.rollUp(m, nil)
+	w.putPage(page("t1", "p1", "clock", group("G", entry(m.ID, "API"))))
+
+	svc := &Service{State: w.state, Metrics: w.metrics}
+	out, err := svc.Get(w.ctx, "clock")
+	if err != nil {
+		t.Fatalf("Get = %v", err)
+	}
+	if len(out.Page.Groups) != 1 {
+		t.Errorf("groups = %d, want 1", len(out.Page.Groups))
+	}
+}

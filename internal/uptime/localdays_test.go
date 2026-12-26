@@ -5,6 +5,8 @@ package uptime
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -23,7 +25,7 @@ type localValue func(m store.Monitor, h int64) (up, down, maint int64)
 // from the status history. value gives the stored hours (default: all up); keep
 // reports whether an hour has a stored rollup (default: yes). Creation times
 // must be hour-aligned.
-func newLocalService(t *testing.T, now time.Time, ms []store.Monitor, value localValue, keep func(m store.Monitor, h int64) bool) *Service {
+func newLocalService(t testing.TB, now time.Time, ms []store.Monitor, value localValue, keep func(m store.Monitor, h int64) bool) *Service {
 	t.Helper()
 	ctx := context.Background()
 	state, err := sqlite.OpenState(ctx, t.TempDir())
@@ -82,7 +84,7 @@ func localMonitor(id string, created int64) store.Monitor {
 		CreatedMs: created, UpdatedMs: created}
 }
 
-func localTime(t *testing.T, loc *time.Location, y int, mo time.Month, d, h, minute int) time.Time {
+func localTime(t testing.TB, loc *time.Location, y int, mo time.Month, d, h, minute int) time.Time {
 	t.Helper()
 	return time.Date(y, mo, d, h, minute, 0, 0, loc)
 }
@@ -362,11 +364,86 @@ func TestConsensusLocalDaysErrors(t *testing.T) {
 	}
 }
 
-func mustLoad(t *testing.T, name string) *time.Location {
+func mustLoad(t testing.TB, name string) *time.Location {
 	t.Helper()
 	loc, err := time.LoadLocation(name)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return loc
+}
+
+func TestConsensusLocalDaysNoZone(t *testing.T) {
+	ctx := context.Background()
+	loc := mustLoad(t, "Europe/Berlin")
+	now := localTime(t, loc, 2026, time.June, 20, 12, 10)
+	ms := []store.Monitor{localMonitor("a", floorTo(now.UnixMilli(), hourMs)-5*24*hourMs)}
+	svc := newLocalService(t, now, ms, nil, nil)
+
+	if _, err := svc.ConsensusLocalDays(ctx, "t", ms, nil, 3, now); err == nil {
+		t.Error("nil time zone accepted")
+	}
+}
+
+// failingDailyRollups is a store.Metrics whose reads of daily rollups fail.
+type failingDailyRollups struct{ store.Metrics }
+
+func (f failingDailyRollups) ListRollupsBatch(ctx context.Context, tenantID string, q store.RollupBatchQuery) ([]store.Rollup, error) {
+	if q.BucketMs == store.BucketDay {
+		return nil, errors.New("read failed")
+	}
+	return f.Metrics.ListRollupsBatch(ctx, tenantID, q)
+}
+
+func TestConsensusLocalDaysStoreErrors(t *testing.T) {
+	ctx := context.Background()
+	loc := mustLoad(t, "Europe/Berlin")
+	now := localTime(t, loc, 2026, time.June, 20, 12, 10)
+	created := floorTo(now.UnixMilli(), hourMs) - 100*24*hourMs
+	ms := []store.Monitor{localMonitor("a", created)}
+
+	closed := newLocalService(t, now, ms, nil, nil)
+	closer, ok := closed.Metrics.(interface{ Close() error })
+	if !ok {
+		t.Fatal("metrics store cannot be closed")
+	}
+	if err := closer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := closed.ConsensusLocalDays(ctx, "t", ms, loc, 3, now); err == nil {
+		t.Error("closed metrics store accepted")
+	}
+
+	// Hourly rollups of 2026-06-12 and 2026-06-13 are missing, so the daily
+	// fallback is read, and that read fails.
+	gapFrom := localTime(t, loc, 2026, time.June, 12, 0, 0).UnixMilli()
+	gapTo := localTime(t, loc, 2026, time.June, 14, 0, 0).UnixMilli()
+	svc := newLocalService(t, now, ms, nil, func(_ store.Monitor, h int64) bool {
+		return h < gapFrom || h >= gapTo
+	})
+	svc.Metrics = failingDailyRollups{Metrics: svc.Metrics}
+	if _, err := svc.ConsensusLocalDays(ctx, "t", ms, loc, 10, now); err == nil {
+		t.Error("failing daily rollup read accepted")
+	}
+}
+
+// BenchmarkConsensusLocalDays measures 100 monitors over 90 local days, the
+// size of a large status page.
+func BenchmarkConsensusLocalDays(b *testing.B) {
+	ctx := context.Background()
+	loc := mustLoad(b, "Europe/Berlin")
+	now := localTime(b, loc, 2026, time.June, 20, 12, 10)
+	created := floorTo(now.UnixMilli(), hourMs) - 100*24*hourMs
+	ms := make([]store.Monitor, 100)
+	for i := range ms {
+		ms[i] = localMonitor(fmt.Sprintf("m%03d", i), created)
+	}
+	svc := newLocalService(b, now, ms, nil, nil)
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		if _, err := svc.ConsensusLocalDays(ctx, "t", ms, loc, 90, now); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

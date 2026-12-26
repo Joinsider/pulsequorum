@@ -81,7 +81,7 @@ func backupRequest(b gen.BackupRequest) (backup.ExportRequest, error) {
 	rs, err := backup.ParseRecipients(b.Recipients...)
 	if err != nil {
 		fields = append(fields, checker.FieldError{Field: "recipients", Message: err.Error()})
-	} else if n := len(rs.Fingerprints()); n > cluster.MaxBackupRecipients {
+	} else if len(rs.Fingerprints()) > cluster.MaxBackupRecipients {
 		fields = append(fields, checker.FieldError{Field: "recipients", Message: "too many recipients"})
 	}
 	er := backup.ExportRequest{Recipients: rs, Metrics: b.IncludeMetrics != nil && *b.IncludeMetrics}
