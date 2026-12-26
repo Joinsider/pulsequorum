@@ -102,4 +102,5 @@ Wer `admin`-Befehle ausführen kann, hat Zugriff auf `DATA_DIR` und damit auf de
 ## Verwandte Dokumente
 
 - [cluster.md](cluster.md): Cluster erweitern, Nodes entfernen, Rolling Updates
+- [ca-rotation.md](ca-rotation.md): CA-Rotation und Notfallrotation
 - ADR 0019: Entscheidung und Begründung
