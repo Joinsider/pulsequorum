@@ -18,7 +18,7 @@ Die beiden Verfahren lösen verschiedene Probleme:
 | ML-KEM (FIPS 203) | Schlüsselaustausch im TLS-Handshake, **nicht** Teil des Zertifikats | Heute mitschneiden, später entschlüsseln | hoch, wirkt rückwirkend |
 | ML-DSA (FIPS 204) | Signatur im Zertifikat und im Handshake | Zertifikat fälschen und sich als Node ausgeben | nicht rückwirkend, aber nach den Meldungen vom Dezember 2026 nicht mehr sicher weit entfernt |
 
-**Stand heute (nachgemessen, Go 1.27.5):**
+**Stand vor Stufe 1 (nachgemessen, Go 1.27.5):**
 
 - **ML-KEM ist bereits aktiv.** `internal/pki` setzt keine `CurvePreferences`, und Go bevorzugt den Hybrid aus X25519 und
   ML-KEM-768. Ein Handshake mit unseren `ServerConfig` und `ClientConfig` handelt `X25519MLKEM768` aus. Kein Test
@@ -128,3 +128,5 @@ Backups heute kopiert und später entschlüsselt werden können.
 | Datum      | Status   | Durch  | Anmerkung |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
+| 2026-12-26 | Stufe 1 angewiesen | Projektinhaber | im Chat: ML-KEM explizit aktivieren und testen; umgesetzt auf Branch `feat/AP5.5a-restored-incidents` |
+| 2026-12-26 | Zustimmung zu F1 und F2 | Projektinhaber | im Chat: ML-DSA-65 als Standard für neue Cluster, noch vor `v0.0.1`; F3 und der Status sind offen |
