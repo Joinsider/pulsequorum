@@ -148,3 +148,14 @@ ADRs 0034–0040 proposed on 2026-11-19; 0035–0040 accepted on 2026-11-20 (003
 | AP-6.5 | Client certificates (mTLS) for HTTP monitors (FA-CHK-16), ADR 0042 accepted on 2026-11-21: PEM upload in the editor, sending only on request and only to the host of the URL, expiry warning, gate via the node capability `http-client-cert` | ✅ |
 | AP-6.6 | Post-quantum cryptography in the cluster: fix ML-KEM, ML-DSA-65 as the default for new clusters, both before `v0.0.1` | 🔄 Level 1 (only hybrid key exchange with ML-KEM now, test) done on branch `feat/AP5.5a-restored-incidents`; level 2 done on the same branch: ML-DSA-65 for new clusters, switch in both directions with `admin ca rotate --algorithm`, command level 15, node keys follow the active CA; merge pending |
 | AP-6.7 | Optional enterprise feature: offline root with intermediate CA (ADR 0039, option E). Noted by the project owner on 2026-12-26, needs its own ADR before implementation | ⬜ later |
+
+## Open items without a work package
+
+Known gaps that were found during implementation and do not belong to an open work package yet.
+
+| Item | Reference | Status |
+|------|-----------|--------|
+| The CLI `admin backup` calls `backup.ExportLocal` directly and has no lock against parallel exports. The limit of one export per node applies only to the REST API (`backup.ErrExportBusy`). | ADR 0038 (point 3), AP-5.5a | ⬜ |
+| Error messages of failed checks may contain the local IP address of the node (e.g. `read tcp <node IP>:<port>->…`) and are visible to tenants. | FA-SEC-SSRF, AP-4.3 | ⬜ |
+| The 24-hour long-term test of a probe behind NAT is outstanding. So far `probe_test.go` covers only the shortened simulation. Do it at the latest with the acceptance of AS-08. | FA-PRB-04, AS-08, AP-5.6 | ⬜ |
+| The user interface does not show that a node is in degraded mode. | FA-ALR-10, ADR 0024, AP-3.5 | ⬜ |
