@@ -218,8 +218,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: actionlint (pinned in tools/go.mod)
-        run: go tool -modfile=tools/go.mod actionlint
+      - name: actionlint (pinned in tools/actionlint/go.mod)
+        run: go tool -modfile=tools/actionlint/go.mod actionlint
       - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           # Offline audits only; findings fail the job instead of going to code scanning.
