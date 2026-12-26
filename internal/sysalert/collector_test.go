@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -524,8 +525,10 @@ func TestFingerprintMismatchOncePerIndex(t *testing.T) {
 		t.Fatalf("fingerprint alerts = %d, want 1", n)
 	}
 	var details map[string]any
+	var raw string
 	for _, cmd := range w.applier.cmds {
 		if s := cmd.GetSetSystemAlert(); s != nil && s.GetKind() == KindFingerprint {
+			raw = string(s.GetDetailsJson())
 			if err := json.Unmarshal(s.GetDetailsJson(), &details); err != nil {
 				t.Fatal(err)
 			}
@@ -537,6 +540,17 @@ func TestFingerprintMismatchOncePerIndex(t *testing.T) {
 	if nodes, ok := details["nodes"].([]any); !ok || len(nodes) != 2 {
 		t.Errorf("details nodes = %v, want the two reporting nodes", details["nodes"])
 	}
+	// n1 ("aaa") and n2 ("bbb") disagree; the groups are ordered by first ID.
+	wantGroups := []any{[]any{"n1"}, []any{"n2"}}
+	if !reflect.DeepEqual(details["groups"], wantGroups) {
+		t.Errorf("details groups = %v, want %v", details["groups"], wantGroups)
+	}
+	if strings.Contains(raw, "aaa") || strings.Contains(raw, "bbb") {
+		t.Errorf("details carry fingerprints: %s", raw)
+	}
+	if !strings.Contains(w.logs.String(), "fsm fingerprints differ") {
+		t.Errorf("no fingerprint log line in %q", w.logs.String())
+	}
 
 	// Matching fingerprints at the next index raise nothing.
 	w.self.FingerprintIndex, w.self.Fingerprint = 11, "ccc"
@@ -545,6 +559,30 @@ func TestFingerprintMismatchOncePerIndex(t *testing.T) {
 	w.steps(2)
 	if n := w.applier.countKind(KindFingerprint); n != 1 {
 		t.Fatalf("fingerprint alerts after a matching index = %d, want 1", n)
+	}
+}
+
+// TestGroupByFingerprint: nodes are grouped by reported fingerprint, IDs sorted
+// inside a group, groups ordered by size and then by first ID.
+func TestGroupByFingerprint(t *testing.T) {
+	tests := []struct {
+		name  string
+		nodes map[string]string
+		want  [][]string
+	}{
+		{"empty", map[string]string{}, [][]string{}},
+		{"all equal", map[string]string{"n1": "a", "n2": "a", "n3": "a"}, [][]string{{"n1", "n2", "n3"}}},
+		{"two vs one", map[string]string{"n1": "a", "n2": "b", "n3": "a"}, [][]string{{"n1", "n3"}, {"n2"}}},
+		{"one vs one", map[string]string{"n1": "a", "n2": "b"}, [][]string{{"n1"}, {"n2"}}},
+		{"three different", map[string]string{"n3": "c", "n1": "a", "n2": "b"}, [][]string{{"n1"}, {"n2"}, {"n3"}}},
+		{"size before first ID", map[string]string{"n1": "a", "n2": "b", "n3": "b"}, [][]string{{"n2", "n3"}, {"n1"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := groupByFingerprint(tt.nodes); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("groupByFingerprint = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
