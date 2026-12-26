@@ -1,11 +1,11 @@
-## Was und warum
+## What and why
 
-<!-- Kurz: was ändert sich, warum, welche Anforderungs-IDs (FA-/NFA-) und ADRs -->
+<!-- Briefly: what changes, why, which requirement IDs (FA-/NFA-) and ADRs -->
 
-## Prüfpunkte
+## Checklist
 
-- [ ] `make lint` und `make test` grün
-- [ ] Große Änderung? Dann gibt es einen akzeptierten ADR (CLAUDE.md, Regel 2)
-- [ ] Ändert sich, was `Apply` mit einem Raft-Befehl macht (neues Feld mit Wirkung, andere Validierung, anderes Ergebnis)? Dann hat die Payload eine neue Mindestversion in `internal/cluster/versions.go` und `CommandVersion` ist angehoben (ADR 0018)
-- [ ] Schemaänderungen nur als Expand (neue Tabellen, nullable Spalten); Entfernen/Umbenennen frühestens ein Release später (NFA-MNT-04, ADR 0018)
-- [ ] Roadmap aktualisiert
+- [ ] `make lint` and `make test` green
+- [ ] Large change? Then there is an accepted ADR (CLAUDE.md, Rule 2)
+- [ ] Does what `Apply` does with a Raft command change (new field with effect, different validation, different result)? Then the payload has a new minimum version in `internal/cluster/versions.go` and `CommandVersion` is raised (ADR 0018)
+- [ ] Schema changes only as expand (new tables, nullable columns); removing/renaming at the earliest one release later (NFA-MNT-04, ADR 0018)
+- [ ] Roadmap updated

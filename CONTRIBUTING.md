@@ -1,38 +1,38 @@
-# Mitwirken an Pulsequorum
+# Contributing to Pulsequorum
 
-Vielen Dank für dein Interesse an Pulsequorum.
+Thank you for your interest in Pulsequorum.
 
-## Wichtig: Externe Beiträge werden derzeit noch nicht angenommen
+## Important: external contributions are not yet accepted
 
-Externe Pull Requests werden **noch nicht akzeptiert**. Die Contributor License
-Agreement (CLA) muss zuerst noch geprüft werden.
-Erst danach werden externe Beiträge angenommen. Bis dahin bitte keine PRs von
-außerhalb des Projektteams einreichen.
+External pull requests are **not yet accepted**. The Contributor License
+Agreement (CLA) still has to be reviewed first.
+External contributions will only be accepted after that. Until then, please do not submit PRs from
+outside the project team.
 
 ## Contributor License Agreement (CLA)
 
-Jeder Beitrag erfordert die Unterzeichnung einer CLA, bevor er gemergt wird.
-Die Unterzeichnung läuft technisch über [CLA Assistant](https://cla-assistant.io/)
-als GitHub-App; der Bot kommentiert den Pull Request und fragt die Zustimmung ab.
+Every contribution requires signing a CLA before it is merged.
+Signing is handled technically by [CLA Assistant](https://cla-assistant.io/)
+as a GitHub App; the bot comments on the pull request and asks for consent.
 
-- **Individual CLA** für Beiträge als Einzelperson.
-- **Corporate CLA** für Beiträge im Auftrag eines Arbeitgebers oder einer Organisation.
+- **Individual CLA** for contributions as an individual.
+- **Corporate CLA** for contributions on behalf of an employer or organization.
 
-Die CLA räumt dem Projekt eine umfassende Lizenz an den Beiträgen ein, damit
-Pulsequorum sowohl unter der AGPL-3.0-only als auch unter der kommerziellen
-Lizenz vertrieben werden kann (siehe [LICENSING.md](LICENSING.md)). **Du behältst
-das Urheberrecht an deinem Beitrag.** Es wird nicht übertragen.
+The CLA grants the project a broad license to the contributions so that
+Pulsequorum can be distributed under both the AGPL-3.0-only and the commercial
+license (see [LICENSING.md](LICENSING.md)). **You keep the copyright to your contribution.**
+It is not transferred.
 
-Eine reine Developer Certificate of Origin (DCO) genügt **nicht**, weil sie keine
-ausreichende Rechteeinräumung für die Relizenzierung umfasst.
+A plain Developer Certificate of Origin (DCO) is **not** sufficient, because it does not
+include a sufficient grant of rights for relicensing.
 
-## Konventionen
+## Conventions
 
-Bitte halte dich an die Projektkonventionen aus [CLAUDE.md](CLAUDE.md):
+Please follow the project conventions from [CLAUDE.md](CLAUDE.md):
 
-- **Commits** folgen [Conventional Commits](https://www.conventionalcommits.org/) und sind auf Englisch verfasst (z.B. `feat(checker): add TCP checker`). Der Commit-Body erklärt das *Warum*.
-- **Tests und Build** müssen für die betroffenen Teile grün sein (`make test`, `make lint`).
-- **Architekturentscheidungen:** Große Änderungen (siehe CLAUDE.md, Regel 2) brauchen vorab einen ADR in `docs/adr/`.
-- **Sprache:** Dokumentation auf Deutsch, Code, Bezeichner, Kommentare und Log-Meldungen auf Englisch.
-- **SPDX-Header:** Neue Quelldateien erhalten den Header `SPDX-License-Identifier: AGPL-3.0-only` mit Copyright-Zeile.
-- **Sicherheitslücken:** bitte nicht als Issue melden, siehe [SECURITY.md](SECURITY.md).
+- **Commits** follow [Conventional Commits](https://www.conventionalcommits.org/) and are written in English (e.g. `feat(checker): add TCP checker`). The commit body explains the *why*.
+- **Tests and build** must be green for the affected parts (`make test`, `make lint`).
+- **Architecture decisions:** large changes (see CLAUDE.md, Rule 2) require an ADR in `docs/adr/` beforehand.
+- **Language:** English for documentation, code, identifiers, comments, log messages and pull requests. Only the translations of the user interface are in other languages.
+- **SPDX headers:** new source files receive the header `SPDX-License-Identifier: AGPL-3.0-only` with a copyright line.
+- **Security vulnerabilities:** please do not report them as an issue, see [SECURITY.md](SECURITY.md).

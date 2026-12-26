@@ -1,30 +1,30 @@
-# Sicherheitsrichtlinie
+# Security Policy
 
-Pulsequorum befindet sich noch in Entwicklung (Work in Progress, WIP).
+Pulsequorum is still under development (Work in Progress, WIP).
 
-## Unterstützte Versionen
+## Supported versions
 
-| Version                     | Sicherheitsupdates   |
+| Version                     | Security updates     |
 | --------------------------- | -------------------- |
-| 0.x (alle `v0.*`-Versionen) | ❌ nicht unterstützt |
+| 0.x (all `v0.*` versions)   | ❌ not supported     |
 
-Solange das Projekt im WIP-Stadium ist, sind alle `v0.*`-Versionen Pre-Releases
-ohne Sicherheitssupport. Unterstützte Versionen beginnen mit Release 1.0. Danach
-erhält jeweils der neueste Minor-Stand der 1.x-Linie Sicherheitsfixes.
+As long as the project is in the WIP stage, all `v0.*` versions are pre-releases
+without security support. Supported versions begin with release 1.0. From then on,
+the latest minor release of the 1.x line receives security fixes.
 
-## Sicherheitslücke melden
+## Reporting a security vulnerability
 
-Bitte melde Sicherheitslücken **nicht** als öffentliches GitHub-Issue, sondern
-per E-Mail an:
+Please do **not** report security vulnerabilities as a public GitHub issue, but
+by email to:
 
 **public@joinside.de**
 
-Bitte gib in deiner Meldung möglichst folgende Informationen an:
+Please include the following information in your report, where possible:
 
-- betroffene Version oder Commit
-- Beschreibung der Schwachstelle
-- Schritte zur Reproduktion
-- Auswirkungen (Impact)
+- affected version or commit
+- description of the vulnerability
+- steps to reproduce
+- impact
 
-Da Pulsequorum ein WIP-Projekt ist, beantworten wir Meldungen nach bestem
-Bemühen (Best Effort). Es gibt derzeit keine feste Reaktionszeit (SLA).
+Since Pulsequorum is a WIP project, we respond to reports on a best-effort basis. There is currently
+no fixed response time (SLA).
