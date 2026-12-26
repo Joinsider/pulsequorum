@@ -216,3 +216,71 @@ func TestWaitReadIndexWithoutLeader(t *testing.T) {
 		t.Fatalf("WaitReadIndex without leader = %v, want ErrNotApplied", err)
 	}
 }
+
+// TestNodeAccessorsSingleNode checks the observer, Changes and AppliedIndex
+// accessors of a running node. The observer runs on the Raft apply goroutine,
+// so the test hands its events over a channel instead of reading shared state.
+func TestNodeAccessorsSingleNode(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dir := t.TempDir()
+	st := openStore(t, dir)
+	n, err := Start(ctx, recoveryTestConfig(dir), st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = n.Shutdown() }()
+	if err := n.WaitLeader(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	events := make(chan StateEvent, 10)
+	n.OnStateChange(func(ev StateEvent) { events <- ev })
+
+	tenant, err := NewPutTenant("na-tenant", "default", TenantDocument{Name: "Default", Plan: "default"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Apply(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	monitor, err := NewPutMonitor("na-monitor", "default", "m1", monitorDoc("one"), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := n.Apply(ctx, monitor); err != nil {
+		t.Fatal(err)
+	}
+	// The monitor creation signalled Changes; drop that signal so that the
+	// wait below sees the status change only.
+	select {
+	case <-n.Changes():
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	res, err := n.Apply(ctx, stateChange(store.StatusPending, store.StatusDown, 2000, "i1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-n.Changes():
+	case <-ctx.Done():
+		t.Fatal("Changes was not signalled after the status change")
+	}
+	// Events are sent in apply order: the monitor creation, then the status change.
+	for _, want := range []store.MonitorStatus{store.StatusPending, store.StatusDown} {
+		select {
+		case ev := <-events:
+			if ev.Status != want {
+				t.Errorf("observed status = %q, want %q", ev.Status, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("observer did not run for status %q", want)
+		}
+	}
+	if got := n.AppliedIndex(); got < res.Index {
+		t.Errorf("AppliedIndex() = %d, want >= %d", got, res.Index)
+	}
+}

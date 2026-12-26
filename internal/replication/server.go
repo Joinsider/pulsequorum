@@ -36,7 +36,7 @@ type Server struct {
 
 	// NodeID is the ID of this node; its own stream is authoritative locally.
 	NodeID  string
-	Metrics store.Metrics
+	Metrics store.Replicated
 	// Triggers is notified once per opened push stream with the caller's node ID,
 	// because pushes may have been lost while the stream was down (ADR 0006,
 	// ADR 0012 B6). It may be nil.

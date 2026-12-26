@@ -54,7 +54,7 @@ const (
 	logReadCommandLevel = "degraded: read command level"
 )
 
-// Proposer proposes Raft commands. *cluster.Node satisfies it.
+// Proposer proposes commands. cluster.Coordinator satisfies it.
 type Proposer interface {
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
 }

@@ -48,6 +48,7 @@ func TestStateSuite(t *testing.T) {
 func TestMetricsSuite(t *testing.T) {
 	t.Parallel()
 	storetest.RunMetrics(t, func(t *testing.T) store.Metrics { return openMetrics(t, t.TempDir()) })
+	storetest.RunReplicated(t, func(t *testing.T) store.Replicated { return openMetrics(t, t.TempDir()) })
 }
 
 func TestOpenAppliesPragmas(t *testing.T) {

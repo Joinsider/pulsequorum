@@ -41,7 +41,7 @@ const (
 	rateBurst     = 5.0
 )
 
-// Applier proposes commands to the cluster. *cluster.Node satisfies it.
+// Applier proposes commands to the cluster. cluster.Coordinator satisfies it.
 type Applier interface {
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
 }

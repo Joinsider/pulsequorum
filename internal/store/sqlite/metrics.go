@@ -52,7 +52,10 @@ type MetricsStore struct {
 	series      seriesCache
 }
 
-var _ store.Metrics = (*MetricsStore)(nil)
+var (
+	_ store.Metrics    = (*MetricsStore)(nil)
+	_ store.Replicated = (*MetricsStore)(nil)
+)
 
 // OpenMetrics opens or creates dataDir/metrics.db. A new file gets a new random
 // incarnation, even if the node ID is unchanged (ADR 0012 B4, PF-12).
