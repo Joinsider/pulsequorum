@@ -1,0 +1,105 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<ng-container *transloco="let t">
+  <section class="card" aria-labelledby="push-title">
+    <div class="card-head">
+      <h2 id="push-title">{{ t('monitorDetail.push.title') }}</h2>
+      @if (auth.canEdit() && push()) {
+        <button mat-stroked-button type="button" [disabled]="busy()" (click)="create()">
+          @if (push()?.hasToken) {
+            <app-icon name="refresh" size="1.125rem" />
+            {{ t('monitorDetail.push.replace.button') }}
+          } @else {
+            {{ t('monitorDetail.push.create') }}
+          }
+        </button>
+      }
+    </div>
+
+    @if (actionFailed()) {
+      <p class="error" role="alert">{{ t('monitorDetail.errors.action') }}</p>
+    }
+
+    @if (push(); as p) {
+      <dl class="facts">
+        <div>
+          <dt>{{ t('monitorDetail.push.url') }}</dt>
+          <dd>
+            @if (p.hasToken && p.tokenCreatedAt) {
+              {{
+                t('monitorDetail.push.existsSince', { when: (p.tokenCreatedAt | date: 'medium') })
+              }}
+            } @else {
+              {{ t('monitorDetail.push.none') }}
+            }
+          </dd>
+        </div>
+        <div class="wide">
+          <dt>{{ t('monitorDetail.push.last') }}</dt>
+          <dd>
+            @if (p.lastPushAt; as at) {
+              <app-status-badge [status]="p.lastStatus === 'down' ? 'DOWN' : 'UP'" />
+              <span>{{ at | date: 'medium' }}</span>
+              <span class="muted">{{ at | relativeTime }}</span>
+              @if (p.lastMessage) {
+                <span class="message">{{ p.lastMessage }}</span>
+              }
+            } @else {
+              {{ t('monitorDetail.push.noPush') }}
+            }
+          </dd>
+        </div>
+      </dl>
+    } @else if (pushRes.error()) {
+      <p class="error" role="alert">
+        {{ t('monitorDetail.errors.section') }}
+        <button mat-button type="button" (click)="pushRes.reload()">
+          {{ t('common.retry') }}
+        </button>
+      </p>
+    } @else {
+      <output class="muted">{{ t('common.loading') }}</output>
+    }
+
+    <!-- Live region: the result of creating or replacing a URL is announced here. -->
+    <div aria-live="polite">
+      @if (createdUrl(); as url) {
+        <div class="created" data-testid="push-created">
+          <p class="warning" role="note">{{ t('monitorDetail.push.onceOnly') }}</p>
+          <mat-form-field appearance="outline">
+            <mat-label>{{ t('monitorDetail.push.urlLabel') }}</mat-label>
+            <input
+              matInput
+              class="url"
+              readonly
+              autocomplete="off"
+              spellcheck="false"
+              data-testid="push-url"
+              [value]="url"
+            />
+          </mat-form-field>
+          <div class="copy-row">
+            <button
+              mat-stroked-button
+              type="button"
+              [cdkCopyToClipboard]="url"
+              (cdkCopyToClipboardCopied)="onCopied($event)"
+            >
+              <app-icon name="contentCopy" size="1.125rem" />
+              {{ t('monitorDetail.push.copy') }}
+            </button>
+            @if (copied()) {
+              <output class="muted">{{ t('monitorDetail.push.copied') }}</output>
+            }
+          </div>
+          <p class="hint">{{ t('monitorDetail.push.example') }}</p>
+          <pre class="example" data-testid="push-example">{{ example() }}</pre>
+          <p class="actions">
+            <button mat-button type="button" (click)="close()">
+              {{ t('monitorDetail.push.close') }}
+            </button>
+          </p>
+        </div>
+      }
+    </div>
+  </section>
+</ng-container>
