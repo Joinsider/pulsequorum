@@ -1,0 +1,103 @@
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<ng-container *transloco="let t">
+  <section class="ca" aria-labelledby="cluster-ca-title" data-testid="cluster-ca">
+    <h2 id="cluster-ca-title" class="ca__title">{{ t('admin.cluster.ca.title') }}</h2>
+
+    @if (loadError(); as key) {
+      <p class="state state--error" role="alert">
+        {{ t(key) }}
+        <button mat-button type="button" (click)="load()">{{ t('common.retry') }}</button>
+      </p>
+    }
+
+    @if (status(); as s) {
+      <div class="ca__phase" data-testid="cluster-ca-phase">
+        <p class="ca__phase-text">
+          <strong>{{ t('admin.cluster.ca.phaseLabel') }}:</strong>
+          {{ t('admin.cluster.ca.phase.' + s.phase) }}
+        </p>
+        @if (s.phaseSince; as since) {
+          <p class="hint">
+            <time [attr.datetime]="since">{{
+              t('admin.cluster.ca.since', { when: since | date: 'medium' })
+            }}</time>
+          </p>
+        }
+        @if (s.emergency) {
+          <p class="banner banner--warn" role="status" data-testid="cluster-ca-emergency">
+            {{ t('admin.cluster.ca.emergency') }}
+          </p>
+        }
+        @if (s.manual) {
+          <p class="hint" data-testid="cluster-ca-manual">{{ t('admin.cluster.ca.manual') }}</p>
+        }
+      </div>
+
+      <h3 id="cluster-ca-cas" class="ca__heading">{{ t('admin.cluster.ca.casTitle') }}</h3>
+      <ul class="cas" aria-labelledby="cluster-ca-cas">
+        @for (ca of s.cas; track ca.fingerprint) {
+          <li class="ca-item" data-testid="cluster-ca-item">
+            <code class="ca-item__fp" [title]="ca.fingerprint">{{ short(ca.fingerprint) }}</code>
+            <span class="chip">{{ t('admin.cluster.ca.state.' + ca.state) }}</span>
+            <span class="ca-item__expiry">
+              {{ t('admin.cluster.ca.expires') }}
+              <time [attr.datetime]="ca.notAfter">{{ ca.notAfter | date: 'mediumDate' }}</time>
+            </span>
+          </li>
+        } @empty {
+          <li class="hint">{{ t('common.empty') }}</li>
+        }
+      </ul>
+
+      @if (s.phase !== 'none') {
+        <h3 id="cluster-ca-pending" class="ca__heading">
+          {{ t('admin.cluster.ca.pendingTitle') }}
+        </h3>
+        @if (pending().length === 0) {
+          <p class="hint" data-testid="cluster-ca-pending-none">
+            {{ t('admin.cluster.ca.pendingNone') }}
+          </p>
+        } @else {
+          <ul class="nodes" aria-labelledby="cluster-ca-pending">
+            @for (node of pending(); track node.id) {
+              <li class="node" data-testid="cluster-ca-pending-node">
+                <span class="node__name">{{ nodeName(node) }}</span>
+                <span class="chip">{{ t('admin.cluster.node.' + node.role) }}</span>
+                <span>
+                  {{
+                    node.reachable
+                      ? t('admin.cluster.ca.reachable')
+                      : t('admin.cluster.ca.unreachable')
+                  }}
+                </span>
+                @if (node.issuerFingerprint; as fp) {
+                  <span class="wrap">
+                    {{ t('admin.cluster.ca.signedBy') }}
+                    <code [title]="fp">{{ short(fp) }}</code>
+                  </span>
+                } @else {
+                  <span class="hint">{{ t('admin.cluster.ca.signedByUnknown') }}</span>
+                }
+              </li>
+            }
+          </ul>
+        }
+      }
+
+      @if (s.blockers.length > 0) {
+        <h3 id="cluster-ca-blockers" class="ca__heading">
+          {{ t('admin.cluster.ca.blockersTitle') }}
+        </h3>
+        <ul class="banner banner--warn blockers" aria-labelledby="cluster-ca-blockers">
+          @for (blocker of s.blockers; track blocker) {
+            <li>{{ blocker }}</li>
+          }
+        </ul>
+      }
+    } @else if (loading()) {
+      <p class="state" role="status">{{ t('common.loading') }}</p>
+    }
+
+    <p class="hint ca__hint">{{ t('admin.cluster.ca.hint') }} <code>pulsequorum admin ca</code></p>
+  </section>
+</ng-container>

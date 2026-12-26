@@ -24,6 +24,7 @@ import { problemOf } from '../../shared/problem';
 import { openBackupDialog } from './backup-dialog';
 import { openJoinTokenDialog } from './join-token-dialog';
 import { openRemoveNodeDialog, RemoveNodeDialogData } from './remove-node-dialog';
+import { ClusterCaSection } from './cluster-ca-section';
 import { SystemAlertsSection } from './system-alerts-section';
 import {
   clusterErrorKey,
@@ -112,6 +113,7 @@ export function displayName(node: ClusterNode): string {
     MatTooltipModule,
     Icon,
     PageHeader,
+    ClusterCaSection,
     SystemAlertsSection,
     TranslocoDirective,
   ],

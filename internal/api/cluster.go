@@ -40,6 +40,8 @@ type ClusterAdmin interface {
 	Members() ([]cluster.Member, uint64, error)
 	Leader() (address, id string)
 	ID() string
+	// CARotation is the read-only view of the CA rotation (ADR 0039, section 5).
+	CARotation(ctx context.Context) (*pb.RotateCAResponse, error)
 }
 
 // clusterAdmin returns the cluster administration or 503 when this node has none.
@@ -417,4 +419,87 @@ func (h *Handlers) RemoveClusterNode(ctx context.Context, req gen.RemoveClusterN
 		resp.Warning = &w
 	}
 	return resp, nil
+}
+
+// GetClusterCA is the read-only view of the cluster CA and of a running
+// rotation (ADR 0039, section 5). It changes nothing: rotations are started and
+// advanced only with the CLI on a voter. The response carries fingerprints,
+// never keys or certificates.
+func (h *Handlers) GetClusterCA(ctx context.Context, _ gen.GetClusterCARequestObject) (gen.GetClusterCAResponseObject, error) {
+	if _, err := principal(ctx, platformAccess); err != nil {
+		return nil, err
+	}
+	admin, err := h.clusterAdmin()
+	if err != nil {
+		return nil, err
+	}
+	st, err := admin.CARotation(ctx)
+	if err != nil {
+		return nil, clusterAdminError(err)
+	}
+	body, err := caStatusBody(st)
+	if err != nil {
+		return nil, err
+	}
+	return gen.GetClusterCA200JSONResponse(body), nil
+}
+
+// caStatusBody maps the rotation view to the API schema. The lists are never
+// nil so that the JSON arrays are always present.
+func caStatusBody(st *pb.RotateCAResponse) (gen.ClusterCAStatus, error) {
+	phase, err := caPhase(st.GetPhase())
+	if err != nil {
+		return gen.ClusterCAStatus{}, err
+	}
+	body := gen.ClusterCAStatus{
+		Phase:     phase,
+		Emergency: st.GetEmergency(),
+		Manual:    st.GetManual(),
+		Cas:       make([]gen.ClusterCA, 0, len(st.GetCas())),
+		Nodes:     make([]gen.ClusterCANode, 0, len(st.GetNodes())),
+		Blockers:  make([]string, 0, len(st.GetBlockers())),
+	}
+	if ms := st.GetPhaseSinceMs(); ms != 0 {
+		since := time.UnixMilli(ms).UTC()
+		body.PhaseSince = &since
+	}
+	for _, ca := range st.GetCas() {
+		body.Cas = append(body.Cas, gen.ClusterCA{
+			Fingerprint: ca.GetFingerprint(),
+			State:       gen.ClusterCAState(ca.GetState()),
+			NotAfter:    time.UnixMilli(ca.GetNotAfterMs()).UTC(),
+			CreatedAt:   time.UnixMilli(ca.GetCreatedMs()).UTC(),
+		})
+	}
+	for _, n := range st.GetNodes() {
+		node := gen.ClusterCANode{
+			Id:          n.GetNodeId(),
+			Name:        n.GetName(),
+			Role:        gen.ClusterCANodeRole(n.GetRole()),
+			Reachable:   n.GetReachable(),
+			TrustsNewCa: n.GetTrustsNewCa(),
+		}
+		if fp := n.GetIssuerFingerprint(); fp != "" {
+			node.IssuerFingerprint = &fp
+		}
+		body.Nodes = append(body.Nodes, node)
+	}
+	body.Blockers = append(body.Blockers, st.GetBlockers()...)
+	return body, nil
+}
+
+// caPhase maps the phase of the rotation to the API enum. An unspecified phase
+// is a bug and not reported as a valid state.
+func caPhase(p pb.RotateCAResponse_Phase) (gen.ClusterCAStatusPhase, error) {
+	switch p {
+	case pb.RotateCAResponse_PHASE_NONE:
+		return gen.None, nil
+	case pb.RotateCAResponse_PHASE_TRUST:
+		return gen.Trust, nil
+	case pb.RotateCAResponse_PHASE_ISSUE:
+		return gen.Issue, nil
+	case pb.RotateCAResponse_PHASE_ABORT:
+		return gen.Abort, nil
+	}
+	return "", fmt.Errorf("unexpected CA rotation phase %v", p)
 }
