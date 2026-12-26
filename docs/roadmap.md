@@ -142,7 +142,7 @@ ADRs 0034–0040 vorgeschlagen am 2026-11-19; 0035–0040 am 2026-11-20 akzeptie
 | AP | Inhalt | Status |
 |----|--------|--------|
 | AP-6.1 | Statusseiten pro Mandant (FA-STP-01) | blockiert (ADR 0046, Proposed) |
-| AP-6.2 | Push-/Heartbeat-Monitore (FA-CHK-50..53), ADR 0045 | 🔄 Umgesetzt auf Branch `feat/AP6.2-push-monitors`, Merge **blockiert (ADR 0045, Proposed)**: Befehlsstufe 14 (`SetPushToken`, `RecordPushes`), Migration `00023_push_monitors`, `internal/push` (Sammeln und gebündelt schreiben), `internal/checker/pushcheck`, `GET`/`POST /api/v1/push/{token}`, Backup-Format 2, Bereich „Push“ auf der Detailseite, Doku `docs/betrieb/push-monitore.md`. Offen: Test mit drei Votern |
+| AP-6.2 | Push-/Heartbeat-Monitore (FA-CHK-50..53), ADR 0045 | 🔄 Umgesetzt auf Branch `feat/AP6.2-push-monitors`, Merge **blockiert (ADR 0045, Proposed)**: Befehlsstufe 14 (`SetPushToken`, `RecordPushes`), Migration `00023_push_monitors`, `internal/push` (Sammeln und gebündelt schreiben), `internal/checker/pushcheck`, `GET`/`POST /api/v1/push/{token}`, Backup-Format 2, Bereich „Push“ auf der Detailseite, Doku `docs/betrieb/push-monitore.md`. Test mit drei Votern samt Leaderwechsel: `internal/clusterhost/push_test.go` |
 | AP-6.3 | Weitere Typen (Zertifikats-/Domain-Ablauf, gRPC-Health, SMTP/IMAP, DB, MQTT) | ⬜ |
 | AP-6.4 | Node-Labels, Proxy pro Monitor, Gruppen-Monitore | ⬜ |
 | AP-6.5 | Client-Zertifikate (mTLS) für HTTP-Monitore (FA-CHK-16), ADR 0042 akzeptiert am 2026-11-21: PEM-Upload im Editor, Senden nur auf Anforderung und nur an den Host der URL, Ablaufwarnung, Gate über die Node-Capability `http-client-cert` | ✅ |
