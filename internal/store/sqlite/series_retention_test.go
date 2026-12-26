@@ -6,6 +6,7 @@ package sqlite
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -133,7 +134,7 @@ func TestPutMonitorRejectsInvalidRevision(t *testing.T) {
 func TestPutMonitorReportsStatementFailure(t *testing.T) {
 	t.Parallel()
 	for _, expected := range []uint64{0, 1} {
-		t.Run("expected revision "+string(rune('0'+expected)), func(t *testing.T) {
+		t.Run(fmt.Sprintf("expected revision %d", expected), func(t *testing.T) {
 			t.Parallel()
 			s := openState(t, t.TempDir())
 			ctx, cancel := context.WithCancel(context.Background())

@@ -156,11 +156,37 @@ type fakeCluster struct {
 	restoreErr error
 	// restoreResp answers a complete RestoreBackup stream; nil means empty.
 	restoreResp *pb.RestoreBackupResponse
+	// rotateResp answers RotateCA; nil means an empty response. rotateErr, if
+	// set, fails RotateCA.
+	rotateResp *pb.RotateCAResponse
+	rotateErr  error
 
 	mu       sync.Mutex
 	applied  []*pb.Command
 	start    *pb.RestoreBackupStart
 	received []byte
+	rotates  []*pb.RotateCARequest
+}
+
+// RotateCA records the request and answers with rotateResp or rotateErr.
+func (f *fakeCluster) RotateCA(_ context.Context, req *pb.RotateCARequest) (*pb.RotateCAResponse, error) {
+	f.mu.Lock()
+	f.rotates = append(f.rotates, req)
+	f.mu.Unlock()
+	if f.rotateErr != nil {
+		return nil, f.rotateErr
+	}
+	if f.rotateResp == nil {
+		return &pb.RotateCAResponse{}, nil
+	}
+	return f.rotateResp, nil
+}
+
+// rotateRequests returns the RotateCA requests the fake received, in order.
+func (f *fakeCluster) rotateRequests() []*pb.RotateCARequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rotates
 }
 
 func (f *fakeCluster) GetStatus(context.Context, *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
@@ -234,6 +260,7 @@ func startFakeCluster(t *testing.T, v voter, f *fakeCluster) string {
 		pb.ClusterService_GetStatus_FullMethodName:     clusternet.VoterOnly,
 		pb.ClusterService_Apply_FullMethodName:         clusternet.VoterOnly,
 		pb.ClusterService_RestoreBackup_FullMethodName: clusternet.VoterOnly,
+		pb.ClusterService_RotateCA_FullMethodName:      clusternet.VoterOnly,
 	}
 	srv := grpc.NewServer(clusternet.ServerOptions(levels)...)
 	pb.RegisterClusterServiceServer(srv, f)
