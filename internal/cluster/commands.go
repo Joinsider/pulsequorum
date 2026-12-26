@@ -31,8 +31,13 @@ import (
 // version 11 the public node URL of voters (ADR 0036), version 12 RecordBackup
 // (ADR 0038), version 13 the CA rotation and the record of issued certificates
 // (ADR 0039), version 14 push monitors (ADR 0045), version 15 cluster CAs with
-// ML-DSA-65 (ADR 0048).
-const CommandVersion = 15
+// ML-DSA-65 (ADR 0048), version 16 public status pages (ADR 0046).
+const CommandVersion = 16
+
+// StatusPageCommandLevel is the command level of the status page commands
+// (ADR 0046). Below it the FSM rejects them, and the table status_pages is not
+// written.
+const StatusPageCommandLevel = 16
 
 // MLDSACommandLevel is the command level of AddClusterCA with an ML-DSA-65 CA
 // (ADR 0048). Older voters reject such a CA.

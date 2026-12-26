@@ -29,6 +29,7 @@ var srcRecords = map[string]any{
 	"push_monitors":          PushMonitor{},
 	"monitor_channels":       MonitorChannel{},
 	"maintenance_windows":    MaintenanceWindow{},
+	"status_pages":           StatusPage{},
 	"api_tokens":             APIToken{},
 	"incidents":              Incident{},
 	"monitor_status_history": StatusHistory{},
@@ -209,6 +210,9 @@ func srcSeed(t *testing.T, db *sql.DB) {
 		`INSERT INTO maintenance_windows (tenant_id, id, name, description, monitor_ids_json, schedule_json,
 			active, revision, created_ms, updated_ms)
 			VALUES ('t-a', 'mw-1', 'Nightly', '', '["m-1"]', '{"cron":"0 2 * * *"}', 1, 1, 70, 71)`,
+		`INSERT INTO status_pages (tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms)
+			VALUES ('t-a', 'sp-1', 'main-status', 1, '{"title":"Main","description":"","language":"en",` +
+			`"timezone":"UTC","groups":[]}', 2, 72, 73)`,
 		`INSERT INTO api_tokens (id, tenant_id, scope, name, role, secret_hash, created_ms, expires_ms,
 			created_by_kind, created_by_id, created_by_name)
 			VALUES ('tok-1', 't-a', 'tenant', 'ci', 'viewer', 'hash-tok-1', 80, 900, 'user', 'u-1', 'alice')`,
@@ -300,7 +304,8 @@ func TestSQLiteSourceEach(t *testing.T) {
 	// counts are the baseline of the fresh copy plus the seeded rows.
 	seeded := map[string]int{
 		TypePlan: 1, TypeTenant: 2, TypeDeletedTenant: 1, TypeUser: 1, TypeNotificationChannel: 1,
-		TypeMonitor: 2, TypePushMonitor: 2, TypeMonitorChannel: 1, TypeMaintenanceWindow: 1, TypeAPIToken: 1,
+		TypeMonitor: 2, TypePushMonitor: 2, TypeMonitorChannel: 1, TypeMaintenanceWindow: 1, TypeStatusPage: 1,
+		TypeAPIToken: 1,
 		TypeIncident: 1, TypeStatusHistory: 1, TypeAudit: 1,
 	}
 	baseline := map[string]int{}

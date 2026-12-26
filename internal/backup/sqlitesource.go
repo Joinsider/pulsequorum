@@ -173,6 +173,14 @@ func (s *SQLiteSource) Each(ctx context.Context, typ string, fn func(d any) erro
 				&v.ScheduleJSON, &v.Active, &v.Revision, &v.CreatedMs, &v.UpdatedMs)
 			return v, err
 		})
+	case TypeStatusPage:
+		return stateEachRows(ctx, s.db, `SELECT tenant_id, id, slug, published, document_json, revision,
+			created_ms, updated_ms FROM status_pages ORDER BY tenant_id, id`, fn, func(r *sql.Rows) (StatusPage, error) {
+			var v StatusPage
+			err := r.Scan(&v.TenantID, &v.ID, &v.Slug, &v.Published, &v.DocumentJSON, &v.Revision,
+				&v.CreatedMs, &v.UpdatedMs)
+			return v, err
+		})
 	case TypeAPIToken:
 		return stateEachRows(ctx, s.db, `SELECT id, tenant_id, scope, name, role, secret_hash, created_ms,
 			expires_ms, created_by_kind, created_by_id, created_by_name FROM api_tokens ORDER BY id`, fn,

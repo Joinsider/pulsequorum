@@ -61,6 +61,8 @@ type TenantUsage struct {
 	PrivateProbes int
 	// MinIntervalSeconds is the shortest monitor interval, 0 without monitors.
 	MinIntervalSeconds int
+	// StatusPages counts the tenant's public status pages (ADR 0046).
+	StatusPages int
 }
 
 // DeletedTenant is the tombstone of a deleted tenant (ADR 0029). Its ID is
@@ -262,6 +264,38 @@ type MaintenanceWindow struct {
 	Revision    uint64
 	CreatedMs   int64
 	UpdatedMs   int64
+}
+
+// StatusPage is a public status page of a tenant (ADR 0046). It is shown
+// without sign-in, so it carries only what the page itself lists. Slug is
+// unique across all tenants. A new page is unpublished; Groups keep their
+// order.
+type StatusPage struct {
+	TenantID    string
+	ID          string
+	Slug        string
+	Title       string
+	Description string
+	Language    string
+	Timezone    string
+	Published   bool
+	Groups      []StatusPageGroup
+	Revision    uint64
+	CreatedMs   int64
+	UpdatedMs   int64
+}
+
+// StatusPageGroup is a named, ordered group of entries on a status page.
+type StatusPageGroup struct {
+	Name    string            `json:"name"`
+	Entries []StatusPageEntry `json:"entries"`
+}
+
+// StatusPageEntry is one monitor shown on a status page under a public name.
+// The monitor ID stays internal: it is never sent to the public view.
+type StatusPageEntry struct {
+	MonitorID string `json:"monitorId"`
+	Name      string `json:"name"`
 }
 
 // Covers reports whether the window applies to the monitor. Windows never
@@ -532,6 +566,14 @@ type State interface {
 	ListMaintenanceWindows(ctx context.Context, tenantID string) ([]MaintenanceWindow, error)
 	// ListAllMaintenanceWindows returns the windows of all tenants ordered by tenant ID, ID.
 	ListAllMaintenanceWindows(ctx context.Context) ([]MaintenanceWindow, error)
+	// GetStatusPage returns a status page of the tenant, or ErrNotFound.
+	GetStatusPage(ctx context.Context, tenantID, id string) (StatusPage, error)
+	// ListStatusPages returns the tenant's status pages ordered by title, ID.
+	ListStatusPages(ctx context.Context, tenantID string) ([]StatusPage, error)
+	// GetStatusPageBySlug returns the page with the slug across all tenants, or
+	// ErrNotFound. It does not check Published or the tenant: callers must, before
+	// they serve the page publicly.
+	GetStatusPageBySlug(ctx context.Context, slug string) (StatusPage, error)
 
 	// GetUser returns a user of the tenant.
 	GetUser(ctx context.Context, tenantID, id string) (User, error)
@@ -679,6 +721,22 @@ type StateTx interface {
 	// if missing). Monitor IDs are normalized; created time is kept on replace.
 	PutMaintenanceWindow(ctx context.Context, w MaintenanceWindow, expectedRevision uint64) error
 	DeleteMaintenanceWindow(ctx context.Context, tenantID, id string) error
+
+	// GetStatusPage returns a status page of the tenant, or ErrNotFound.
+	GetStatusPage(ctx context.Context, tenantID, id string) (StatusPage, error)
+	// GetStatusPageBySlug returns the page with the slug across all tenants, or
+	// ErrNotFound. Used to reject a slug that another page already has.
+	GetStatusPageBySlug(ctx context.Context, slug string) (StatusPage, error)
+	// PutStatusPage creates the page if expectedRevision is 0, otherwise it
+	// replaces the document of the page at that revision (ErrConflict on mismatch,
+	// ErrNotFound if missing). A new page is unpublished; a replacement never
+	// changes Published. Created time is kept on replace.
+	PutStatusPage(ctx context.Context, p StatusPage, expectedRevision uint64) error
+	// SetStatusPagePublished sets Published at the expected revision and
+	// advances the revision (ErrConflict on mismatch, ErrNotFound if missing).
+	SetStatusPagePublished(ctx context.Context, tenantID, id string, published bool, updatedMs int64, expectedRevision uint64) error
+	// DeleteStatusPage deletes the page or returns ErrNotFound.
+	DeleteStatusPage(ctx context.Context, tenantID, id string) error
 
 	// GetMonitorState returns the stored state or ErrNotFound.
 	GetMonitorState(ctx context.Context, tenantID, monitorID string) (MonitorState, error)

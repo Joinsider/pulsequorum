@@ -97,7 +97,7 @@ func (t *stateTx) CountTenantsWithPlan(ctx context.Context, planID string) (int,
 	return int(n), nil
 }
 
-// TenantUsage counts the tenant's monitors and channels (ADR 0029).
+// TenantUsage counts the tenant's monitors, channels and status pages (ADR 0029, 0046).
 func (t *stateTx) TenantUsage(ctx context.Context, tenantID string) (store.TenantUsage, error) {
 	return tenantUsage(ctx, t.q, tenantID)
 }
@@ -121,6 +121,7 @@ var tenantDeletes = []func(q *statedb.Queries, ctx context.Context, tenantID str
 	(*statedb.Queries).DeleteTenantSessions,
 	(*statedb.Queries).DeleteTenantUsers,
 	(*statedb.Queries).DeleteTenantMaintenanceWindows,
+	(*statedb.Queries).DeleteTenantStatusPages,
 	(*statedb.Queries).DeleteTenantChannels,
 	(*statedb.Queries).DeleteTenantIncidents,
 	(*statedb.Queries).DeleteTenantStatusHistory,
@@ -220,7 +221,14 @@ func tenantUsage(ctx context.Context, q *statedb.Queries, tenantID string) (stor
 	if err != nil {
 		return store.TenantUsage{}, mapErr(err)
 	}
-	return store.TenantUsage{Monitors: int(monitors), Channels: int(channels), MinIntervalSeconds: int(minInterval)}, nil
+	statusPages, err := q.CountTenantStatusPages(ctx, tenantID)
+	if err != nil {
+		return store.TenantUsage{}, mapErr(err)
+	}
+	return store.TenantUsage{
+		Monitors: int(monitors), Channels: int(channels), MinIntervalSeconds: int(minInterval),
+		StatusPages: int(statusPages),
+	}, nil
 }
 
 func planFromRow(r statedb.Plan) store.Plan {

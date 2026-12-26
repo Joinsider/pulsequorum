@@ -116,6 +116,17 @@ func (q *Queries) CountTenantPrivateProbes(ctx context.Context, ownerTenantID st
 	return column_1, err
 }
 
+const countTenantStatusPages = `-- name: CountTenantStatusPages :one
+SELECT CAST(COUNT(*) AS INTEGER) FROM status_pages WHERE tenant_id = ?
+`
+
+func (q *Queries) CountTenantStatusPages(ctx context.Context, tenantID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTenantStatusPages, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countTenantsBySource = `-- name: CountTenantsBySource :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM tenants WHERE source = ?
 `
@@ -335,6 +346,23 @@ func (q *Queries) DeleteStatusHistoryBetween(ctx context.Context, arg DeleteStat
 	return err
 }
 
+const deleteStatusPage = `-- name: DeleteStatusPage :execrows
+DELETE FROM status_pages WHERE tenant_id = ? AND id = ?
+`
+
+type DeleteStatusPageParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) DeleteStatusPage(ctx context.Context, arg DeleteStatusPageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteStatusPage, arg.TenantID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const deleteTenantAPITokens = `-- name: DeleteTenantAPITokens :exec
 DELETE FROM api_tokens WHERE tenant_id = ?
 `
@@ -483,6 +511,15 @@ DELETE FROM monitor_status_history WHERE tenant_id = ?
 
 func (q *Queries) DeleteTenantStatusHistory(ctx context.Context, tenantID string) error {
 	_, err := q.db.ExecContext(ctx, deleteTenantStatusHistory, tenantID)
+	return err
+}
+
+const deleteTenantStatusPages = `-- name: DeleteTenantStatusPages :exec
+DELETE FROM status_pages WHERE tenant_id = ?
+`
+
+func (q *Queries) DeleteTenantStatusPages(ctx context.Context, tenantID string) error {
+	_, err := q.db.ExecContext(ctx, deleteTenantStatusPages, tenantID)
 	return err
 }
 
@@ -1053,6 +1090,51 @@ func (q *Queries) GetSession(ctx context.Context, tokenHash string) (RefreshSess
 		&i.ExpiresMs,
 		&i.UsedMs,
 		&i.RevokedMs,
+	)
+	return i, err
+}
+
+const getStatusPage = `-- name: GetStatusPage :one
+SELECT tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms FROM status_pages WHERE tenant_id = ? AND id = ?
+`
+
+type GetStatusPageParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) GetStatusPage(ctx context.Context, arg GetStatusPageParams) (StatusPage, error) {
+	row := q.db.QueryRowContext(ctx, getStatusPage, arg.TenantID, arg.ID)
+	var i StatusPage
+	err := row.Scan(
+		&i.TenantID,
+		&i.ID,
+		&i.Slug,
+		&i.Published,
+		&i.DocumentJson,
+		&i.Revision,
+		&i.CreatedMs,
+		&i.UpdatedMs,
+	)
+	return i, err
+}
+
+const getStatusPageBySlug = `-- name: GetStatusPageBySlug :one
+SELECT tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms FROM status_pages WHERE slug = ?
+`
+
+func (q *Queries) GetStatusPageBySlug(ctx context.Context, slug string) (StatusPage, error) {
+	row := q.db.QueryRowContext(ctx, getStatusPageBySlug, slug)
+	var i StatusPage
+	err := row.Scan(
+		&i.TenantID,
+		&i.ID,
+		&i.Slug,
+		&i.Published,
+		&i.DocumentJson,
+		&i.Revision,
+		&i.CreatedMs,
+		&i.UpdatedMs,
 	)
 	return i, err
 }
@@ -1641,6 +1723,35 @@ func (q *Queries) InsertSession(ctx context.Context, arg InsertSessionParams) er
 		arg.ExpiresMs,
 		arg.UsedMs,
 		arg.RevokedMs,
+	)
+	return err
+}
+
+const insertStatusPage = `-- name: InsertStatusPage :exec
+INSERT INTO status_pages (
+    tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms
+) VALUES (?, ?, ?, 0, ?, ?, ?, ?)
+`
+
+type InsertStatusPageParams struct {
+	TenantID     string
+	ID           string
+	Slug         string
+	DocumentJson string
+	Revision     int64
+	CreatedMs    int64
+	UpdatedMs    int64
+}
+
+func (q *Queries) InsertStatusPage(ctx context.Context, arg InsertStatusPageParams) error {
+	_, err := q.db.ExecContext(ctx, insertStatusPage,
+		arg.TenantID,
+		arg.ID,
+		arg.Slug,
+		arg.DocumentJson,
+		arg.Revision,
+		arg.CreatedMs,
+		arg.UpdatedMs,
 	)
 	return err
 }
@@ -2686,6 +2797,42 @@ func (q *Queries) ListSigningKeys(ctx context.Context) ([]SigningKey, error) {
 	return items, nil
 }
 
+const listStatusPages = `-- name: ListStatusPages :many
+SELECT tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms FROM status_pages WHERE tenant_id = ? ORDER BY id
+`
+
+func (q *Queries) ListStatusPages(ctx context.Context, tenantID string) ([]StatusPage, error) {
+	rows, err := q.db.QueryContext(ctx, listStatusPages, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StatusPage{}
+	for rows.Next() {
+		var i StatusPage
+		if err := rows.Scan(
+			&i.TenantID,
+			&i.ID,
+			&i.Slug,
+			&i.Published,
+			&i.DocumentJson,
+			&i.Revision,
+			&i.CreatedMs,
+			&i.UpdatedMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSystemAlerts = `-- name: ListSystemAlerts :many
 SELECT kind, subject, active, level, since_ms, updated_ms, details_json FROM system_alerts ORDER BY kind, subject
 `
@@ -3430,6 +3577,38 @@ func (q *Queries) SetPushToken(ctx context.Context, arg SetPushTokenParams) erro
 	return err
 }
 
+const setStatusPagePublished = `-- name: SetStatusPagePublished :execrows
+UPDATE status_pages SET
+    published  = ?1,
+    revision   = ?2,
+    updated_ms = ?3
+WHERE tenant_id = ?4 AND id = ?5 AND revision = ?6
+`
+
+type SetStatusPagePublishedParams struct {
+	Published        int64
+	Revision         int64
+	UpdatedMs        int64
+	TenantID         string
+	ID               string
+	ExpectedRevision int64
+}
+
+func (q *Queries) SetStatusPagePublished(ctx context.Context, arg SetStatusPagePublishedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, setStatusPagePublished,
+		arg.Published,
+		arg.Revision,
+		arg.UpdatedMs,
+		arg.TenantID,
+		arg.ID,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const setUserLastLogin = `-- name: SetUserLastLogin :execrows
 UPDATE users SET last_login_ms = ? WHERE tenant_id = ? AND id = ?
 `
@@ -3605,6 +3784,22 @@ func (q *Queries) StatusHistoryBatch(ctx context.Context, arg StatusHistoryBatch
 		return nil, err
 	}
 	return items, nil
+}
+
+const statusPageRevision = `-- name: StatusPageRevision :one
+SELECT revision FROM status_pages WHERE tenant_id = ? AND id = ?
+`
+
+type StatusPageRevisionParams struct {
+	TenantID string
+	ID       string
+}
+
+func (q *Queries) StatusPageRevision(ctx context.Context, arg StatusPageRevisionParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, statusPageRevision, arg.TenantID, arg.ID)
+	var revision int64
+	err := row.Scan(&revision)
+	return revision, err
 }
 
 const updateAlert = `-- name: UpdateAlert :exec
@@ -3792,6 +3987,42 @@ func (q *Queries) UpdateMonitor(ctx context.Context, arg UpdateMonitorParams) (i
 		arg.AssignmentJson,
 		arg.ConsensusPolicy,
 		arg.Paused,
+		arg.Revision,
+		arg.UpdatedMs,
+		arg.TenantID,
+		arg.ID,
+		arg.ExpectedRevision,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const updateStatusPage = `-- name: UpdateStatusPage :execrows
+UPDATE status_pages SET
+    slug          = ?1,
+    document_json = ?2,
+    revision      = ?3,
+    updated_ms    = ?4
+WHERE tenant_id = ?5 AND id = ?6 AND revision = ?7
+`
+
+type UpdateStatusPageParams struct {
+	Slug             string
+	DocumentJson     string
+	Revision         int64
+	UpdatedMs        int64
+	TenantID         string
+	ID               string
+	ExpectedRevision int64
+}
+
+// created_ms and published are kept: the document never changes publication.
+func (q *Queries) UpdateStatusPage(ctx context.Context, arg UpdateStatusPageParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, updateStatusPage,
+		arg.Slug,
+		arg.DocumentJson,
 		arg.Revision,
 		arg.UpdatedMs,
 		arg.TenantID,

@@ -18,11 +18,11 @@ import (
 // FormatName and FormatVersion identify the backup format (ADR 0038). The
 // NDJSON stream is: one header line, one line per record in TypeOrder, and a
 // trailer line that carries the record counts and the SHA-256 over all
-// previous lines. Version 2 added the push_monitor record type (ADR 0045) and
-// the incident field restored (ADR 0038). Version 2 is not released yet, so the
-// field did not get a version of its own: a version 1 incident record has no
-// such key and decodes to restored=false. A reader accepts
-// minFormatVersion..FormatVersion and a writer writes 2.
+// previous lines. Version 2 added the push_monitor (ADR 0045) and status_page
+// (ADR 0046) record types and the incident field restored (ADR 0038). Version 2
+// is not released yet, so later additions did not get a version of their own: a
+// version 1 incident record has no such key and decodes to restored=false. A
+// reader accepts minFormatVersion..FormatVersion and a writer writes 2.
 const (
 	FormatName    = "pulsequorum-backup"
 	FormatVersion = 2
@@ -45,6 +45,7 @@ const (
 	TypeNotificationChannel = "notification_channel"
 	TypeMonitor             = "monitor"
 	TypePushMonitor         = "push_monitor"
+	TypeStatusPage          = "status_page"
 	TypeMonitorChannel      = "monitor_channel"
 	TypeMaintenanceWindow   = "maintenance_window"
 	TypeAPIToken            = "api_token"
@@ -69,6 +70,7 @@ var TypeOrder = []string{
 	TypeNotificationChannel,
 	TypeMonitor,
 	TypePushMonitor,
+	TypeStatusPage,
 	TypeMonitorChannel,
 	TypeMaintenanceWindow,
 	TypeAPIToken,
@@ -90,6 +92,7 @@ var TypeVersions = map[string]int{
 	TypeNotificationChannel: 1,
 	TypeMonitor:             1,
 	TypePushMonitor:         1,
+	TypeStatusPage:          1,
 	TypeMonitorChannel:      1,
 	TypeMaintenanceWindow:   1,
 	TypeAPIToken:            1,

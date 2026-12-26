@@ -1,0 +1,307 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 The Pulsequorum Authors
+
+package cluster
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/store"
+	"github.com/joinsider/pulsequorum/internal/tenant"
+)
+
+// Status page rules (ADR 0046). The API reuses the exported constants and
+// functions for its own checks; the FSM enforces them for every replica.
+const (
+	// MaxStatusPageGroups bounds the groups of one page.
+	MaxStatusPageGroups = 20
+	// MaxStatusPageEntries bounds the entries of one page, over all groups.
+	MaxStatusPageEntries = 100
+	// MaxStatusPageTitleRunes bounds the title, and also group and entry names.
+	MaxStatusPageTitleRunes = 100
+	// MaxStatusPageDescriptionRunes bounds the description.
+	MaxStatusPageDescriptionRunes = 1000
+	// MaxStatusPageTimezoneBytes bounds the IANA name of the time zone.
+	MaxStatusPageTimezoneBytes = 64
+)
+
+// StatusPageDocument is the JSON document of a status page (ADR 0046). Language
+// is "de" or "en". Timezone is an IANA name that the page uses for its day
+// boundaries; the FSM does not load it, because replicas could differ.
+type StatusPageDocument struct {
+	Slug        string                  `json:"slug"`
+	Title       string                  `json:"title"`
+	Description string                  `json:"description"`
+	Language    string                  `json:"language"`
+	Timezone    string                  `json:"timezone"`
+	Groups      []store.StatusPageGroup `json:"groups"`
+}
+
+// ValidStatusPageSlug reports whether s is a slug of 3 to 63 characters from
+// a-z, 0-9 and '-', without a leading or trailing '-'. It is unique across all
+// tenants, so it appears in public URLs.
+func ValidStatusPageSlug(s string) bool {
+	if len(s) < 3 || len(s) > 63 || s[0] == '-' || s[len(s)-1] == '-' {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < '0' || c > '9') && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// statusPageText checks a text field and returns it trimmed. The text must be
+// valid UTF-8 with between minRunes and maxRunes runes, and it has no control
+// characters. Newlines are allowed only if allowNewlines is set.
+func statusPageText(s string, minRunes, maxRunes int, allowNewlines bool) (string, bool) {
+	if !utf8.ValidString(s) {
+		return "", false
+	}
+	t := strings.TrimSpace(s)
+	if n := utf8.RuneCountInString(t); n < minRunes || n > maxRunes {
+		return "", false
+	}
+	for _, r := range t {
+		if r == '\n' && allowNewlines {
+			continue
+		}
+		if unicode.IsControl(r) {
+			return "", false
+		}
+	}
+	return t, true
+}
+
+// statusPageFromDocument validates a status page document structurally and
+// returns the record. It runs no store lookups: the monitor check and the slug
+// check belong to the FSM apply. The API calls it before proposing, so both
+// sides agree on the same rules.
+func statusPageFromDocument(tenantID, id string, doc StatusPageDocument, issuedAt int64) (store.StatusPage, error) {
+	switch {
+	case tenantID == "":
+		return store.StatusPage{}, invalid("status page command without tenant")
+	case id == "":
+		return store.StatusPage{}, invalid("status page without ID")
+	case !ValidStatusPageSlug(doc.Slug):
+		return store.StatusPage{}, invalid("status page slug must be 3 to 63 characters of a-z, 0-9 and '-', without a leading or trailing '-'")
+	case doc.Language != "de" && doc.Language != "en":
+		return store.StatusPage{}, invalid("status page language %q is not de or en", doc.Language)
+	case doc.Timezone == "" || len(doc.Timezone) > MaxStatusPageTimezoneBytes:
+		return store.StatusPage{}, invalid("status page timezone must be 1 to %d bytes", MaxStatusPageTimezoneBytes)
+	case len(doc.Groups) > MaxStatusPageGroups:
+		return store.StatusPage{}, invalid("status page has %d groups, at most %d allowed", len(doc.Groups), MaxStatusPageGroups)
+	}
+	title, ok := statusPageText(doc.Title, 1, MaxStatusPageTitleRunes, false)
+	if !ok {
+		return store.StatusPage{}, invalid("status page title must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
+	}
+	description, ok := statusPageText(doc.Description, 0, MaxStatusPageDescriptionRunes, true)
+	if !ok {
+		return store.StatusPage{}, invalid("status page description must be at most %d characters without control characters", MaxStatusPageDescriptionRunes)
+	}
+	// Groups and entries keep the order of the document.
+	groups := make([]store.StatusPageGroup, 0, len(doc.Groups))
+	entries := 0
+	for _, g := range doc.Groups {
+		name, ok := statusPageText(g.Name, 1, MaxStatusPageTitleRunes, false)
+		if !ok {
+			return store.StatusPage{}, invalid("status page group name must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
+		}
+		entries += len(g.Entries)
+		if entries > MaxStatusPageEntries {
+			return store.StatusPage{}, invalid("status page has more than %d entries", MaxStatusPageEntries)
+		}
+		out := make([]store.StatusPageEntry, 0, len(g.Entries))
+		for _, e := range g.Entries {
+			if e.MonitorID == "" {
+				return store.StatusPage{}, invalid("status page entry without monitor")
+			}
+			entryName, ok := statusPageText(e.Name, 1, MaxStatusPageTitleRunes, false)
+			if !ok {
+				return store.StatusPage{}, invalid("status page entry name must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
+			}
+			out = append(out, store.StatusPageEntry{MonitorID: e.MonitorID, Name: entryName})
+		}
+		groups = append(groups, store.StatusPageGroup{Name: name, Entries: out})
+	}
+	return store.StatusPage{
+		TenantID: tenantID, ID: id, Slug: doc.Slug, Title: title, Description: description,
+		Language: doc.Language, Timezone: doc.Timezone, Groups: groups,
+		CreatedMs: issuedAt, UpdatedMs: issuedAt,
+	}, nil
+}
+
+// StatusPageLimitViolation returns a CodeLimitExceeded error if one more status
+// page would exceed the plan limit; nil otherwise. The API calls it before
+// proposing, the FSM again when applying (ADR 0029, ADR 0046).
+func StatusPageLimitViolation(lim tenant.Limits, planID string, usage store.TenantUsage) error {
+	if lim.MaxStatusPages != nil && usage.StatusPages >= *lim.MaxStatusPages {
+		return &CommandError{Code: CodeLimitExceeded,
+			Message: fmt.Sprintf("status page limit reached: plan %q allows %d status pages", planID, *lim.MaxStatusPages)}
+	}
+	return nil
+}
+
+// checkStatusPageLimit enforces the plan limit on creating a page. The system
+// tenant has no limits. Suspension is not checked here, as for maintenance
+// windows: the API refuses suspended tenants.
+func checkStatusPageLimit(ctx context.Context, tx store.StateTx, tenantID string) error {
+	if tenantID == store.SystemTenantID {
+		return nil
+	}
+	tn, err := tx.GetTenant(ctx, tenantID)
+	if err != nil {
+		return storeError(err)
+	}
+	lim, err := tenantLimits(ctx, tx, tn)
+	if err != nil {
+		return err
+	}
+	usage, err := tx.TenantUsage(ctx, tenantID)
+	if err != nil {
+		return storeError(err)
+	}
+	return StatusPageLimitViolation(lim, tn.Plan, usage)
+}
+
+// checkStatusPageCommand holds the rules of every status page command: the
+// command level, a tenant, and no API tokens. A status page puts tenant data on
+// the internet, so only signed-in users decide about it. The API refuses tokens
+// as well; the FSM repeats the rule (see actor_guard.go).
+func checkStatusPageCommand(ctx context.Context, tx store.StateTx, cmd *pb.Command) error {
+	if err := requireCommandLevel(ctx, tx, "status pages", StatusPageCommandLevel); err != nil {
+		return err
+	}
+	if cmd.GetTenantId() == "" {
+		return invalid("status page command without tenant")
+	}
+	if cmd.GetActor().GetKind() == pb.Actor_KIND_API_TOKEN {
+		return invalid("API tokens cannot change status pages")
+	}
+	return nil
+}
+
+// applyPutStatusPage creates or replaces a status page of the command's tenant.
+// A slug used by any other page is a conflict; the message does not name the
+// other tenant. Monitors of another tenant are invalid, which keeps pages
+// inside the tenant boundary.
+func applyPutStatusPage(ctx context.Context, tx store.StateTx, cmd *pb.Command, c *pb.PutStatusPage) (json.RawMessage, error) {
+	if err := checkStatusPageCommand(ctx, tx, cmd); err != nil {
+		return nil, err
+	}
+	tenantID := cmd.GetTenantId()
+	var doc StatusPageDocument
+	if err := json.Unmarshal(c.GetDocumentJson(), &doc); err != nil {
+		return nil, invalid("status page document: %v", err)
+	}
+	page, err := statusPageFromDocument(tenantID, c.GetId(), doc, cmd.GetIssuedAtMs())
+	if err != nil {
+		return nil, err
+	}
+	for _, g := range page.Groups {
+		for _, e := range g.Entries {
+			_, err := tx.GetMonitor(ctx, tenantID, e.MonitorID)
+			switch {
+			case errors.Is(err, store.ErrNotFound):
+				return nil, invalid("monitor %s is not part of the tenant", e.MonitorID)
+			case err != nil:
+				return nil, storeError(err)
+			}
+		}
+	}
+	other, err := tx.GetStatusPageBySlug(ctx, page.Slug)
+	switch {
+	case err == nil:
+		if other.TenantID != tenantID || other.ID != page.ID {
+			return nil, storeError(fmt.Errorf("status page slug is already in use: %w", store.ErrConflict))
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		return nil, storeError(err)
+	}
+	if c.GetExpectedRevision() == 0 {
+		if err := checkStatusPageLimit(ctx, tx, tenantID); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.PutStatusPage(ctx, page, c.GetExpectedRevision()); err != nil {
+		return nil, storeError(err)
+	}
+	return json.Marshal(PutResult{ID: c.GetId(), Revision: c.GetExpectedRevision() + 1})
+}
+
+// applySetStatusPagePublished publishes or unpublishes a page. The document is
+// kept and the revision advances.
+func applySetStatusPagePublished(ctx context.Context, tx store.StateTx, cmd *pb.Command, c *pb.SetStatusPagePublished) (json.RawMessage, error) {
+	if err := checkStatusPageCommand(ctx, tx, cmd); err != nil {
+		return nil, err
+	}
+	if c.GetId() == "" {
+		return nil, invalid("status page without ID")
+	}
+	if err := tx.SetStatusPagePublished(ctx, cmd.GetTenantId(), c.GetId(), c.GetPublished(), cmd.GetIssuedAtMs(), c.GetExpectedRevision()); err != nil {
+		return nil, storeError(err)
+	}
+	return json.Marshal(PutResult{ID: c.GetId(), Revision: c.GetExpectedRevision() + 1})
+}
+
+// applyDeleteStatusPage deletes a page of the command's tenant.
+func applyDeleteStatusPage(ctx context.Context, tx store.StateTx, cmd *pb.Command, c *pb.DeleteStatusPage) (json.RawMessage, error) {
+	if err := checkStatusPageCommand(ctx, tx, cmd); err != nil {
+		return nil, err
+	}
+	if err := tx.DeleteStatusPage(ctx, cmd.GetTenantId(), c.GetId()); err != nil {
+		return nil, storeError(err)
+	}
+	return json.Marshal(PutResult{ID: c.GetId()})
+}
+
+// NewPutStatusPage builds the command that creates (expectedRevision 0) or
+// replaces a status page. It returns an ErrInvalidCommand error for a document
+// the FSM would reject, so such a command never reaches the log.
+func NewPutStatusPage(requestID, tenantID, id string, doc StatusPageDocument, expectedRevision uint64) (*pb.Command, error) {
+	if _, err := statusPageFromDocument(tenantID, id, doc, 0); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(doc)
+	if err != nil {
+		return nil, fmt.Errorf("encode status page %s: %w", id, err)
+	}
+	return stamp(&pb.Command{
+		RequestId: requestID,
+		TenantId:  tenantID,
+		Payload: &pb.Command_PutStatusPage{PutStatusPage: &pb.PutStatusPage{
+			Id: id, ExpectedRevision: expectedRevision, DocumentJson: raw,
+		}},
+	}), nil
+}
+
+// NewSetStatusPagePublished builds the command that publishes or unpublishes a
+// status page at expectedRevision.
+func NewSetStatusPagePublished(requestID, tenantID, id string, published bool, expectedRevision uint64) *pb.Command {
+	return stamp(&pb.Command{
+		RequestId: requestID,
+		TenantId:  tenantID,
+		Payload: &pb.Command_SetStatusPagePublished{SetStatusPagePublished: &pb.SetStatusPagePublished{
+			Id: id, ExpectedRevision: expectedRevision, Published: published,
+		}},
+	})
+}
+
+// NewDeleteStatusPage builds the command that deletes a status page.
+func NewDeleteStatusPage(requestID, tenantID, id string) *pb.Command {
+	return stamp(&pb.Command{
+		RequestId: requestID,
+		TenantId:  tenantID,
+		Payload:   &pb.Command_DeleteStatusPage{DeleteStatusPage: &pb.DeleteStatusPage{Id: id}},
+	})
+}

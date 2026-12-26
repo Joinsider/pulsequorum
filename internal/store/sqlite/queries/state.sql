@@ -87,6 +87,9 @@ DELETE FROM users WHERE tenant_id = ?;
 -- name: DeleteTenantMaintenanceWindows :exec
 DELETE FROM maintenance_windows WHERE tenant_id = ?;
 
+-- name: DeleteTenantStatusPages :exec
+DELETE FROM status_pages WHERE tenant_id = ?;
+
 -- name: DeleteTenantChannels :exec
 DELETE FROM notification_channels WHERE tenant_id = ?;
 
@@ -416,6 +419,45 @@ SELECT revision FROM maintenance_windows WHERE tenant_id = ? AND id = ?;
 
 -- name: DeleteMaintenanceWindow :execrows
 DELETE FROM maintenance_windows WHERE tenant_id = ? AND id = ?;
+
+-- name: GetStatusPage :one
+SELECT * FROM status_pages WHERE tenant_id = ? AND id = ?;
+
+-- name: GetStatusPageBySlug :one
+SELECT * FROM status_pages WHERE slug = ?;
+
+-- name: ListStatusPages :many
+SELECT * FROM status_pages WHERE tenant_id = ? ORDER BY id;
+
+-- name: InsertStatusPage :exec
+INSERT INTO status_pages (
+    tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms
+) VALUES (?, ?, ?, 0, ?, ?, ?, ?);
+
+-- name: UpdateStatusPage :execrows
+-- created_ms and published are kept: the document never changes publication.
+UPDATE status_pages SET
+    slug          = sqlc.arg(slug),
+    document_json = sqlc.arg(document_json),
+    revision      = sqlc.arg(revision),
+    updated_ms    = sqlc.arg(updated_ms)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.arg(expected_revision);
+
+-- name: SetStatusPagePublished :execrows
+UPDATE status_pages SET
+    published  = sqlc.arg(published),
+    revision   = sqlc.arg(revision),
+    updated_ms = sqlc.arg(updated_ms)
+WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.arg(expected_revision);
+
+-- name: StatusPageRevision :one
+SELECT revision FROM status_pages WHERE tenant_id = ? AND id = ?;
+
+-- name: DeleteStatusPage :execrows
+DELETE FROM status_pages WHERE tenant_id = ? AND id = ?;
+
+-- name: CountTenantStatusPages :one
+SELECT CAST(COUNT(*) AS INTEGER) FROM status_pages WHERE tenant_id = ?;
 
 -- name: GetUser :one
 SELECT * FROM users WHERE tenant_id = ? AND id = ?;

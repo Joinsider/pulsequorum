@@ -361,6 +361,9 @@ type Command struct {
 	//	*Command_RecordIssuedCertificate
 	//	*Command_SetPushToken
 	//	*Command_RecordPushes
+	//	*Command_PutStatusPage
+	//	*Command_SetStatusPagePublished
+	//	*Command_DeleteStatusPage
 	Payload       isCommand_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -823,6 +826,33 @@ func (x *Command) GetRecordPushes() *RecordPushes {
 	return nil
 }
 
+func (x *Command) GetPutStatusPage() *PutStatusPage {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_PutStatusPage); ok {
+			return x.PutStatusPage
+		}
+	}
+	return nil
+}
+
+func (x *Command) GetSetStatusPagePublished() *SetStatusPagePublished {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_SetStatusPagePublished); ok {
+			return x.SetStatusPagePublished
+		}
+	}
+	return nil
+}
+
+func (x *Command) GetDeleteStatusPage() *DeleteStatusPage {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_DeleteStatusPage); ok {
+			return x.DeleteStatusPage
+		}
+	}
+	return nil
+}
+
 type isCommand_Payload interface {
 	isCommand_Payload()
 }
@@ -999,6 +1029,19 @@ type Command_RecordPushes struct {
 	RecordPushes *RecordPushes `protobuf:"bytes,53,opt,name=record_pushes,json=recordPushes,proto3,oneof"`
 }
 
+type Command_PutStatusPage struct {
+	// Public status pages (ADR 0046, command level 16).
+	PutStatusPage *PutStatusPage `protobuf:"bytes,54,opt,name=put_status_page,json=putStatusPage,proto3,oneof"`
+}
+
+type Command_SetStatusPagePublished struct {
+	SetStatusPagePublished *SetStatusPagePublished `protobuf:"bytes,55,opt,name=set_status_page_published,json=setStatusPagePublished,proto3,oneof"`
+}
+
+type Command_DeleteStatusPage struct {
+	DeleteStatusPage *DeleteStatusPage `protobuf:"bytes,56,opt,name=delete_status_page,json=deleteStatusPage,proto3,oneof"`
+}
+
 func (*Command_PutEntity) isCommand_Payload() {}
 
 func (*Command_DeleteEntity) isCommand_Payload() {}
@@ -1082,6 +1125,12 @@ func (*Command_RecordIssuedCertificate) isCommand_Payload() {}
 func (*Command_SetPushToken) isCommand_Payload() {}
 
 func (*Command_RecordPushes) isCommand_Payload() {}
+
+func (*Command_PutStatusPage) isCommand_Payload() {}
+
+func (*Command_SetStatusPagePublished) isCommand_Payload() {}
+
+func (*Command_DeleteStatusPage) isCommand_Payload() {}
 
 // Actor is who caused a command (audit log, FA-DAT-01).
 type Actor struct {
@@ -4375,6 +4424,177 @@ func (x *RecordPushes) GetPushes() []*RecordPushes_Push {
 	return nil
 }
 
+// PutStatusPage creates (expected_revision 0) or replaces a public status page
+// of the command's tenant (ADR 0046). document_json holds the
+// StatusPageDocument, slug included; the FSM validates it.
+type PutStatusPage struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	Id    string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// Optimistic concurrency: 0 = create, otherwise the revision being replaced.
+	ExpectedRevision uint64 `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	DocumentJson     []byte `protobuf:"bytes,3,opt,name=document_json,json=documentJson,proto3" json:"document_json,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *PutStatusPage) Reset() {
+	*x = PutStatusPage{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[50]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *PutStatusPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*PutStatusPage) ProtoMessage() {}
+
+func (x *PutStatusPage) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[50]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use PutStatusPage.ProtoReflect.Descriptor instead.
+func (*PutStatusPage) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{50}
+}
+
+func (x *PutStatusPage) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *PutStatusPage) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *PutStatusPage) GetDocumentJson() []byte {
+	if x != nil {
+		return x.DocumentJson
+	}
+	return nil
+}
+
+// SetStatusPagePublished publishes or unpublishes a status page of the
+// command's tenant (ADR 0046). The document is kept.
+type SetStatusPagePublished struct {
+	state            protoimpl.MessageState `protogen:"open.v1"`
+	Id               string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	ExpectedRevision uint64                 `protobuf:"varint,2,opt,name=expected_revision,json=expectedRevision,proto3" json:"expected_revision,omitempty"`
+	Published        bool                   `protobuf:"varint,3,opt,name=published,proto3" json:"published,omitempty"`
+	unknownFields    protoimpl.UnknownFields
+	sizeCache        protoimpl.SizeCache
+}
+
+func (x *SetStatusPagePublished) Reset() {
+	*x = SetStatusPagePublished{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetStatusPagePublished) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetStatusPagePublished) ProtoMessage() {}
+
+func (x *SetStatusPagePublished) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetStatusPagePublished.ProtoReflect.Descriptor instead.
+func (*SetStatusPagePublished) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{51}
+}
+
+func (x *SetStatusPagePublished) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *SetStatusPagePublished) GetExpectedRevision() uint64 {
+	if x != nil {
+		return x.ExpectedRevision
+	}
+	return 0
+}
+
+func (x *SetStatusPagePublished) GetPublished() bool {
+	if x != nil {
+		return x.Published
+	}
+	return false
+}
+
+// DeleteStatusPage removes a status page of the command's tenant (ADR 0046).
+type DeleteStatusPage struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeleteStatusPage) Reset() {
+	*x = DeleteStatusPage{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[52]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeleteStatusPage) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeleteStatusPage) ProtoMessage() {}
+
+func (x *DeleteStatusPage) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[52]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeleteStatusPage.ProtoReflect.Descriptor instead.
+func (*DeleteStatusPage) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{52}
+}
+
+func (x *DeleteStatusPage) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
 type RecordPushes_Push struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	TenantId   string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
@@ -4389,7 +4609,7 @@ type RecordPushes_Push struct {
 
 func (x *RecordPushes_Push) Reset() {
 	*x = RecordPushes_Push{}
-	mi := &file_pulsequorum_v1_command_proto_msgTypes[51]
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4401,7 +4621,7 @@ func (x *RecordPushes_Push) String() string {
 func (*RecordPushes_Push) ProtoMessage() {}
 
 func (x *RecordPushes_Push) ProtoReflect() protoreflect.Message {
-	mi := &file_pulsequorum_v1_command_proto_msgTypes[51]
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4456,7 +4676,7 @@ var File_pulsequorum_v1_command_proto protoreflect.FileDescriptor
 
 const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\n" +
-	"\x1cpulsequorum/v1/command.proto\x12\x0epulsequorum.v1\x1a\x1epulsequorum/v1/heartbeat.proto\"\xc3\x1a\n" +
+	"\x1cpulsequorum/v1/command.proto\x12\x0epulsequorum.v1\x1a\x1epulsequorum/v1/heartbeat.proto\"\xc3\x1c\n" +
 	"\aCommand\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1d\n" +
 	"\n" +
@@ -4514,7 +4734,10 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\x11remove_cluster_ca\x182 \x01(\v2\x1f.pulsequorum.v1.RemoveClusterCAH\x00R\x0fremoveClusterCa\x12e\n" +
 	"\x19record_issued_certificate\x183 \x01(\v2'.pulsequorum.v1.RecordIssuedCertificateH\x00R\x17recordIssuedCertificate\x12D\n" +
 	"\x0eset_push_token\x184 \x01(\v2\x1c.pulsequorum.v1.SetPushTokenH\x00R\fsetPushToken\x12C\n" +
-	"\rrecord_pushes\x185 \x01(\v2\x1c.pulsequorum.v1.RecordPushesH\x00R\frecordPushesB\t\n" +
+	"\rrecord_pushes\x185 \x01(\v2\x1c.pulsequorum.v1.RecordPushesH\x00R\frecordPushes\x12G\n" +
+	"\x0fput_status_page\x186 \x01(\v2\x1d.pulsequorum.v1.PutStatusPageH\x00R\rputStatusPage\x12c\n" +
+	"\x19set_status_page_published\x187 \x01(\v2&.pulsequorum.v1.SetStatusPagePublishedH\x00R\x16setStatusPagePublished\x12P\n" +
+	"\x12delete_status_page\x188 \x01(\v2 .pulsequorum.v1.DeleteStatusPageH\x00R\x10deleteStatusPageB\t\n" +
 	"\apayloadJ\x04\b\r\x10\x0eJ\x04\b\x0e\x10\x0f\"\xad\x01\n" +
 	"\x05Actor\x12.\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1a.pulsequorum.v1.Actor.KindR\x04kind\x12\x0e\n" +
@@ -4795,7 +5018,17 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\vreceived_ms\x18\x03 \x01(\x03R\n" +
 	"receivedMs\x12\x12\n" +
 	"\x04down\x18\x04 \x01(\bR\x04down\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage*d\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"q\n" +
+	"\rPutStatusPage\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12+\n" +
+	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x12#\n" +
+	"\rdocument_json\x18\x03 \x01(\fR\fdocumentJson\"s\n" +
+	"\x16SetStatusPagePublished\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12+\n" +
+	"\x11expected_revision\x18\x02 \x01(\x04R\x10expectedRevision\x12\x1c\n" +
+	"\tpublished\x18\x03 \x01(\bR\tpublished\"\"\n" +
+	"\x10DeleteStatusPage\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id*d\n" +
 	"\vCAAlgorithm\x12\x1c\n" +
 	"\x18CA_ALGORITHM_UNSPECIFIED\x10\x00\x12\x1a\n" +
 	"\x16CA_ALGORITHM_ML_DSA_65\x10\x01\x12\x1b\n" +
@@ -4826,7 +5059,7 @@ func file_pulsequorum_v1_command_proto_rawDescGZIP() []byte {
 }
 
 var file_pulsequorum_v1_command_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pulsequorum_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
+var file_pulsequorum_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 55)
 var file_pulsequorum_v1_command_proto_goTypes = []any{
 	(CAAlgorithm)(0),                 // 0: pulsequorum.v1.CAAlgorithm
 	(EntityKind)(0),                  // 1: pulsequorum.v1.EntityKind
@@ -4883,9 +5116,12 @@ var file_pulsequorum_v1_command_proto_goTypes = []any{
 	(*RecordIssuedCertificate)(nil),  // 52: pulsequorum.v1.RecordIssuedCertificate
 	(*SetPushToken)(nil),             // 53: pulsequorum.v1.SetPushToken
 	(*RecordPushes)(nil),             // 54: pulsequorum.v1.RecordPushes
-	nil,                              // 55: pulsequorum.v1.NodeInfo.LabelsEntry
-	(*RecordPushes_Push)(nil),        // 56: pulsequorum.v1.RecordPushes.Push
-	(ErrorClass)(0),                  // 57: pulsequorum.v1.ErrorClass
+	(*PutStatusPage)(nil),            // 55: pulsequorum.v1.PutStatusPage
+	(*SetStatusPagePublished)(nil),   // 56: pulsequorum.v1.SetStatusPagePublished
+	(*DeleteStatusPage)(nil),         // 57: pulsequorum.v1.DeleteStatusPage
+	nil,                              // 58: pulsequorum.v1.NodeInfo.LabelsEntry
+	(*RecordPushes_Push)(nil),        // 59: pulsequorum.v1.RecordPushes.Push
+	(ErrorClass)(0),                  // 60: pulsequorum.v1.ErrorClass
 }
 var file_pulsequorum_v1_command_proto_depIdxs = []int32{
 	6,  // 0: pulsequorum.v1.Command.actor:type_name -> pulsequorum.v1.Actor
@@ -4931,28 +5167,31 @@ var file_pulsequorum_v1_command_proto_depIdxs = []int32{
 	52, // 40: pulsequorum.v1.Command.record_issued_certificate:type_name -> pulsequorum.v1.RecordIssuedCertificate
 	53, // 41: pulsequorum.v1.Command.set_push_token:type_name -> pulsequorum.v1.SetPushToken
 	54, // 42: pulsequorum.v1.Command.record_pushes:type_name -> pulsequorum.v1.RecordPushes
-	2,  // 43: pulsequorum.v1.Actor.kind:type_name -> pulsequorum.v1.Actor.Kind
-	1,  // 44: pulsequorum.v1.PutEntity.kind:type_name -> pulsequorum.v1.EntityKind
-	1,  // 45: pulsequorum.v1.DeleteEntity.kind:type_name -> pulsequorum.v1.EntityKind
-	10, // 46: pulsequorum.v1.SetMonitorState.incident:type_name -> pulsequorum.v1.IncidentStart
-	57, // 47: pulsequorum.v1.IncidentStart.error_class:type_name -> pulsequorum.v1.ErrorClass
-	22, // 48: pulsequorum.v1.RegisterNode.node:type_name -> pulsequorum.v1.NodeInfo
-	22, // 49: pulsequorum.v1.RegisterProbe.node:type_name -> pulsequorum.v1.NodeInfo
-	3,  // 50: pulsequorum.v1.NodeInfo.role:type_name -> pulsequorum.v1.NodeInfo.Role
-	55, // 51: pulsequorum.v1.NodeInfo.labels:type_name -> pulsequorum.v1.NodeInfo.LabelsEntry
-	27, // 52: pulsequorum.v1.ReportDegradedAlerts.entries:type_name -> pulsequorum.v1.DegradedAlertEntry
-	29, // 53: pulsequorum.v1.ResolveUnconfirmedAlerts.verdicts:type_name -> pulsequorum.v1.UnconfirmedVerdict
-	31, // 54: pulsequorum.v1.RecordMonitorHistory.entries:type_name -> pulsequorum.v1.HistoryEntry
-	46, // 55: pulsequorum.v1.Batch.ops:type_name -> pulsequorum.v1.BatchOp
-	7,  // 56: pulsequorum.v1.BatchOp.put_entity:type_name -> pulsequorum.v1.PutEntity
-	8,  // 57: pulsequorum.v1.BatchOp.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
-	4,  // 58: pulsequorum.v1.RecordBackup.kind:type_name -> pulsequorum.v1.RecordBackup.Kind
-	56, // 59: pulsequorum.v1.RecordPushes.pushes:type_name -> pulsequorum.v1.RecordPushes.Push
-	60, // [60:60] is the sub-list for method output_type
-	60, // [60:60] is the sub-list for method input_type
-	60, // [60:60] is the sub-list for extension type_name
-	60, // [60:60] is the sub-list for extension extendee
-	0,  // [0:60] is the sub-list for field type_name
+	55, // 43: pulsequorum.v1.Command.put_status_page:type_name -> pulsequorum.v1.PutStatusPage
+	56, // 44: pulsequorum.v1.Command.set_status_page_published:type_name -> pulsequorum.v1.SetStatusPagePublished
+	57, // 45: pulsequorum.v1.Command.delete_status_page:type_name -> pulsequorum.v1.DeleteStatusPage
+	2,  // 46: pulsequorum.v1.Actor.kind:type_name -> pulsequorum.v1.Actor.Kind
+	1,  // 47: pulsequorum.v1.PutEntity.kind:type_name -> pulsequorum.v1.EntityKind
+	1,  // 48: pulsequorum.v1.DeleteEntity.kind:type_name -> pulsequorum.v1.EntityKind
+	10, // 49: pulsequorum.v1.SetMonitorState.incident:type_name -> pulsequorum.v1.IncidentStart
+	60, // 50: pulsequorum.v1.IncidentStart.error_class:type_name -> pulsequorum.v1.ErrorClass
+	22, // 51: pulsequorum.v1.RegisterNode.node:type_name -> pulsequorum.v1.NodeInfo
+	22, // 52: pulsequorum.v1.RegisterProbe.node:type_name -> pulsequorum.v1.NodeInfo
+	3,  // 53: pulsequorum.v1.NodeInfo.role:type_name -> pulsequorum.v1.NodeInfo.Role
+	58, // 54: pulsequorum.v1.NodeInfo.labels:type_name -> pulsequorum.v1.NodeInfo.LabelsEntry
+	27, // 55: pulsequorum.v1.ReportDegradedAlerts.entries:type_name -> pulsequorum.v1.DegradedAlertEntry
+	29, // 56: pulsequorum.v1.ResolveUnconfirmedAlerts.verdicts:type_name -> pulsequorum.v1.UnconfirmedVerdict
+	31, // 57: pulsequorum.v1.RecordMonitorHistory.entries:type_name -> pulsequorum.v1.HistoryEntry
+	46, // 58: pulsequorum.v1.Batch.ops:type_name -> pulsequorum.v1.BatchOp
+	7,  // 59: pulsequorum.v1.BatchOp.put_entity:type_name -> pulsequorum.v1.PutEntity
+	8,  // 60: pulsequorum.v1.BatchOp.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
+	4,  // 61: pulsequorum.v1.RecordBackup.kind:type_name -> pulsequorum.v1.RecordBackup.Kind
+	59, // 62: pulsequorum.v1.RecordPushes.pushes:type_name -> pulsequorum.v1.RecordPushes.Push
+	63, // [63:63] is the sub-list for method output_type
+	63, // [63:63] is the sub-list for method input_type
+	63, // [63:63] is the sub-list for extension type_name
+	63, // [63:63] is the sub-list for extension extendee
+	0,  // [0:63] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_command_proto_init() }
@@ -5004,6 +5243,9 @@ func file_pulsequorum_v1_command_proto_init() {
 		(*Command_RecordIssuedCertificate)(nil),
 		(*Command_SetPushToken)(nil),
 		(*Command_RecordPushes)(nil),
+		(*Command_PutStatusPage)(nil),
+		(*Command_SetStatusPagePublished)(nil),
+		(*Command_DeleteStatusPage)(nil),
 	}
 	file_pulsequorum_v1_command_proto_msgTypes[32].OneofWrappers = []any{}
 	file_pulsequorum_v1_command_proto_msgTypes[41].OneofWrappers = []any{
@@ -5016,7 +5258,7 @@ func file_pulsequorum_v1_command_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pulsequorum_v1_command_proto_rawDesc), len(file_pulsequorum_v1_command_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   52,
+			NumMessages:   55,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

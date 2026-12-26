@@ -322,6 +322,12 @@ func applyPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command) (json.
 		return applySetPushToken(ctx, tx, cmd, p.SetPushToken)
 	case *pb.Command_RecordPushes:
 		return applyRecordPushes(ctx, tx, cmd, p.RecordPushes)
+	case *pb.Command_PutStatusPage:
+		return applyPutStatusPage(ctx, tx, cmd, p.PutStatusPage)
+	case *pb.Command_SetStatusPagePublished:
+		return applySetStatusPagePublished(ctx, tx, cmd, p.SetStatusPagePublished)
+	case *pb.Command_DeleteStatusPage:
+		return applyDeleteStatusPage(ctx, tx, cmd, p.DeleteStatusPage)
 	case nil:
 		return nil, invalid("command without payload")
 	default:
