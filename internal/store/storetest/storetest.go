@@ -51,6 +51,20 @@ const (
 	nodeIDB = "node-b"
 	nodeIDC = "node-c"
 	nodeIDX = "node-x"
+
+	errFmtCAs = "CAs = %+v, %v"
+	errFmtPut = "put %s: %v"
+
+	nodeIDOne = "node-1"
+	nodeIDTwo = "node-2"
+
+	pushIDOne   = "push-1"
+	pushIDTwo   = "push-2"
+	pushIDThree = "push-3"
+
+	timezoneBerlin  = "Europe/Berlin"
+	slugStatusOne   = "status-one"
+	slugAlphaStatus = "alpha-status"
 )
 
 // RunState runs the suite against a fresh, empty store.State per subtest.
@@ -1295,7 +1309,7 @@ func newWindow(tenantID, id string) store.MaintenanceWindow {
 			Kind:            store.ScheduleRecurring,
 			Cron:            "0 2 * * 1",
 			DurationMinutes: 60,
-			Timezone:        "Europe/Berlin",
+			Timezone:        timezoneBerlin,
 		},
 		Active:    true,
 		CreatedMs: 1000,
@@ -1482,7 +1496,7 @@ func newStatusPage(tenantID, id, slug string) store.StatusPage {
 		Title:       "Status " + id,
 		Description: "line one\nline two",
 		Language:    "en",
-		Timezone:    "Europe/Berlin",
+		Timezone:    timezoneBerlin,
 		Groups: []store.StatusPageGroup{
 			{Name: "Web", Entries: []store.StatusPageEntry{{MonitorID: "m2", Name: "Shop"}, {MonitorID: "m1", Name: "Blog"}}},
 			{Name: "Mail", Entries: []store.StatusPageEntry{{MonitorID: "m3", Name: "SMTP"}}},
@@ -1517,14 +1531,14 @@ func testStatusPages(t *testing.T, s store.State) {
 	ctx := context.Background()
 	seedTenants(t, s, tenantA)
 
-	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-1", "status-one"), 0); err != nil {
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-1", slugStatusOne), 0); err != nil {
 		t.Fatalf(errFmtCreate, err)
 	}
 	got, err := s.GetStatusPage(ctx, tenantA, "sp-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Slug != "status-one" || got.Title != "Status sp-1" || got.Language != "en" || got.Timezone != "Europe/Berlin" ||
+	if got.Slug != slugStatusOne || got.Title != "Status sp-1" || got.Language != "en" || got.Timezone != timezoneBerlin ||
 		got.Description != "line one\nline two" || got.Published || got.Revision != 1 || got.CreatedMs != 1000 {
 		t.Fatalf("created page = %+v", got)
 	}
@@ -1539,7 +1553,7 @@ func testStatusPages(t *testing.T, s store.State) {
 	if err := publishStatusPage(t, s, tenantA, "sp-1", true, 1); err != nil {
 		t.Fatalf("publish: %v", err)
 	}
-	edit := newStatusPage(tenantA, "sp-1", "status-one")
+	edit := newStatusPage(tenantA, "sp-1", slugStatusOne)
 	edit.Title = "Renamed"
 	edit.Groups = nil
 	edit.UpdatedMs = 3000
@@ -1560,7 +1574,7 @@ func testStatusPages(t *testing.T, s store.State) {
 	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-missing", "status-missing"), 5); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("replace of a missing page error = %v, want ErrNotFound", err)
 	}
-	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-1", "status-one"), 0); err == nil {
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-1", slugStatusOne), 0); err == nil {
 		t.Error("create over an existing page ID succeeded")
 	}
 
@@ -1599,7 +1613,7 @@ func testStatusPageSlugs(t *testing.T, s store.State) {
 	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-z", "zeta-status"), 0); err != nil {
 		t.Fatal(err)
 	}
-	alpha := newStatusPage(tenantA, "sp-a", "alpha-status")
+	alpha := newStatusPage(tenantA, "sp-a", slugAlphaStatus)
 	alpha.Title = "Alpha"
 	if err := putStatusPage(t, s, alpha, 0); err != nil {
 		t.Fatal(err)
@@ -1614,7 +1628,7 @@ func testStatusPageSlugs(t *testing.T, s store.State) {
 	}
 
 	// The slug lookup finds the page of any tenant, so a public request needs no tenant.
-	got, err := s.GetStatusPageBySlug(ctx, "alpha-status")
+	got, err := s.GetStatusPageBySlug(ctx, slugAlphaStatus)
 	if err != nil || got.TenantID != tenantA || got.ID != "sp-a" {
 		t.Errorf("GetStatusPageBySlug = %+v, %v", got, err)
 	}
@@ -1623,11 +1637,11 @@ func testStatusPageSlugs(t *testing.T, s store.State) {
 	}
 
 	// Slugs are unique across tenants, and a conflict is reported as such.
-	if err := putStatusPage(t, s, newStatusPage(tenantB, "sp-b", "alpha-status"), 0); !errors.Is(err, store.ErrConflict) {
+	if err := putStatusPage(t, s, newStatusPage(tenantB, "sp-b", slugAlphaStatus), 0); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("slug of another tenant error = %v, want ErrConflict", err)
 	}
 	// A page keeps its own slug on replacement, but may not take another one.
-	taken := newStatusPage(tenantA, "sp-z", "alpha-status")
+	taken := newStatusPage(tenantA, "sp-z", slugAlphaStatus)
 	if err := putStatusPage(t, s, taken, 1); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("replacement with a taken slug error = %v, want ErrConflict", err)
 	}
@@ -3137,7 +3151,7 @@ func testClusterCAs(t *testing.T, s store.State) {
 
 	cas, err := s.ListClusterCAs(ctx)
 	if err != nil || len(cas) != 2 {
-		t.Fatalf("CAs = %+v, %v", cas, err)
+		t.Fatalf(errFmtCAs, cas, err)
 	}
 	want := newClusterCA("fp-1", 100)
 	if cas[0].Fingerprint != "fp-1" || cas[0].CreatedMs != 100 || cas[0].ClusterID != want.ClusterID ||
@@ -3161,7 +3175,25 @@ func setCAState(t *testing.T, s store.State, fingerprint string, state store.CAS
 // listed first, the state and activation time can be changed, and a CA is
 // deleted with its issued certificates (ADR 0039).
 func testClusterCARotation(t *testing.T, s store.State) {
-	ctx := context.Background()
+	seedClusterCAs(t, s)
+	swapClusterCAs(t, s)
+	clusterCAModeFlags(t, s)
+	deleteClusterCAWithCerts(t, s)
+}
+
+// listClusterCAs lists the CAs and checks that there are want of them.
+func listClusterCAs(t *testing.T, s store.State, want int) []store.ClusterCA {
+	t.Helper()
+	cas, err := s.ListClusterCAs(context.Background())
+	if err != nil || len(cas) != want {
+		t.Fatalf(errFmtCAs, cas, err)
+	}
+	return cas
+}
+
+// seedClusterCAs stores an active, a previous and a next CA and checks the order.
+func seedClusterCAs(t *testing.T, s store.State) {
+	t.Helper()
 	active := newClusterCA("fp-a", 100)
 	active.State = store.CAStateActive
 	previous := newClusterCA("fp-c", 10)
@@ -3170,13 +3202,10 @@ func testClusterCARotation(t *testing.T, s store.State) {
 	next.State = store.CAStateNext
 	for _, ca := range []store.ClusterCA{active, previous, next} {
 		if err := putClusterCA(t, s, ca); err != nil {
-			t.Fatalf("put %s: %v", ca.Fingerprint, err)
+			t.Fatalf(errFmtPut, ca.Fingerprint, err)
 		}
 	}
-	cas, err := s.ListClusterCAs(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
+	cas := listClusterCAs(t, s, 3)
 	var order []string
 	for _, ca := range cas {
 		order = append(order, ca.Fingerprint)
@@ -3187,7 +3216,12 @@ func testClusterCARotation(t *testing.T, s store.State) {
 	if cas[1].State != store.CAStatePrevious || cas[2].State != store.CAStateNext {
 		t.Errorf("states = %q, %q; want previous, next", cas[1].State, cas[2].State)
 	}
+}
 
+// swapClusterCAs activates the next CA, which demotes the active one, and checks
+// that the demoted CA loses its activation time.
+func swapClusterCAs(t *testing.T, s store.State) {
+	t.Helper()
 	if err := setCAState(t, s, "unknown", store.CAStateActive, 1); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("state of unknown CA error = %v, want ErrNotFound", err)
 	}
@@ -3198,10 +3232,7 @@ func testClusterCARotation(t *testing.T, s store.State) {
 	if err := setCAState(t, s, "fp-a", store.CAStatePrevious, 0); err != nil {
 		t.Fatalf("demote: %v", err)
 	}
-	cas, err = s.ListClusterCAs(ctx)
-	if err != nil || len(cas) != 3 {
-		t.Fatalf("CAs = %+v, %v", cas, err)
-	}
+	cas := listClusterCAs(t, s, 3)
 	if cas[0].Fingerprint != "fp-b" || cas[0].State != store.CAStateActive || cas[0].ActivatedMs != 500 {
 		t.Errorf("first CA = %+v, want fp-b active since 500", cas[0])
 	}
@@ -3210,8 +3241,11 @@ func testClusterCARotation(t *testing.T, s store.State) {
 			t.Errorf("fp-a = %+v, want previous without activation time", ca)
 		}
 	}
+}
 
-	// The mode flags are stored with the CA.
+// clusterCAModeFlags checks that the emergency and manual flags are stored with the CA.
+func clusterCAModeFlags(t *testing.T, s store.State) {
+	t.Helper()
 	emergency := newClusterCA("fp-d", 300)
 	emergency.State = store.CAStateNext
 	emergency.Emergency = true
@@ -3219,19 +3253,20 @@ func testClusterCARotation(t *testing.T, s store.State) {
 	if err := putClusterCA(t, s, emergency); err != nil {
 		t.Fatal(err)
 	}
-	cas, err = s.ListClusterCAs(ctx)
-	if err != nil || len(cas) != 4 {
-		t.Fatalf("CAs = %+v, %v", cas, err)
-	}
+	cas := listClusterCAs(t, s, 4)
 	if got := cas[3]; got.Fingerprint != "fp-d" || !got.Emergency || !got.Manual {
 		t.Errorf("emergency CA = %+v, want emergency and manual", got)
 	}
+}
 
-	// Deleting a CA removes its issued certificates and nothing else.
-	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "c1", NodeID: "node-1", CAFingerprint: "fp-c", NotAfterMs: 9000, IssuedMs: 20}); err != nil {
+// deleteClusterCAWithCerts deletes a CA and checks that only its certificates go.
+func deleteClusterCAWithCerts(t *testing.T, s store.State) {
+	t.Helper()
+	ctx := context.Background()
+	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "c1", NodeID: nodeIDOne, CAFingerprint: "fp-c", NotAfterMs: 9000, IssuedMs: 20}); err != nil {
 		t.Fatal(err)
 	}
-	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "a1", NodeID: "node-2", CAFingerprint: "fp-b", NotAfterMs: 9000, IssuedMs: 30}); err != nil {
+	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "a1", NodeID: nodeIDTwo, CAFingerprint: "fp-b", NotAfterMs: 9000, IssuedMs: 30}); err != nil {
 		t.Fatal(err)
 	}
 	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.DeleteClusterCA(ctx, "fp-c") }); err != nil {
@@ -3240,10 +3275,7 @@ func testClusterCARotation(t *testing.T, s store.State) {
 	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.DeleteClusterCA(ctx, "fp-c") }); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("delete unknown CA error = %v, want ErrNotFound", err)
 	}
-	cas, err = s.ListClusterCAs(ctx)
-	if err != nil || len(cas) != 3 {
-		t.Fatalf("CAs after delete = %+v, %v", cas, err)
-	}
+	cas := listClusterCAs(t, s, 3)
 	for _, ca := range cas {
 		if ca.Fingerprint == "fp-c" {
 			t.Error("deleted CA is still listed")
@@ -3269,12 +3301,12 @@ func putIssuedCert(t *testing.T, s store.State, c store.IssuedCert) error {
 // lookup, ordering by issue time, and pruning of expired entries.
 func testIssuedCerts(t *testing.T, s store.State) {
 	ctx := context.Background()
-	x := store.IssuedCert{Serial: "x", NodeID: "node-1", CAFingerprint: "fp-1", NotAfterMs: 100, IssuedMs: 10}
-	y := store.IssuedCert{Serial: "y", NodeID: "node-2", CAFingerprint: "fp-1", NotAfterMs: 200, IssuedMs: 20}
+	x := store.IssuedCert{Serial: "x", NodeID: nodeIDOne, CAFingerprint: "fp-1", NotAfterMs: 100, IssuedMs: 10}
+	y := store.IssuedCert{Serial: "y", NodeID: nodeIDTwo, CAFingerprint: "fp-1", NotAfterMs: 200, IssuedMs: 20}
 	z := store.IssuedCert{Serial: "z", NodeID: "node-3", CAFingerprint: "fp-1", NotAfterMs: 300, IssuedMs: 5}
 	for _, c := range []store.IssuedCert{x, y, z} {
 		if err := putIssuedCert(t, s, c); err != nil {
-			t.Fatalf("put %s: %v", c.Serial, err)
+			t.Fatalf(errFmtPut, c.Serial, err)
 		}
 	}
 	if err := putIssuedCert(t, s, store.IssuedCert{Serial: "x", NodeID: "node-9", CAFingerprint: "fp-1", NotAfterMs: 400, IssuedMs: 40}); !errors.Is(err, store.ErrConflict) {
@@ -3319,49 +3351,67 @@ func testIssuedCerts(t *testing.T, s store.State) {
 // stored, the token replacement that keeps the last push, and the removal
 // with the monitor.
 func testPushMonitors(t *testing.T, s store.State) {
-	ctx := context.Background()
 	seedTenants(t, s, tenantA, tenantB)
-	for _, id := range []string{"push-1", "push-3"} {
+	for _, id := range []string{pushIDOne, pushIDThree} {
 		m := newMonitor(tenantA, id)
 		m.Type = "push"
 		if err := put(t, s, m, 0); err != nil {
-			t.Fatalf("put %s: %v", id, err)
+			t.Fatalf(errFmtPut, id, err)
 		}
 	}
-	m := newMonitor(tenantB, "push-2")
+	m := newMonitor(tenantB, pushIDTwo)
 	m.Type = "push"
 	if err := put(t, s, m, 0); err != nil {
-		t.Fatalf("put push-2: %v", err)
+		t.Fatalf(errFmtPut, pushIDTwo, err)
 	}
 
-	hashA, hashB, hashC := strings.Repeat("a", 64), strings.Repeat("b", 64), strings.Repeat("c", 64)
-	setToken := func(tenantID, monitorID, hash string, tokenMs int64) error {
-		return update(t, s, func(ctx context.Context, tx store.StateTx) error {
-			return tx.SetPushToken(ctx, tenantID, monitorID, hash, tokenMs)
-		})
-	}
-	recordPush := func(p store.Push) bool {
-		t.Helper()
-		var stored bool
-		if err := update(t, s, func(ctx context.Context, tx store.StateTx) error {
-			var err error
-			stored, err = tx.RecordPush(ctx, p)
-			return err
-		}); err != nil {
-			t.Fatalf("RecordPush(%s, %d): %v", p.MonitorID, p.ReceivedMs, err)
-		}
-		return stored
-	}
+	checkPushTokenLookups(t, s)
+	checkNewerPushesOnly(t, s)
+	checkPushTokenReplacement(t, s)
+	checkPushWithoutToken(t, s)
+	checkPushMonitorDeletion(t, s)
+}
 
-	if err := setToken(tenantA, "push-1", hashA, 100); err != nil {
+// pushTokenHash returns a token hash that is 64 characters long.
+func pushTokenHash(c byte) string { return strings.Repeat(string(c), 64) }
+
+// setPushToken stores a token hash of a push monitor in its own transaction.
+func setPushToken(t *testing.T, s store.State, tenantID, monitorID, hash string, tokenMs int64) error {
+	t.Helper()
+	return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.SetPushToken(ctx, tenantID, monitorID, hash, tokenMs)
+	})
+}
+
+// recordPushInTx records a push in its own transaction and reports whether it was stored.
+func recordPushInTx(t *testing.T, s store.State, p store.Push) bool {
+	t.Helper()
+	var stored bool
+	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		var err error
+		stored, err = tx.RecordPush(ctx, p)
+		return err
+	}); err != nil {
+		t.Fatalf("RecordPush(%s, %d): %v", p.MonitorID, p.ReceivedMs, err)
+	}
+	return stored
+}
+
+// checkPushTokenLookups checks the lookup of push state by monitor and by token
+// hash, and that a token is bound to its own tenant's monitor.
+func checkPushTokenLookups(t *testing.T, s store.State) {
+	t.Helper()
+	ctx := context.Background()
+	hashA, hashB := pushTokenHash('a'), pushTokenHash('b')
+	if err := setPushToken(t, s, tenantA, pushIDOne, hashA, 100); err != nil {
 		t.Fatalf("SetPushToken: %v", err)
 	}
-	got, err := s.GetPushMonitor(ctx, tenantA, "push-1")
+	got, err := s.GetPushMonitor(ctx, tenantA, pushIDOne)
 	if err != nil || got.TokenHash != hashA || got.TokenMs != 100 || got.LastMs != 0 {
 		t.Fatalf("GetPushMonitor after token = %+v, %v", got, err)
 	}
 	byToken, err := s.GetPushMonitorByToken(ctx, hashA)
-	if err != nil || byToken.TenantID != tenantA || byToken.MonitorID != "push-1" {
+	if err != nil || byToken.TenantID != tenantA || byToken.MonitorID != pushIDOne {
 		t.Errorf("GetPushMonitorByToken(hashA) = %+v, %v", byToken, err)
 	}
 	if _, err := s.GetPushMonitorByToken(ctx, hashB); !errors.Is(err, store.ErrNotFound) {
@@ -3370,69 +3420,89 @@ func testPushMonitors(t *testing.T, s store.State) {
 	if _, err := s.GetPushMonitor(ctx, tenantA, "unknown"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("unknown monitor error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.GetPushMonitor(ctx, tenantB, "push-1"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetPushMonitor(ctx, tenantB, pushIDOne); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("another tenant's monitor error = %v, want ErrNotFound", err)
 	}
-	if err := setToken(tenantB, "push-1", hashB, 100); err == nil {
+	if err := setPushToken(t, s, tenantB, pushIDOne, hashB, 100); err == nil {
 		t.Error("token for another tenant's monitor accepted")
 	}
-	if err := setToken(tenantA, "unknown", hashB, 100); err == nil {
+	if err := setPushToken(t, s, tenantA, "unknown", hashB, 100); err == nil {
 		t.Error("token for an unknown monitor accepted")
 	}
+}
 
-	// Only a newer push is stored; an equal or older one is ignored.
-	if !recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 200, Message: "ok"}) {
+// checkNewerPushesOnly checks that only a push newer than the stored one is stored.
+func checkNewerPushesOnly(t *testing.T, s store.State) {
+	t.Helper()
+	ctx := context.Background()
+	if !recordPushInTx(t, s, store.Push{TenantID: tenantA, MonitorID: pushIDOne, ReceivedMs: 200, Message: "ok"}) {
 		t.Fatal("newer push not stored")
 	}
-	if recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 150, Down: true, Message: "old"}) {
+	if recordPushInTx(t, s, store.Push{TenantID: tenantA, MonitorID: pushIDOne, ReceivedMs: 150, Down: true, Message: "old"}) {
 		t.Error("older push stored")
 	}
-	if recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 200, Down: true, Message: "same"}) {
+	if recordPushInTx(t, s, store.Push{TenantID: tenantA, MonitorID: pushIDOne, ReceivedMs: 200, Down: true, Message: "same"}) {
 		t.Error("push with equal time stored")
 	}
-	if !recordPush(store.Push{TenantID: tenantA, MonitorID: "push-1", ReceivedMs: 300, Down: true, Message: "fail"}) {
+	if !recordPushInTx(t, s, store.Push{TenantID: tenantA, MonitorID: pushIDOne, ReceivedMs: 300, Down: true, Message: "fail"}) {
 		t.Fatal("push newer than the stored one not stored")
 	}
-	got, err = s.GetPushMonitor(ctx, tenantA, "push-1")
+	got, err := s.GetPushMonitor(ctx, tenantA, pushIDOne)
 	if err != nil || got.LastMs != 300 || !got.LastDown || got.LastMessage != "fail" {
 		t.Errorf("GetPushMonitor after pushes = %+v, %v; want last 300, down, fail", got, err)
 	}
+}
 
-	// Another token replaces the old one, keeps the last push and invalidates the old hash.
-	if err := setToken(tenantA, "push-1", hashC, 400); err != nil {
+// checkPushTokenReplacement checks that a new token keeps the last push and
+// invalidates the old hash.
+func checkPushTokenReplacement(t *testing.T, s store.State) {
+	t.Helper()
+	ctx := context.Background()
+	hashA, hashC := pushTokenHash('a'), pushTokenHash('c')
+	if err := setPushToken(t, s, tenantA, pushIDOne, hashC, 400); err != nil {
 		t.Fatalf("replace token: %v", err)
 	}
-	got, err = s.GetPushMonitor(ctx, tenantA, "push-1")
+	got, err := s.GetPushMonitor(ctx, tenantA, pushIDOne)
 	if err != nil || got.TokenHash != hashC || got.TokenMs != 400 || got.LastMs != 300 || !got.LastDown || got.LastMessage != "fail" {
 		t.Errorf("GetPushMonitor after replacing the token = %+v, %v", got, err)
 	}
 	if _, err := s.GetPushMonitorByToken(ctx, hashA); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("old hash error = %v, want ErrNotFound", err)
 	}
-	if pm, err := s.GetPushMonitorByToken(ctx, hashC); err != nil || pm.MonitorID != "push-1" {
+	if pm, err := s.GetPushMonitorByToken(ctx, hashC); err != nil || pm.MonitorID != pushIDOne {
 		t.Errorf("GetPushMonitorByToken(hashC) = %+v, %v", pm, err)
 	}
+}
 
-	// A monitor without token has no push state, so its pushes are skipped.
-	if recordPush(store.Push{TenantID: tenantA, MonitorID: "push-3", ReceivedMs: 500}) {
+// checkPushWithoutToken checks that a monitor without token has no push state,
+// so its pushes are skipped, and that a token hash is unique.
+func checkPushWithoutToken(t *testing.T, s store.State) {
+	t.Helper()
+	ctx := context.Background()
+	if recordPushInTx(t, s, store.Push{TenantID: tenantA, MonitorID: pushIDThree, ReceivedMs: 500}) {
 		t.Error("push for a monitor without token stored")
 	}
-	if _, err := s.GetPushMonitor(ctx, tenantA, "push-3"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetPushMonitor(ctx, tenantA, pushIDThree); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("push-3 without token error = %v, want ErrNotFound", err)
 	}
-	if err := setToken(tenantA, "push-3", hashC, 1); !errors.Is(err, store.ErrConflict) {
+	if err := setPushToken(t, s, tenantA, pushIDThree, pushTokenHash('c'), 1); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("duplicate token hash error = %v, want ErrConflict", err)
 	}
+}
 
+// checkPushMonitorDeletion checks that deleting a monitor removes its push state and token.
+func checkPushMonitorDeletion(t *testing.T, s store.State) {
+	t.Helper()
+	ctx := context.Background()
 	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error {
-		return tx.DeleteMonitor(ctx, tenantA, "push-1")
+		return tx.DeleteMonitor(ctx, tenantA, pushIDOne)
 	}); err != nil {
 		t.Fatalf("delete monitor: %v", err)
 	}
-	if _, err := s.GetPushMonitor(ctx, tenantA, "push-1"); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetPushMonitor(ctx, tenantA, pushIDOne); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("push state after delete error = %v, want ErrNotFound", err)
 	}
-	if _, err := s.GetPushMonitorByToken(ctx, hashC); !errors.Is(err, store.ErrNotFound) {
+	if _, err := s.GetPushMonitorByToken(ctx, pushTokenHash('c')); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("token after delete error = %v, want ErrNotFound", err)
 	}
 }
@@ -3447,10 +3517,10 @@ func testUnusedJoinTokens(t *testing.T, s store.State) {
 		newJoinToken("unused-2", "probe", tenantA, 100, 5000),
 	} {
 		if err := putJoinToken(t, s, jt); err != nil {
-			t.Fatalf("put %s: %v", jt.ID, err)
+			t.Fatalf(errFmtPut, jt.ID, err)
 		}
 	}
-	if err := markJoinTokenUsed(t, s, "used", 200, "node-1"); err != nil {
+	if err := markJoinTokenUsed(t, s, "used", 200, nodeIDOne); err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
 	if err := update(t, s, func(ctx context.Context, tx store.StateTx) error { return tx.DeleteUnusedJoinTokens(ctx) }); err != nil {
@@ -3462,7 +3532,7 @@ func testUnusedJoinTokens(t *testing.T, s store.State) {
 		}
 	}
 	got, err := s.GetJoinToken(ctx, "used")
-	if err != nil || got.UsedMs != 200 || got.UsedBy != "node-1" {
+	if err != nil || got.UsedMs != 200 || got.UsedBy != nodeIDOne {
 		t.Errorf("used token = %+v, %v; want it kept, used at 200 by node-1", got, err)
 	}
 }
@@ -3504,20 +3574,20 @@ func testJoinTokens(t *testing.T, s store.State) {
 	}
 
 	// The first redemption is kept; a second one is a conflict.
-	if err := markJoinTokenUsed(t, s, "t1", 400, "node-1"); err != nil {
+	if err := markJoinTokenUsed(t, s, "t1", 400, nodeIDOne); err != nil {
 		t.Fatalf("redeem: %v", err)
 	}
-	if err := markJoinTokenUsed(t, s, "t1", 450, "node-2"); !errors.Is(err, store.ErrConflict) {
+	if err := markJoinTokenUsed(t, s, "t1", 450, nodeIDTwo); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("second redemption error = %v, want ErrConflict", err)
 	}
-	if err := markJoinTokenUsed(t, s, "unknown", 450, "node-2"); !errors.Is(err, store.ErrNotFound) {
+	if err := markJoinTokenUsed(t, s, "unknown", 450, nodeIDTwo); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("redeem unknown error = %v, want ErrNotFound", err)
 	}
 	got, err := s.GetJoinToken(ctx, "t1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.UsedMs != 400 || got.UsedBy != "node-1" || got.Role != "voter" || got.TenantID != "" ||
+	if got.UsedMs != 400 || got.UsedBy != nodeIDOne || got.Role != "voter" || got.TenantID != "" ||
 		got.SecretHash != "hash-t1" || got.ExpiresMs != 5000 || got.CreatedMs != 100 {
 		t.Errorf("t1 = %+v", got)
 	}

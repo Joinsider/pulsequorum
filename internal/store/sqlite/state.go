@@ -331,94 +331,123 @@ func (t *stateTx) PutMonitor(ctx context.Context, m store.Monitor, expectedRevis
 	if m.TenantID == "" || m.ID == "" {
 		return errors.New("put monitor: empty tenant or monitor ID")
 	}
-	assignment, err := json.Marshal(m.Assignment)
+	docs, err := encodeMonitorDocs(m)
 	if err != nil {
-		return fmt.Errorf("put monitor: assignment: %w", err)
-	}
-	config := string(m.Config)
-	if config == "" {
-		config = "{}"
-	}
-	secretsJSON, err := json.Marshal(nonNilMap(m.Secrets))
-	if err != nil {
-		return fmt.Errorf("put monitor: secrets: %w", err)
+		return err
 	}
 	newRevision, err := toInt64(expectedRevision + 1)
 	if err != nil {
 		return err
 	}
-
 	if expectedRevision == 0 {
-		err = t.q.InsertMonitor(ctx, statedb.InsertMonitorParams{
-			TenantID:          m.TenantID,
-			ID:                m.ID,
-			Name:              m.Name,
-			Description:       m.Description,
-			Type:              m.Type,
-			ConfigJson:        config,
-			SecretsJson:       string(secretsJSON),
-			IntervalS:         int64(m.IntervalSeconds),
-			TimeoutS:          int64(m.TimeoutSeconds),
-			Retries:           int64(m.Retries),
-			RecoveryThreshold: int64(m.RecoveryThreshold),
-			ResendIntervalMin: int64(m.ResendIntervalMinutes),
-			AssignmentJson:    string(assignment),
-			ConsensusPolicy:   m.ConsensusPolicy,
-			Paused:            boolToInt(m.Paused),
-			Revision:          newRevision,
-			CreatedMs:         m.CreatedMs,
-			UpdatedMs:         m.UpdatedMs,
-		})
-		if err != nil {
-			return mapErr(err)
-		}
-	} else {
-		expected, err := toInt64(expectedRevision)
-		if err != nil {
-			return err
-		}
-		n, err := t.q.UpdateMonitor(ctx, statedb.UpdateMonitorParams{
-			Name:              m.Name,
-			Description:       m.Description,
-			Type:              m.Type,
-			ConfigJson:        config,
-			SecretsJson:       string(secretsJSON),
-			IntervalS:         int64(m.IntervalSeconds),
-			TimeoutS:          int64(m.TimeoutSeconds),
-			Retries:           int64(m.Retries),
-			RecoveryThreshold: int64(m.RecoveryThreshold),
-			ResendIntervalMin: int64(m.ResendIntervalMinutes),
-			AssignmentJson:    string(assignment),
-			ConsensusPolicy:   m.ConsensusPolicy,
-			Paused:            boolToInt(m.Paused),
-			Revision:          newRevision,
-			UpdatedMs:         m.UpdatedMs,
-			TenantID:          m.TenantID,
-			ID:                m.ID,
-			ExpectedRevision:  expected,
-		})
-		if err != nil {
-			return mapErr(err)
-		}
-		if n == 0 {
-			if _, err := t.q.MonitorRevision(ctx, statedb.MonitorRevisionParams{TenantID: m.TenantID, ID: m.ID}); err != nil {
-				return mapErr(err)
-			}
-			return fmt.Errorf("monitor %s: revision is not %d: %w", m.ID, expectedRevision, store.ErrConflict)
-		}
-		if err := t.q.DeleteMonitorTags(ctx, statedb.DeleteMonitorTagsParams{TenantID: m.TenantID, MonitorID: m.ID}); err != nil {
-			return mapErr(err)
-		}
-		if err := t.q.DeleteMonitorChannels(ctx, statedb.DeleteMonitorChannelsParams{TenantID: m.TenantID, MonitorID: m.ID}); err != nil {
-			return mapErr(err)
-		}
+		return t.insertMonitor(ctx, m, docs, newRevision)
 	}
+	return t.updateMonitor(ctx, m, docs, expectedRevision, newRevision)
+}
+
+// monitorDocs holds the JSON encodings of the monitor fields stored as documents.
+type monitorDocs struct {
+	config     string
+	secrets    string
+	assignment string
+}
+
+func encodeMonitorDocs(m store.Monitor) (monitorDocs, error) {
+	assignment, err := json.Marshal(m.Assignment)
+	if err != nil {
+		return monitorDocs{}, fmt.Errorf("put monitor: assignment: %w", err)
+	}
+	config := string(m.Config)
+	if config == "" {
+		config = "{}"
+	}
+	secrets, err := json.Marshal(nonNilMap(m.Secrets))
+	if err != nil {
+		return monitorDocs{}, fmt.Errorf("put monitor: secrets: %w", err)
+	}
+	return monitorDocs{config: config, secrets: string(secrets), assignment: string(assignment)}, nil
+}
+
+// insertMonitor creates a monitor row and its channel and tag rows.
+func (t *stateTx) insertMonitor(ctx context.Context, m store.Monitor, docs monitorDocs, newRevision int64) error {
+	err := t.q.InsertMonitor(ctx, statedb.InsertMonitorParams{
+		TenantID:          m.TenantID,
+		ID:                m.ID,
+		Name:              m.Name,
+		Description:       m.Description,
+		Type:              m.Type,
+		ConfigJson:        docs.config,
+		SecretsJson:       docs.secrets,
+		IntervalS:         int64(m.IntervalSeconds),
+		TimeoutS:          int64(m.TimeoutSeconds),
+		Retries:           int64(m.Retries),
+		RecoveryThreshold: int64(m.RecoveryThreshold),
+		ResendIntervalMin: int64(m.ResendIntervalMinutes),
+		AssignmentJson:    docs.assignment,
+		ConsensusPolicy:   m.ConsensusPolicy,
+		Paused:            boolToInt(m.Paused),
+		Revision:          newRevision,
+		CreatedMs:         m.CreatedMs,
+		UpdatedMs:         m.UpdatedMs,
+	})
+	if err != nil {
+		return mapErr(err)
+	}
+	return t.writeMonitorRelations(ctx, m)
+}
+
+// updateMonitor replaces a monitor row whose revision must be expectedRevision,
+// and its channel and tag rows.
+func (t *stateTx) updateMonitor(ctx context.Context, m store.Monitor, docs monitorDocs, expectedRevision uint64, newRevision int64) error {
+	expected, err := toInt64(expectedRevision)
+	if err != nil {
+		return err
+	}
+	n, err := t.q.UpdateMonitor(ctx, statedb.UpdateMonitorParams{
+		Name:              m.Name,
+		Description:       m.Description,
+		Type:              m.Type,
+		ConfigJson:        docs.config,
+		SecretsJson:       docs.secrets,
+		IntervalS:         int64(m.IntervalSeconds),
+		TimeoutS:          int64(m.TimeoutSeconds),
+		Retries:           int64(m.Retries),
+		RecoveryThreshold: int64(m.RecoveryThreshold),
+		ResendIntervalMin: int64(m.ResendIntervalMinutes),
+		AssignmentJson:    docs.assignment,
+		ConsensusPolicy:   m.ConsensusPolicy,
+		Paused:            boolToInt(m.Paused),
+		Revision:          newRevision,
+		UpdatedMs:         m.UpdatedMs,
+		TenantID:          m.TenantID,
+		ID:                m.ID,
+		ExpectedRevision:  expected,
+	})
+	if err != nil {
+		return mapErr(err)
+	}
+	if n == 0 {
+		if _, err := t.q.MonitorRevision(ctx, statedb.MonitorRevisionParams{TenantID: m.TenantID, ID: m.ID}); err != nil {
+			return mapErr(err)
+		}
+		return fmt.Errorf("monitor %s: revision is not %d: %w", m.ID, expectedRevision, store.ErrConflict)
+	}
+	if err := t.q.DeleteMonitorTags(ctx, statedb.DeleteMonitorTagsParams{TenantID: m.TenantID, MonitorID: m.ID}); err != nil {
+		return mapErr(err)
+	}
+	if err := t.q.DeleteMonitorChannels(ctx, statedb.DeleteMonitorChannelsParams{TenantID: m.TenantID, MonitorID: m.ID}); err != nil {
+		return mapErr(err)
+	}
+	return t.writeMonitorRelations(ctx, m)
+}
+
+// writeMonitorRelations writes the notification channel and tag rows of a monitor.
+func (t *stateTx) writeMonitorRelations(ctx context.Context, m store.Monitor) error {
 	for _, ch := range normalizeTags(m.ChannelIDs) {
 		if err := t.q.InsertMonitorChannel(ctx, statedb.InsertMonitorChannelParams{TenantID: m.TenantID, MonitorID: m.ID, ChannelID: ch}); err != nil {
 			return mapErr(err)
 		}
 	}
-
 	for _, tag := range normalizeTags(m.Tags) {
 		if err := t.q.InsertMonitorTag(ctx, statedb.InsertMonitorTagParams{TenantID: m.TenantID, MonitorID: m.ID, Tag: tag}); err != nil {
 			return mapErr(err)
