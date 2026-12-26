@@ -1,6 +1,6 @@
-# Keycloak fuer die manuelle Ende-zu-Ende-Pruefung der OIDC-Anmeldung (Profil generic).
-# NUR ENTWICKLUNG: start-dev, kein TLS, Admin-Zugang nur ueber localhost.
-# Die Zugangsdaten setzt setup.sh in .generated/credentials.env; es gibt keine festen Passwoerter.
+# Keycloak for the manual end-to-end check of the OIDC sign-in (profile generic).
+# DEVELOPMENT ONLY: start-dev, no TLS, admin access only via localhost.
+# setup.sh sets the credentials in .generated/credentials.env; there are no fixed passwords.
 services:
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.2
@@ -9,7 +9,7 @@ services:
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME}
       KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD}
-      # Feste Issuer-URL, unabhaengig davon, unter welchem Host die Anfrage kommt.
+      # Fixed issuer URL, independent of the host under which the request arrives.
       KC_HOSTNAME: http://localhost:8081
     ports:
       - "127.0.0.1:8081:8080"

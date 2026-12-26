@@ -1,6 +1,6 @@
-# Single voter, local users (Pflichtenheft Kap. 3, Konzept 16.1).
+# Single voter, local users (requirements specification ch. 3, concept 16.1).
 # Start from the repository root:  docker compose -f deploy/compose.single.yaml up --build
-# Anleitung: docs/operations/compose.md
+# Guide: docs/operations/compose.md
 #
 # All variables below are read by internal/config/config.go. Unset variables
 # use the defaults documented there; the commented ones are optional.

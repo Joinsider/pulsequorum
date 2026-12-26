@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Startet die lokale Keycloak-Entwicklungsinstanz, legt die Testnutzer an und schreibt
-# .generated/pulsequorum.env fuer den Cluster. Idempotent: mehrfacher Aufruf ist sicher.
-# NUR ENTWICKLUNG. Zugangsdaten landen in .generated/credentials.env (chmod 600), nie in der Ausgabe.
+# Starts the local Keycloak development instance, creates the test users and writes
+# .generated/pulsequorum.env for the cluster. Idempotent: calling it several times is safe.
+# DEVELOPMENT ONLY. Credentials go to .generated/credentials.env (chmod 600), never to the output.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -31,7 +31,7 @@ umask 077
 mkdir -p "$GEN"
 chmod 700 "$GEN"
 
-# Zugangsdaten erzeugen, falls noch nicht vorhanden. Vorhandene Werte bleiben unveraendert.
+# Create credentials if they do not exist yet. Existing values remain unchanged.
 touch "$CRED"
 chmod 600 "$CRED"
 ensure_key() {
@@ -51,10 +51,10 @@ set -a
 source "$CRED"
 set +a
 
-# Stack starten (idempotent: laeuft der Container schon, passiert nichts).
+# Start the stack (idempotent: if the container is already running, nothing happens).
 podman compose -f "$HERE/compose.yaml" up -d
 
-echo "Warte auf Keycloak (Realm $REALM) ..." >&2
+echo "Waiting for Keycloak (realm $REALM) ..." >&2
 ready=""
 for ((i = 0; i < TIMEOUT_S; i += 2)); do
   if curl -fsS -o /dev/null "$EXPECTED_ISSUER/.well-known/openid-configuration" 2>/dev/null; then
@@ -65,11 +65,11 @@ for ((i = 0; i < TIMEOUT_S; i += 2)); do
 done
 [[ -n "$ready" ]] || die "Keycloak not ready after ${TIMEOUT_S}s (see: podman logs uptime-oidc-dev-keycloak)"
 
-# Issuer aus der Discovery muss exakt OIDC_ISSUER entsprechen.
+# The issuer from the discovery document must match OIDC_ISSUER exactly.
 issuer="$(curl -fsS "$EXPECTED_ISSUER/.well-known/openid-configuration" | json_get issuer)"
 [[ "$issuer" == "$EXPECTED_ISSUER" ]] || die "discovery issuer '$issuer' != expected '$EXPECTED_ISSUER'"
 
-# Admin-Token fuer die Admin-REST-API des Realms master.
+# Admin token for the admin REST API of the master realm.
 admin_token="$(curl -fsS -X POST "$BASE/realms/master/protocol/openid-connect/token" \
   --data-urlencode "grant_type=password" \
   --data-urlencode "client_id=admin-cli" \
@@ -88,7 +88,7 @@ api() { # api METHOD PATH [JSON-BODY]
   fi
 }
 
-# Realm-Rolle als Representation holen (id und name).
+# Fetch the realm role as a representation (id and name).
 role_rep() {
   local role="$1"
   api GET "/roles/$role"
@@ -113,28 +113,28 @@ print(json.dumps({"username": email, "email": email, "emailVerified": True, "ena
     existing="$(api GET "/users?username=$email&exact=true")"
     id="$(printf '%s' "$existing" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["id"])')"
   else
-    # Bestehenden Nutzer auf den Sollzustand bringen (verifiziert, keine Pflichtaktionen).
+    # Bring the existing user to the target state (verified, no required actions).
     api PUT "/users/$id" "$rep" >/dev/null
   fi
 
-  # Passwort aus credentials.env setzen (nicht temporaer).
+  # Set the password from credentials.env (not temporary).
   local pw_body
   pw_body="$(python3 -c 'import json,sys; print(json.dumps({"type":"password","value":sys.argv[1],"temporary":False}))' "$password")"
   api PUT "/users/$id/reset-password" "$pw_body" >/dev/null
 
-  # Rolle zuweisen (wiederholte Zuweisung ist ein No-op).
+  # Assign the role (repeated assignment is a no-op).
   local role_body
   role_body="$(role_rep "$role" | python3 -c 'import json,sys; print(json.dumps([json.load(sys.stdin)]))')"
   api POST "/users/$id/role-mappings/realm" "$role_body" >/dev/null
 
-  echo "Nutzer bereit: $email (Rolle: $role)" >&2
+  echo "User ready: $email (role: $role)" >&2
 }
 
 ensure_user "admin@example.test" "Test" "Admin" "$USER_ADMIN_PASSWORD" "platform-admin"
 ensure_user "editor@example.test" "Test" "Editor" "$USER_EDITOR_PASSWORD" "tenant-editor"
 ensure_user "nobody@example.test" "Test" "Nobody" "$USER_NOBODY_PASSWORD" "staff"
 
-# Cluster-Umgebung schreiben (atomar).
+# Write the cluster environment (atomically).
 tmp="$(mktemp "$GEN/pulsequorum.XXXXXX")"
 cat > "$tmp" <<ENV
 AUTH_MODE=oidc
@@ -149,6 +149,6 @@ ENV
 chmod 600 "$tmp"
 mv "$tmp" "$UPT"
 
-echo "Keycloak laeuft: $BASE (Realm $REALM, Issuer $issuer)" >&2
-echo "Cluster-Umgebung: $UPT" >&2
-echo "Zugangsdaten: $CRED (nicht ausgegeben)" >&2
+echo "Keycloak is running: $BASE (realm $REALM, issuer $issuer)" >&2
+echo "Cluster environment: $UPT" >&2
+echo "Credentials: $CRED (not printed)" >&2

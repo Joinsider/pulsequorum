@@ -1,149 +1,149 @@
-# SQLite-Spike: modernc.org/sqlite vs. github.com/ncruces/go-sqlite3
+# SQLite spike: modernc.org/sqlite vs. github.com/ncruces/go-sqlite3
 
-Roadmap AP-0.15, offener Punkt O-07. Bezug: ADR 0004 (Persistenzschicht), PF-22..24.
-Wegwerf-Spike unter `spikes/`, nicht für Produktcode übernehmen.
+Roadmap AP-0.15, open point O-07. Reference: ADR 0004 (persistence layer), PF-22..24.
+Throwaway spike under `spikes/`, not to be taken over into product code.
 
-## Frage
+## Question
 
-Welcher CGO-freie SQLite-Treiber passt für die Heartbeat-Last (Batch-Insert, Range-Query, Retention-Delete)?
-ADR 0004 sagt: `modernc` bleibt, außer `ncruces` ist im Benchmark mehr als Faktor 2 besser.
+Which CGO-free SQLite driver fits the heartbeat load (batch insert, range query, retention delete)?
+ADR 0004 says: `modernc` stays, unless `ncruces` is better by more than a factor of 2 in the benchmark.
 
 ## Setup
 
-- Treiber: `modernc.org/sqlite v1.60.1`, `github.com/ncruces/go-sqlite3 v0.35.6` (über `driver`, via `database/sql`).
-  Das Paket `github.com/ncruces/go-sqlite3/embed` wird nicht mehr benötigt (ist laut Quelle deprecated) und ist daher nicht importiert.
-- Build und Lauf mit `CGO_ENABLED=0`.
-- Datei-DB im Temp-Verzeichnis, pro Lauf neu angelegt, danach gelöscht.
-- Pragmas über den DSN (identisch für beide Treiber):
-  - Schreib-Handle: `auto_vacuum(INCREMENTAL)`, `journal_mode(WAL)`, `journal_size_limit(67108864)`, `busy_timeout(5000)`, `synchronous(NORMAL)`, `foreign_keys(1)`, `_txlock=immediate`, `SetMaxOpenConns(1)`.
-  - Lese-Handle: `mode=ro`, `busy_timeout(5000)`, `synchronous(NORMAL)`, `foreign_keys(1)`, max. 8 Verbindungen.
-- Read-back: Der Schreib-Handle prüft alle Pragmas per `PRAGMA`. Der Lese-Pool hält alle 8 Verbindungen gleichzeitig und prüft jede einzeln. Bei Abweichung bricht der Lauf ab. Alle Läufe haben das bestanden (Schreib-Handle: `journal_mode=wal`, `busy_timeout=5000`, `synchronous=1`, `foreign_keys=1`, `auto_vacuum=2`, `journal_size_limit=67108864`; Leser: 8/8 Verbindungen OK).
-- Schema wie in der Aufgabe. Zusätzlich `NOT NULL` auf allen Spalten außer `latency_ms`, `error_class`, `message`. Bei `WITHOUT ROWID` ist das für die PK-Spalten ohnehin Pflicht. Die Indizes sind `(monitor_id, ts_ms)` und `(ts_ms)`.
-- Datenmodell: 1.000 Monitore, 3 Knoten, 20-s-Intervall. Jeder Knoten prüft jeden Monitor in jedem Intervall. Das ergibt 3.000 Zeilen je Intervall, also ca. 13 Mio. Zeilen/Tag. 20 Tenants, eine Incarnation pro Knoten, `seq = Intervall * 1000 + Monitor-Index`.
-- Maschine: Apple M4 Pro (14 CPU-Kerne: 10 Performance, 4 Effizienz), 24 GB RAM, `Darwin 27.0.0 arm64` (`uname -a`), Go 1.27.2 `darwin/arm64`, `machdep.cpu.brand_string = Apple M4 Pro`. Es handelt sich um ein Notebook, nicht um einen Server. Hintergrundlast ist nicht ausgeschlossen.
+- Drivers: `modernc.org/sqlite v1.60.1`, `github.com/ncruces/go-sqlite3 v0.35.6` (via `driver`, through `database/sql`).
+  The package `github.com/ncruces/go-sqlite3/embed` is no longer needed (according to its source it is deprecated) and is therefore not imported.
+- Build and run with `CGO_ENABLED=0`.
+- File DB in the temp directory, newly created for each run, deleted afterwards.
+- Pragmas via the DSN (identical for both drivers):
+  - Write handle: `auto_vacuum(INCREMENTAL)`, `journal_mode(WAL)`, `journal_size_limit(67108864)`, `busy_timeout(5000)`, `synchronous(NORMAL)`, `foreign_keys(1)`, `_txlock=immediate`, `SetMaxOpenConns(1)`.
+  - Read handle: `mode=ro`, `busy_timeout(5000)`, `synchronous(NORMAL)`, `foreign_keys(1)`, max. 8 connections.
+- Read-back: the write handle checks all pragmas via `PRAGMA`. The read pool holds all 8 connections at the same time and checks each one individually. On a deviation the run aborts. All runs passed this check (write handle: `journal_mode=wal`, `busy_timeout=5000`, `synchronous=1`, `foreign_keys=1`, `auto_vacuum=2`, `journal_size_limit=67108864`; readers: 8/8 connections OK).
+- Schema as in the task. Additionally `NOT NULL` on all columns except `latency_ms`, `error_class`, `message`. With `WITHOUT ROWID` this is anyway mandatory for the PK columns. The indexes are `(monitor_id, ts_ms)` and `(ts_ms)`.
+- Data model: 1,000 monitors, 3 nodes, 20 s interval. Each node checks each monitor in every interval. This yields 3,000 rows per interval, i.e. about 13 million rows/day. 20 tenants, one incarnation per node, `seq = interval * 1000 + monitor index`.
+- Machine: Apple M4 Pro (14 CPU cores: 10 performance, 4 efficiency), 24 GB RAM, `Darwin 27.0.0 arm64` (`uname -a`), Go 1.27.2 `darwin/arm64`, `machdep.cpu.brand_string = Apple M4 Pro`. This is a notebook, not a server. Background load cannot be ruled out.
 
-### Ausgeführte Messungen
+### Measurements performed
 
-Gemessen wurden **2 Stunden (1.080.000 Zeilen)** und **12 Stunden (6.480.000 Zeilen)** für jede Kombination aus Treiber und Tabellenvariante. Zusätzlich gab es einen Sensitivitätslauf mit 100 ms Pause zwischen den Leser-Queries (2 Stunden, nur `rowid`).
+**2 hours (1,080,000 rows)** and **12 hours (6,480,000 rows)** were measured for each combination of driver and table variant. In addition there was a sensitivity run with a 100 ms pause between the reader queries (2 hours, `rowid` only).
 
-Die **2-Tage-Zielgröße (ca. 26 Mio. Zeilen) wurde nicht gefahren**. Bei rund 30.000 Zeilen/s würde allein der Load ca. 15 Minuten dauern, pro Kombination. Das hätte die 20-Minuten-Grenze gesprengt. Die 2-Tage-Werte unten sind lineare Extrapolationen aus 2 h und 12 h.
+The **2-day target size (about 26 million rows) was not run**. At about 30,000 rows/s the load alone would take about 15 minutes per combination. That would have exceeded the 20-minute limit. The 2-day values below are linear extrapolations from 2 h and 12 h.
 
-Pro Lauf:
-1. **Batch-Insert:** 500 Zeilen pro Transaktion, `INSERT ... ON CONFLICT DO NOTHING`, Prepared Statement in der Transaktion. Gemessen wird der Durchsatz und die Dauer je Transaktion.
-2. **Gleichzeitige Last:** 30 Sekunden (`-conc-seconds`, im Lauf 20 s) ein Schreiber, der weiter Intervalle einfügt, plus 8 Leser. Leser fragen `SELECT ts_ms,status,latency_ms FROM heartbeats WHERE monitor_id=? AND ts_ms BETWEEN ? AND ?` mit 24-h-Fenster auf zufälligen Monitoren ab. Ohne Pause laufen die Leser am Anschlag. Gemessen werden Leser-p50/p95/max, Schreibdurchsatz, Anzahl `SQLITE_BUSY`, und die maximale WAL-Größe (Stichprobe alle 100 ms).
-3. **Retention:** Alle Zeilen vor der Mitte der geladenen Daten löschen, in Batches à 5.000 Zeilen, je Batch eine eigene Immediate-Transaktion. Gemessen werden Gesamtzeit, Batch-p95 und -max (Transaktionsdauer als Näherung für die Schreibsperre). Danach `PRAGMA incremental_vacuum`, DB-Größe, WAL-Größe und Freelist vor und nach.
-4. **DB-Größe je Million Zeilen:** Dateigröße nach Load und `wal_checkpoint(TRUNCATE)`, geteilt durch die geladenen Millionen Zeilen. Enthält Indizes.
-5. **Cross-Kompilierung:** `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./...` läuft für das Modul mit beiden Treibern durch.
+Per run:
+1. **Batch insert:** 500 rows per transaction, `INSERT ... ON CONFLICT DO NOTHING`, prepared statement in the transaction. Throughput and duration per transaction are measured.
+2. **Concurrent load:** 30 seconds (`-conc-seconds`, 20 s in the run) one writer continuing to insert intervals, plus 8 readers. Readers query `SELECT ts_ms,status,latency_ms FROM heartbeats WHERE monitor_id=? AND ts_ms BETWEEN ? AND ?` with a 24-hour window on random monitors. Without a pause the readers run at full capacity. Measured are reader p50/p95/max, write throughput, the number of `SQLITE_BUSY`, and the maximum WAL size (sampled every 100 ms).
+3. **Retention:** Delete all rows before the middle of the loaded data, in batches of 5,000 rows, each batch in its own immediate transaction. Measured are total time, batch p95 and max (transaction duration as an approximation of the write lock). Then `PRAGMA incremental_vacuum`, DB size, WAL size and freelist before and after.
+4. **DB size per million rows:** file size after load and `wal_checkpoint(TRUNCATE)`, divided by the loaded millions of rows. Includes indexes.
+5. **Cross-compilation:** `GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./...` succeeds for the module with both drivers.
 
-## Ergebnisse
+## Results
 
-Vollständige Tabelle: `RESULTS.md` (generiert aus `results/*.json`). Einzelläufe mit Logs: `results/*.log`.
+Complete table: `RESULTS.md` (generated from `results/*.json`). Individual runs with logs: `results/*.log`.
 
-### Batch-Insert und Last
+### Batch insert and load
 
-Insert-Durchsatz (Zeilen/s, Lauf ohne Leser, bzw. Load-Phase):
+Insert throughput (rows/s, run without readers, or load phase):
 
-| Treiber | Tabelle | 2 h | 12 h |
+| Driver | Table | 2 h | 12 h |
 |---|---|---|---|
-| modernc | rowid | 37.699 | 25.397 |
-| modernc | WITHOUT ROWID | 38.748 | 30.601 |
-| ncruces | rowid | 34.741 | 32.348 |
-| ncruces | WITHOUT ROWID | 29.407 | 29.985 |
+| modernc | rowid | 37,699 | 25,397 |
+| modernc | WITHOUT ROWID | 38,748 | 30,601 |
+| ncruces | rowid | 34,741 | 32,348 |
+| ncruces | WITHOUT ROWID | 29,407 | 29,985 |
 
-Gleichzeitige Last (1 Schreiber + 8 Leser, Leser ohne Pause):
+Concurrent load (1 writer + 8 readers, readers without pause):
 
-| Treiber | Tabelle | Schreiben (Zeilen/s) | Leser p50 / p95 (ms) | Max. WAL (MB) | SQLITE_BUSY |
+| Driver | Table | Writing (rows/s) | Reader p50 / p95 (ms) | Max. WAL (MB) | SQLITE_BUSY |
 |---|---|---|---|---|---|
-| modernc | rowid, 2 h | 12.119 | 18,0 / 21,8 | 1.264 | 0 |
-| modernc | WITHOUT ROWID, 2 h | 11.349 | 26,4 / 33,5 | 1.270 | 0 |
-| ncruces | rowid, 2 h | 23.345 | 10,0 / 14,7 | 2.415 | 0 |
-| ncruces | WITHOUT ROWID, 2 h | 24.114 | 11,3 / 14,5 | 2.716 | 0 |
-| modernc | rowid, 12 h | 12.708 | 101,5 / 168,0 | 1.397 | 0 |
-| modernc | WITHOUT ROWID, 12 h | 10.320 | 155,4 / 171,6 | 1.259 | 0 |
-| ncruces | rowid, 12 h | 37.685 | 50,6 / 66,2 | 4.119 | 0 |
-| ncruces | WITHOUT ROWID, 12 h | 31.391 | 60,7 / 75,1 | 3.834 | 0 |
+| modernc | rowid, 2 h | 12,119 | 18.0 / 21.8 | 1,264 | 0 |
+| modernc | WITHOUT ROWID, 2 h | 11,349 | 26.4 / 33.5 | 1,270 | 0 |
+| ncruces | rowid, 2 h | 23,345 | 10.0 / 14.7 | 2,415 | 0 |
+| ncruces | WITHOUT ROWID, 2 h | 24,114 | 11.3 / 14.5 | 2,716 | 0 |
+| modernc | rowid, 12 h | 12,708 | 101.5 / 168.0 | 1,397 | 0 |
+| modernc | WITHOUT ROWID, 12 h | 10,320 | 155.4 / 171.6 | 1,259 | 0 |
+| ncruces | rowid, 12 h | 37,685 | 50.6 / 66.2 | 4,119 | 0 |
+| ncruces | WITHOUT ROWID, 12 h | 31,391 | 60.7 / 75.1 | 3,834 | 0 |
 
-Sensitivitätslauf, 2 h, `rowid`, Leser mit 100 ms Pause:
+Sensitivity run, 2 h, `rowid`, readers with 100 ms pause:
 
-| Treiber | Schreiben (Zeilen/s) | Leser p50 / p95 (ms) | Max. WAL (MB) |
+| Driver | Writing (rows/s) | Reader p50 / p95 (ms) | Max. WAL (MB) |
 |---|---|---|---|
-| modernc | 33.376 | 18,2 / 31,1 | 12,9 |
-| ncruces | 31.147 | 3,8 / 13,2 | 10,5 |
+| modernc | 33,376 | 18.2 / 31.1 | 12.9 |
+| ncruces | 31,147 | 3.8 / 13.2 | 10.5 |
 
-Über alle 10 Läufe gab es **0 SQLITE_BUSY-Fehler** und **0 sonstige Fehler**.
+Across all 10 runs there were **0 SQLITE_BUSY errors** and **0 other errors**.
 
-### Retention, Größe, Vakuum
+### Retention, size, vacuum
 
-| Treiber | Tabelle | Retention gesamt (s), 2 h / 12 h | Batch p95 / max (ms), 12 h | DB nach Load (MB), 12 h | DB nach Delete (MB) | DB nach incremental_vacuum (MB) | Vakuum (s) |
+| Driver | Table | Retention total (s), 2 h / 12 h | Batch p95 / max (ms), 12 h | DB after load (MB), 12 h | DB after delete (MB) | DB after incremental_vacuum (MB) | Vacuum (s) |
 |---|---|---|---|---|---|---|---|
-| modernc | rowid | 4,6 / 30,5 | 51,9 / 65,0 | 795 | 827 | 433 | 1,6 |
-| modernc | WITHOUT ROWID | 5,9 / 36,9 | 71,5 / 132,6 | 823 | 849 | 441 | 2,4 |
-| ncruces | rowid | 14,8 / 34,5 | 60,8 / 90,2 | 795 | 888 | 494 | 1,9 |
-| ncruces | WITHOUT ROWID | 6,0 / 41,7 | 72,9 / 110,3 | 823 | 903 | 495 | 2,5 |
+| modernc | rowid | 4.6 / 30.5 | 51.9 / 65.0 | 795 | 827 | 433 | 1.6 |
+| modernc | WITHOUT ROWID | 5.9 / 36.9 | 71.5 / 132.6 | 823 | 849 | 441 | 2.4 |
+| ncruces | rowid | 14.8 / 34.5 | 60.8 / 90.2 | 795 | 888 | 494 | 1.9 |
+| ncruces | WITHOUT ROWID | 6.0 / 41.7 | 72.9 / 110.3 | 823 | 903 | 495 | 2.5 |
 
-Die Retention löschte im 12-h-Lauf 3.240.000 Zeilen in 648 Batches. Die Freelist lag nach dem Delete bei rund 100.000 bis 104.000 Seiten und war nach `incremental_vacuum` vollständig frei. Die WAL-Datei war nach dem Checkpoint jeweils 0 MB.
+In the 12-hour run the retention deleted 3,240,000 rows in 648 batches. The freelist after the delete was around 100,000 to 104,000 pages and was completely free after `incremental_vacuum`. The WAL file was 0 MB after the checkpoint in each case.
 
-**DB-Größe je Million Zeilen:** 122 MB (rowid, beide Treiber, identische Dateiformate) und 128 MB (WITHOUT ROWID). Das sind rund 4,7 % mehr für WITHOUT ROWID.
+**DB size per million rows:** 122 MB (rowid, both drivers, identical file formats) and 128 MB (WITHOUT ROWID). That is about 4.7% more for WITHOUT ROWID.
 
-### 2-Tage-Extrapolation (nicht gemessen)
+### 2-day extrapolation (not measured)
 
-Lineare Hochrechnung aus 12 h für 26 Mio. Zeilen:
-- DB-Größe: ca. 3,2 GB (rowid) bzw. ca. 3,3 GB (WITHOUT ROWID), vor dem Vakuum.
-- Load bei ca. 30.000 Zeilen/s: ca. 15 Minuten.
-- Retention der Hälfte (ca. 13 Mio. Zeilen): ca. 2 bis 2,5 Minuten.
-- Leser-Query: Das 24-h-Fenster liefert dann etwa 12.960 statt 6.480 Zeilen. Das Ergebnis wäre bei linearem Verhalten etwa doppelt so teuer wie im 12-h-Lauf. Das entspricht ca. 200 ms p50 für modernc und ca. 100 ms für ncruces unter Vollast.
+Linear projection from 12 h for 26 million rows:
+- DB size: about 3.2 GB (rowid) resp. about 3.3 GB (WITHOUT ROWID), before vacuum.
+- Load at about 30,000 rows/s: about 15 minutes.
+- Retention of half (about 13 million rows): about 2 to 2.5 minutes.
+- Reader query: the 24-hour window then returns about 12,960 instead of 6,480 rows. With linear behavior the result would be about twice as expensive as in the 12-hour run. This corresponds to about 200 ms p50 for modernc and about 100 ms for ncruces under full load.
 
-Die Extrapolation ist grob. Sie ignoriert den Cache-Effekt (siehe unten).
+The extrapolation is rough. It ignores the cache effect (see below).
 
-### Cross-Kompilierung
+### Cross-compilation
 
-`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./...` für das Modul: **erfolgreich** mit beiden Treibern.
+`GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build ./...` for the module: **successful** with both drivers.
 
-## Beobachtungen und Überraschungen
+## Observations and surprises
 
-1. **Reihenfolge der DSN-Pragmas ist kritisch.** Setzt man `journal_mode(WAL)` vor `auto_vacuum(INCREMENTAL)`, bleibt bei `ncruces` `auto_vacuum=0` stehen, auch mit explizitem `PRAGMA auto_vacuum=…` danach. SQLite schreibt beim Wechsel auf WAL den Datei-Header, danach lässt sich der Modus nicht mehr ändern. `modernc` hat die andere Reihenfolge toleriert. Im Spike steht `auto_vacuum` deshalb vorne. Der Read-back-Selbsttest aus ADR 0004 hat genau diesen Fehler gefunden. Der Test ist also nötig.
+1. **Order of the DSN pragmas is critical.** If `journal_mode(WAL)` is set before `auto_vacuum(INCREMENTAL)`, `ncruces` keeps `auto_vacuum=0`, even with an explicit `PRAGMA auto_vacuum=…` afterwards. SQLite writes the file header when switching to WAL, and after that the mode can no longer be changed. `modernc` tolerated the other order. In the spike `auto_vacuum` therefore comes first. The read-back self-test from ADR 0004 found exactly this error. The test is therefore necessary.
 
-2. **`journal_size_limit` ist eine Verbindungseinstellung.** Auf den Lese-Verbindungen zeigt `PRAGMA journal_size_limit` den Wert `-1`. Der Selbsttest prüft diesen Wert deshalb nur auf dem Schreib-Handle.
+2. **`journal_size_limit` is a connection setting.** On the read connections, `PRAGMA journal_size_limit` shows the value `-1`. The self-test therefore checks this value only on the write handle.
 
-3. **WAL wächst stark unter überlappender Leserlast.** Mit acht Lesern ohne Pause wuchs die WAL-Datei auf 1,3 GB (modernc) bzw. 2,4 bis 4,1 GB (ncruces). Der Grund sind überlappende Lese-Snapshots. Der Checkpoint kann die WAL dann nicht auf Null zurücksetzen. Mit 100 ms Pause zwischen den Queries blieb die WAL bei 10 bis 13 MB. Das bestätigt die Warnung aus ADR 0004 vor WAL-Wachstum durch Lesetransaktionen. Die Gegenmaßnahme sind kurze Lesetransaktionen und Lücken zwischen Lesern, damit ein Checkpoint-TRUNCATE durchlaufen kann. Auf Produktionsseite gehört dazu eine Überwachung der WAL-Größe als Metrik.
+3. **WAL grows strongly under overlapping reader load.** With eight readers without pause, the WAL file grew to 1.3 GB (modernc) resp. 2.4 to 4.1 GB (ncruces). The reason is overlapping read snapshots. The checkpoint then cannot reset the WAL to zero. With a 100 ms pause between the queries, the WAL stayed at 10 to 13 MB. This confirms the warning from ADR 0004 about WAL growth caused by read transactions. The countermeasures are short read transactions and gaps between readers, so that a checkpoint TRUNCATE can complete. On the production side this includes monitoring the WAL size as a metric.
 
-4. **Der Insert-Durchsatz sinkt mit der DB-Größe.** Im Debug-Lauf sank er von rund 110.000 auf rund 36.000 Zeilen/s, während die Datenbank auf etwa 130 MB wuchs. Die Ursache ist vermutlich der Standard-Seiten-Cache (2 MB), den der Spike nicht erhöht hat. Die Vermutung ist nicht gemessen. Eine `cache_size`-Einstellung wäre der nächste Schritt, falls der Insert-Durchsatz kritisch wird.
+4. **Insert throughput falls with DB size.** In the debug run it dropped from about 110,000 to about 36,000 rows/s while the database grew to about 130 MB. The cause is probably the default page cache (2 MB), which the spike did not increase. This is not measured. A `cache_size` setting would be the next step if insert throughput becomes critical.
 
-5. **Leser verhalten sich nicht gleich.** Ohne Pause ist `ncruces` bei der Lesezeit etwa 1,8- bis 2-fach schneller (2 h: 10 ms gegen 18 ms p50; 12 h: 51 ms gegen 102 ms p50). Mit 100 ms Pause ist der Unterschied größer (3,8 ms gegen 18,2 ms p50).
+5. **Readers do not behave the same.** Without pause, `ncruces` is about 1.8 to 2 times faster on read time (2 h: 10 ms vs. 18 ms p50; 12 h: 51 ms vs. 102 ms p50). With a 100 ms pause the difference is larger (3.8 ms vs. 18.2 ms p50).
 
-6. **Einzelne Ausreißer.** Die maximale Transaktionsdauer in der Load-Phase lag bei mehreren Läufen zwischen rund 0,7 und 4,7 Sekunden (z. B. `modernc` rowid 12 h: 4.731 ms). Die p95-Werte sind stabil. Die Ausreißer sind nicht erklärt. Vermutlich stören Systemvorgänge den Notebook-Lauf. Ein Retention-Batch von `ncruces` rowid 2 h hatte max. 538 ms, also über dem 200-ms-Ziel. Im 12-h-Lauf und im Pausen-Lauf lag der Wert bei 90 bzw. 54 ms. Ein Einzelwert, nicht reproduziert.
+6. **Individual outliers.** The maximum transaction duration in the load phase was between about 0.7 and 4.7 seconds in several runs (e.g. `modernc` rowid 12 h: 4,731 ms). The p95 values are stable. The outliers are not explained. Presumably system processes disturb the notebook run. A retention batch of `ncruces` rowid 2 h had a max of 538 ms, which is above the 200 ms target. In the 12-hour run and the pause run the value was 90 and 54 ms respectively. A single value, not reproduced.
 
-7. **Der Retention-Ansatz hält das 200-ms-Ziel.** Im 12-h-Lauf lag der Batch-p95 zwischen 52 und 73 ms, das Maximum zwischen 65 und 133 ms. Die Löschung ist also für die Schreibsperre tragbar. Ohne `incremental_vacuum` bleibt die Datei dagegen bei voller Größe. Das Vakuum dauert nur 1,6 bis 2,5 s, gibt aber rund die Hälfte des Platzes frei.
+7. **The retention approach holds the 200 ms target.** In the 12-hour run the batch p95 was between 52 and 73 ms, the maximum between 65 and 133 ms. The deletion is therefore tolerable for the write lock. Without `incremental_vacuum`, by contrast, the file stays at full size. The vacuum takes only 1.6 to 2.5 s, but frees about half of the space.
 
-## Empfehlung
+## Recommendation
 
-**Treiber:** `modernc` beibehalten (ADR 0004). Die Schwelle von Faktor 2 wird nur teilweise erreicht. Die Bewertung:
+**Driver:** keep `modernc` (ADR 0004). The threshold of a factor of 2 is only partly reached. The assessment:
 
-- Insert-Durchsatz ohne Leser: zwischen 0,9- und 1,3-fach, also kein klarer Unterschied. Unter der Schwelle.
-- Retention: etwa gleich. Unter der Schwelle.
-- Größe: identisch.
-- Lesezeiten: 2-fach im 12-h-Lauf (p50 51 gegen 102 ms, p95 66 gegen 168 ms), 2,4-fach p95 mit 100-ms-Pause (13,2 gegen 31,1 ms) und 4,8-fach p50 mit Pause (3,8 gegen 18,2 ms). Das ist nahe an oder über der Schwelle.
-- Schreiben unter Vollast: rund 3-fach zugunsten von `ncruces` (37.685 gegen 12.708 Zeilen/s). Mit Pause gleich (31.147 gegen 33.376).
-- WAL-Wachstum unter Vollast: 2 bis 3-fach größer bei `ncruces`. Das ist ein Nachteil für `ncruces`.
+- Insert throughput without readers: between 0.9 and 1.3 times, so no clear difference. Below the threshold.
+- Retention: roughly equal. Below the threshold.
+- Size: identical.
+- Read times: 2 times in the 12-hour run (p50 51 vs. 102 ms, p95 66 vs. 168 ms), 2.4 times p95 with a 100 ms pause (13.2 vs. 31.1 ms) and 4.8 times p50 with pause (3.8 vs. 18.2 ms). This is close to or above the threshold.
+- Writing under full load: about 3 times in favor of `ncruces` (37,685 vs. 12,708 rows/s). With pause, equal (31,147 vs. 33,376).
+- WAL growth under full load: 2 to 3 times larger with `ncruces`. This is a disadvantage for `ncruces`.
 
-Die Lesevorteile von `ncruces` sind real. Sie sind aber nicht eindeutig und stammen aus Einzelläufen auf einem Notebook. Der WAL-Nachteil wiegt im Betrieb schwer. Ein Wechsel auf `ncruces` wäre nach ADR 0004 ein ergänzender ADR. Die Entscheidung liegt bei Projektinhaber. Empfehlung: `modernc` bleibt. Eine Wiederholung der Lesemessung auf einem stabileren Gerät wäre die Grundlage für einen späteren Wechsel.
+The read advantages of `ncruces` are real. However, they are not unambiguous and come from single runs on a notebook. The WAL disadvantage weighs heavily in operation. A switch to `ncruces` would, under ADR 0004, require a supplementary ADR. The decision lies with the project owner. Recommendation: `modernc` stays. A repetition of the read measurement on more stable hardware would be the basis for a later switch.
 
-**Tabellenvariante:** `rowid` (Standard). Die Dateigröße ist rund 5 % kleiner. Die Leser sind unter Vollast schneller (modernc 102 gegen 155 ms p50, ncruces 51 gegen 61 ms p50). Beim Insert und bei der Retention zeigt `WITHOUT ROWID` keinen konsistenten Vorteil. Der mögliche Vorteil von `WITHOUT ROWID` (clustered PK) greift vermutlich bei dieser Abfrage nicht, weil sie über `(monitor_id, ts_ms)` läuft und danach die Zeilen nachlädt.
+**Table variant:** `rowid` (default). The file size is about 5% smaller. Readers are faster under full load (modernc 102 vs. 155 ms p50, ncruces 51 vs. 61 ms p50). For insert and retention, `WITHOUT ROWID` shows no consistent advantage. The possible advantage of `WITHOUT ROWID` (clustered PK) presumably does not apply to this query, because it runs over `(monitor_id, ts_ms)` and then loads the rows.
 
-## Grenzen
+## Limits
 
-- Ein Lauf pro Konfiguration, keine Wiederholungen, keine Konfidenzintervalle. Die Schwankungen zwischen Läufen sind teils erheblich (z. B. Insert-Durchsatz 25 bis 39 k Zeilen/s).
-- Notebook, keine Server-Hardware. Hintergrundaktivität ist möglich.
-- 2 Tage nicht gefahren, Ergebnisse dafür sind lineare Extrapolationen.
-- Die Retention-Dauer misst die Transaktion inklusive Commit. Das entspricht der Schreibsperre, ist aber nicht die exakte interne Sperrdauer.
+- One run per configuration, no repetitions, no confidence intervals. The variation between runs is in part considerable (e.g. insert throughput 25 to 39 k rows/s).
+- Notebook, not server hardware. Background activity is possible.
+- 2 days not run; results for it are linear extrapolations.
+- The retention duration measures the transaction including commit. This corresponds to the write lock, but is not the exact internal lock duration.
 
-## Dateien
+## Files
 
-- `main.go`: Treiber-Setup, Pragma-Selbsttest, Messphasen, Summary-Tabelle (`-summarize`).
-- `bench.go`: Datengenerator, Schema, Insert, Lese- und Schreib-Last, Retention, Hilfsfunktionen.
-- `run_all.sh`: Die gesamte Messmatrix (ca. 25 Minuten).
-- `go.mod`, `go.sum`: Module `pulsequorum/spikes/sqlite`, Abhängigkeiten `modernc.org/sqlite v1.60.1`, `github.com/ncruces/go-sqlite3 v0.35.6`.
-- `results/*.json`, `results/*.log`: Rohdaten und Logs je Lauf.
-- `RESULTS.md`: Ergebnistabellen, generiert.
+- `main.go`: driver setup, pragma self-test, measurement phases, summary table (`-summarize`).
+- `bench.go`: data generator, schema, insert, read and write load, retention, helper functions.
+- `run_all.sh`: the entire measurement matrix (about 25 minutes).
+- `go.mod`, `go.sum`: module `pulsequorum/spikes/sqlite`, dependencies `modernc.org/sqlite v1.60.1`, `github.com/ncruces/go-sqlite3 v0.35.6`.
+- `results/*.json`, `results/*.log`: raw data and logs per run.
+- `RESULTS.md`: result tables, generated.
 
-Reproduzieren: `./run_all.sh` oder einzeln `CGO_ENABLED=0 go run . -driver=modernc -variant=rowid -rows=1080000 -think-ms=0 -conc-seconds=20`. Danach `go run . -summarize`.
+Reproduce: `./run_all.sh` or individually `CGO_ENABLED=0 go run . -driver=modernc -variant=rowid -rows=1080000 -think-ms=0 -conc-seconds=20`. Then `go run . -summarize`.

@@ -27,7 +27,7 @@ func init() {
 	register(Scenario{
 		ID:    "selftest",
 		Label: "SELFTEST",
-		Title: "Netzfehler-Werkzeuge pruefen (Isolate, Heal, Latency)",
+		Title: "Check network fault tools (Isolate, Heal, Latency)",
 		Run:   runSelftest,
 	})
 }

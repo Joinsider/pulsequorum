@@ -24,7 +24,7 @@ func init() {
 	register(Scenario{
 		ID:    "recovery",
 		Label: "RECOVERY",
-		Title: "Runbook Quorumverlust, admin recover und Admin-Passwort (ADR 0019)",
+		Title: "Runbook quorum loss, admin recover and admin password (ADR 0019)",
 		Run:   runRecovery,
 	})
 }

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 -- Copyright (C) 2026 The Pulsequorum Authors
 --
--- Consensus status changes, kept 30 days (Pflichtenheft 7.3). They are the
+-- Consensus status changes, kept 30 days (requirements 7.3). They are the
 -- source of the consensus uptime (FA-UPT-01); every voter computes the same
 -- rollups from them because they are replicated (FA-UPT-03).
 

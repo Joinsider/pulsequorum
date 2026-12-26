@@ -16,7 +16,7 @@ import (
 
 // minorityWriteLimit bounds one write through a survivor with all others up
 // or with a minority down. It is the expectation of this scenario, not a
-// requirement of the Pflichtenheft.
+// requirement of the requirements specification.
 const (
 	minorityWriteLimit = 5 * time.Second
 	pathMinority       = "/minority/"
@@ -49,7 +49,7 @@ func init() {
 	register(Scenario{
 		ID:    "minority",
 		Label: "MINORITY",
-		Title: "Minderheit fällt aus: Schreib-/Lesezugriff, Heartbeats, Konsistenz (NFA-REL-01, -04, -05)",
+		Title: "Minority fails: read/write access, heartbeats, consistency (NFA-REL-01, -04, -05)",
 		Run:   runMinority,
 	})
 }

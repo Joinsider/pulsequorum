@@ -26,7 +26,7 @@ import (
 )
 
 // statusHistoryRetention is how long consensus status changes are kept,
-// measured in command time (Pflichtenheft 7.3).
+// measured in command time (requirements 7.3).
 const statusHistoryRetention = 30 * 24 * time.Hour
 
 // dedupRetention is how long applied request IDs are remembered, measured in

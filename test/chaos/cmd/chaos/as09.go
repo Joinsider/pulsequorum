@@ -37,7 +37,7 @@ func init() {
 	register(Scenario{
 		ID:    "as09",
 		Label: "AS-09",
-		Title: "Rolling Update aller Voter auf neue Minor-Version",
+		Title: "Rolling update of all voters to a new minor version",
 		Run:   runAS09,
 	})
 }

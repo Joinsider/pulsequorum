@@ -24,7 +24,7 @@ func init() {
 	register(Scenario{
 		ID:    "partition",
 		Label: "PARTITION",
-		Title: "Leader isoliert (2|1): Mehrheit wählt neu, Minderheit schreibt nicht, Heilung ohne Duplikate",
+		Title: "Leader isolated (2|1): majority elects a new leader, minority does not write, healing without duplicates",
 		Run:   runPartition,
 	})
 }

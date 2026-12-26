@@ -27,13 +27,13 @@ func init() {
 	register(Scenario{
 		ID:    "replace",
 		Label: "REPLACE",
-		Title: "Knoten ersetzen und Datenverzeichnis löschen (FA-CLU-08)",
+		Title: "Replace node and delete data directory (FA-CLU-08)",
 		Run:   runReplace,
 	})
 }
 
 // runReplace checks the replacement of a node (FA-CLU-08, docs/operations/cluster.md
-// "Node ersetzen"). Voter 3 is stopped and its data is wiped. A join under the
+// "Replacing a node"). Voter 3 is stopped and its data is wiped. A join under the
 // same address must be refused while the old member is still listed. After
 // the old member is removed through a follower, a join with a new token gives
 // a new node ID. A copy of the old data directory must not be able to rejoin.

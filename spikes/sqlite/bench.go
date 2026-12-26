@@ -1,7 +1,7 @@
 package main
 
-// Benchmark-Kern: Setup nach ADR 0004, Datengenerator, Messphasen.
-// Wegwerf-Spike, keine Produktlogik.
+// Benchmark core: setup per ADR 0004, data generator, measurement phases.
+// Throwaway spike, no product logic.
 
 import (
 	"context"
@@ -21,9 +21,9 @@ const (
 	numMonitors     = 1000
 	numNodes        = 3
 	numTenants      = 20
-	intervalMs      = 20_000 // 20-s-Prüfintervall
+	intervalMs      = 20_000 // 20 s check interval
 	rowsPerInterval = numMonitors * numNodes
-	batchSize       = 500 // Insert-Batch: Zeilen pro Transaktion
+	batchSize       = 500 // Insert batch: rows per transaction
 	numReaders      = 8
 	deleteBatchSize = 5000
 	epochMs         = 1_800_000_000_000
@@ -35,7 +35,7 @@ const insertSQL = `INSERT INTO heartbeats
   (node_id, incarnation, seq, tenant_id, monitor_id, ts_ms, status, latency_ms, error_class, message)
   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING`
 
-// Erwartete Pragma-Werte nach dem Setup (Read-back, ADR 0004 / FA-NODE-06).
+// Expected pragma values after setup (read-back, ADR 0004 / FA-NODE-06).
 var expectedPragmas = map[string]string{
 	"journal_mode":       "wal",
 	"busy_timeout":       "5000",
@@ -96,7 +96,7 @@ func heartbeatsDDL(variant string) string {
 
 func createSchema(ctx context.Context, w *sql.DB, variant string) error {
 	stmts := []string{
-		"PRAGMA auto_vacuum = INCREMENTAL", // vor den Tabellen, ADR 0004
+		"PRAGMA auto_vacuum = INCREMENTAL", // before the tables, ADR 0004
 		heartbeatsDDL(variant),
 		"CREATE INDEX idx_hb_monitor_ts ON heartbeats (monitor_id, ts_ms)",
 		"CREATE INDEX idx_hb_ts ON heartbeats (ts_ms)",
@@ -116,7 +116,7 @@ func firstLine(s string) string {
 	return s
 }
 
-// readPragmas liest die Pragmas auf einer konkreten Verbindung zurück.
+// readPragmas reads the pragmas back on a specific connection.
 func readPragmas(ctx context.Context, c *sql.Conn) (map[string]string, error) {
 	out := make(map[string]string, len(expectedPragmas))
 	for p := range expectedPragmas {
@@ -129,8 +129,8 @@ func readPragmas(ctx context.Context, c *sql.Conn) (map[string]string, error) {
 	return out, nil
 }
 
-// checkPragmas vergleicht die Read-back-Werte. journal_size_limit ist eine
-// Verbindungseinstellung und wird nur auf dem Schreib-Handle geprueft.
+// checkPragmas compares the read-back values. journal_size_limit is a
+// connection setting and is checked only on the write handle.
 func checkPragmas(got map[string]string, reader bool) error {
 	var bad []string
 	for k, want := range expectedPragmas {
@@ -147,7 +147,7 @@ func checkPragmas(got map[string]string, reader bool) error {
 	return nil
 }
 
-// ---------- Datengenerator ----------
+// ---------- Data generator ----------
 
 type hb struct {
 	node, inc, tenant, monitor string
@@ -160,8 +160,8 @@ type generator struct {
 	nodes    [numNodes]string
 	monitors [numMonitors]string
 	tenants  [numMonitors]string
-	k        int64 // Prüfintervall-Index
-	n, m     int   // Cursor innerhalb des Intervalls: Knoten, Monitor
+	k        int64 // check interval index
+	n, m     int   // cursor within the interval: node, monitor
 }
 
 func newGenerator(seed int64) *generator {
@@ -176,9 +176,9 @@ func newGenerator(seed int64) *generator {
 	return g
 }
 
-// next liefert den nächsten Heartbeat in fester Reihenfolge:
-// Intervall -> Knoten -> Monitor. Jeder der 3 Knoten prüft jeden Monitor
-// alle 20 s (3000 Zeilen je Intervall, ~13 Mio./Tag).
+// next returns the next heartbeat in fixed order:
+// interval -> node -> monitor. Each of the 3 nodes checks each monitor
+// every 20 s (3,000 rows per interval, ~13 million/day).
 func (g *generator) next() hb {
 	h := hb{
 		node:    g.nodes[g.n],
@@ -218,10 +218,10 @@ func (g *generator) batch(buf []hb) []hb {
 	return buf
 }
 
-// ---------- Schreiben / Lesen ----------
+// ---------- Write / read ----------
 
 func insertBatch(ctx context.Context, w *sql.DB, rows []hb) error {
-	tx, err := w.BeginTx(ctx, nil) // _txlock=immediate aus dem DSN
+	tx, err := w.BeginTx(ctx, nil) // _txlock=immediate from the DSN
 	if err != nil {
 		return fmt.Errorf("begin: %w", err)
 	}
@@ -273,7 +273,7 @@ func isBusy(err error) bool {
 	return strings.Contains(s, "busy") || strings.Contains(s, "locked")
 }
 
-// ---------- Messphasen ----------
+// ---------- Measurement phases ----------
 
 type loadStats struct {
 	sec   float64
@@ -321,8 +321,8 @@ type concParams struct {
 	dbPath   string
 }
 
-// concurrentPhase: ein Schreiber fügt kontinuierlich neue Intervalle ein,
-// während numReaders Leser 24-h-Bereichsabfragen auf zufälligen Monitoren fahren.
+// concurrentPhase: one writer continuously inserts new intervals while
+// numReaders readers run 24-h range queries on random monitors.
 func concurrentPhase(ctx context.Context, p concParams) concStats {
 	var (
 		st    concStats
@@ -358,7 +358,7 @@ func concurrentPhase(ctx context.Context, p concParams) concStats {
 		go runConcurrentReader(ctx, p, int64(i+1), shared)
 	}
 
-	// WAL-Groesse waehrend der Last beobachten (Wachstum durch ueberlappende Leser).
+	// Observe the WAL size during the load (growth caused by overlapping readers).
 	sampleDone := make(chan struct{})
 	sampleExited := make(chan struct{})
 	go sampleConcurrentWAL(p.dbPath, sampleDone, sampleExited, &st)
@@ -419,7 +419,7 @@ func runConcurrentReader(ctx context.Context, p concParams, seed int64, sh concS
 		}
 		local = append(local, time.Since(t))
 		if p.think > 0 {
-			time.Sleep(p.think) // optionales Denkpause-Intervall pro Leser (nicht gemessen)
+			time.Sleep(p.think) // optional pause per reader between queries (not measured)
 		}
 	}
 	mu.Lock()
@@ -451,7 +451,7 @@ type retStats struct {
 	batchDur []time.Duration
 }
 
-// retention löscht in Batches à 5.000 Zeilen, jeweils in eigener Immediate-Transaktion.
+// retention deletes in batches of 5,000 rows, each in its own immediate transaction.
 func retention(ctx context.Context, w *sql.DB, variant string, cutoff int64) (retStats, error) {
 	var st retStats
 	if err := w.QueryRowContext(ctx, "SELECT COUNT(*) FROM heartbeats WHERE ts_ms < ?", cutoff).Scan(&st.toDelete); err != nil {

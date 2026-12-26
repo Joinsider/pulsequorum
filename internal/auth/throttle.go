@@ -10,8 +10,8 @@ import (
 
 // Throttle slows down password guessing per account and per IP (FA-AUTH-04,
 // PF-33). From the Free-th failure on, every failure imposes a wait that
-// doubles from Base up to Max (ADR 0008: "5 Fehlversuche → progressive
-// Verzögerung"). Failures are forgotten after Max without a new failure.
+// doubles from Base up to Max (ADR 0008: "5 failed attempts → progressive
+// delay"). Failures are forgotten after Max without a new failure.
 // State is per node; in a cluster an attacker gains at most a factor of the
 // number of voters.
 type Throttle struct {

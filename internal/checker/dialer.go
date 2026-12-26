@@ -92,7 +92,7 @@ func normalize(ip netip.Addr) netip.Addr {
 
 // BlockPrivate denies loopback, private, link-local (including cloud metadata
 // at 169.254.169.254), CGNAT, multicast, reserved and the IPv6 forms that embed
-// IPv4 addresses (Pflichtenheft FA-SEC-SSRF).
+// IPv4 addresses (requirements FA-SEC-SSRF).
 type BlockPrivate struct{}
 
 var blockedPrefixes = func() []struct {

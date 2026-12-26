@@ -25,7 +25,7 @@ func init() {
 	register(Scenario{
 		ID:    "as02",
 		Label: "AS-02",
-		Title: "Zwei weitere Voter beitreten lassen",
+		Title: "Let two more voters join",
 		Run:   runAS02,
 	})
 }

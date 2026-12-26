@@ -50,7 +50,7 @@ type Retention struct {
 	Daily  time.Duration
 }
 
-// DefaultRetention follows Pflichtenheft 7.3.
+// DefaultRetention follows requirements 7.3.
 var DefaultRetention = Retention{Raw: 30 * 24 * time.Hour, Hourly: 365 * 24 * time.Hour}
 
 // JobOptions configure a Job.

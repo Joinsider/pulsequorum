@@ -38,7 +38,7 @@ func init() {
 	register(Scenario{
 		ID:    "as04",
 		Label: "AS-04",
-		Title: "Partition 2|1, Ziel fällt aus: Mehrheit bestätigt, Minderheit unbestätigt, Heilung ohne Duplikate",
+		Title: "Partition 2|1, target fails: majority confirms, minority unconfirmed, healing without duplicates",
 		Run:   runAS04,
 	})
 	// Variant with bundling off: the voters get ALERT_BUNDLE_WINDOW=0s, so
@@ -46,7 +46,7 @@ func init() {
 	register(Scenario{
 		ID:    "as04nb",
 		Label: "AS-04 (ALERT_BUNDLE_WINDOW=0s)",
-		Title: "Wie AS-04, Alert-Bündelung aus (ALERT_BUNDLE_WINDOW=0s, ADR 0023)",
+		Title: "As AS-04, alert bundling off (ALERT_BUNDLE_WINDOW=0s, ADR 0023)",
 		Run: func(ctx context.Context, env *Env) error {
 			env.Cfg.AlertBundleWindow = "0s"
 			return runAS04(ctx, env)

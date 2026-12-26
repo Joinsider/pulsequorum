@@ -23,7 +23,7 @@ func init() {
 	register(Scenario{
 		ID:    "as03",
 		Label: "AS-03",
-		Title: "Leader beenden: Failover, genau ein DOWN und ein UP je Monitor",
+		Title: "Terminate leader: failover, exactly one DOWN and one UP per monitor",
 		Run:   runAS03,
 	})
 }

@@ -57,7 +57,7 @@
     },
     {
       "clientId": "pulsequorum-cli",
-      "name": "Pulsequorum CLI (nur Entwicklung, Password Grant)",
+      "name": "Pulsequorum CLI (development only, password grant)",
       "enabled": true,
       "publicClient": true,
       "secret": null,

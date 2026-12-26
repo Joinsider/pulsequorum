@@ -3,7 +3,7 @@
 
 // Command chaos runs container-based cluster scenarios (AP-2.9): it starts
 // Pulsequorum voters with podman or docker, adds and removes nodes, injects
-// network faults and checks the behaviour against the Pflichtenheft.
+// network faults and checks the behaviour against the requirements specification.
 //
 // Usage (from the repository root):
 //

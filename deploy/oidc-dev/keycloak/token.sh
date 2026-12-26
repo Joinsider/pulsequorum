@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Gibt ein Access-Token eines Testnutzers auf stdout aus (Password Grant mit pulsequorum-cli).
-# Nur fuer Entwicklungsskripte. Passwoerter kommen aus .generated/credentials.env und werden nie ausgegeben.
+# Prints an access token of a test user to stdout (password grant with pulsequorum-cli).
+# Only for development scripts. Passwords come from .generated/credentials.env and are never printed.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,14 +17,14 @@ case "$user" in
   *) usage ;;
 esac
 
-[[ -f "$CRED" ]] || { echo "token.sh: $CRED fehlt, zuerst setup.sh ausfuehren" >&2; exit 1; }
+[[ -f "$CRED" ]] || { echo "token.sh: $CRED is missing, run setup.sh first" >&2; exit 1; }
 
 set -a
 # shellcheck disable=SC1090
 source "$CRED"
 set +a
 password="${!var:-}"
-[[ -n "$password" ]] || { echo "token.sh: kein Passwort fuer $user in $CRED" >&2; exit 1; }
+[[ -n "$password" ]] || { echo "token.sh: no password for $user in $CRED" >&2; exit 1; }
 
 resp="$(curl -sS -X POST "$TOKEN_URL" \
   --data-urlencode "grant_type=password" \
