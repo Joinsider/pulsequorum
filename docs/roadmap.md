@@ -13,7 +13,7 @@ Arbeitsgrundlage für die Umsetzung. Anforderungen: [Pflichtenheft](pflichtenhef
 | | |
 |---|---|
 | **Aktive Phase** | P5 – Reichweite (P1 bis P4 abgenommen; AP-0.9/0.10 in AP-5.0 aufgegangen) |
-| **Wartet auf Projektinhaber** | Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6; F1–F5 entschieden); Frage aus AP-5.3: 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholen? |
+| **Wartet auf Projektinhaber** | ADR 0045 (Push-Monitore) und ADR 0046 (Statusseiten) prüfen; Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6; F1–F5 entschieden); Frage aus AP-5.3: 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholen? |
 | **Nächster Schritt (Claude)** | AP-5.5b: Runbook der CA-Rotation gegen einen Compose-Cluster testen (Branch `feat/AP5.5b-ca-rotation`); AP-5.5a fertig auf Branch `feat/AP5.5a-backup-format` (PR #68); parallel AP-5.0 bis zum ersten Release `v0.0.1` |
 
 ---
@@ -141,8 +141,8 @@ ADRs 0034–0040 vorgeschlagen am 2026-11-19; 0035–0040 am 2026-11-20 akzeptie
 
 | AP | Inhalt | Status |
 |----|--------|--------|
-| AP-6.1 | Statusseiten pro Mandant | ⬜ |
-| AP-6.2 | Push-/Heartbeat-Monitore | ⬜ |
+| AP-6.1 | Statusseiten pro Mandant (FA-STP-01) | blockiert (ADR 0046, Proposed) |
+| AP-6.2 | Push-/Heartbeat-Monitore | blockiert (ADR 0045, Proposed) |
 | AP-6.3 | Weitere Typen (Zertifikats-/Domain-Ablauf, gRPC-Health, SMTP/IMAP, DB, MQTT) | ⬜ |
 | AP-6.4 | Node-Labels, Proxy pro Monitor, Gruppen-Monitore | ⬜ |
 | AP-6.5 | Client-Zertifikate (mTLS) für HTTP-Monitore (FA-CHK-16), ADR 0042 akzeptiert am 2026-11-21: PEM-Upload im Editor, Senden nur auf Anforderung und nur an den Host der URL, Ablaufwarnung, Gate über die Node-Capability `http-client-cert` | ✅ |

@@ -1,0 +1,108 @@
+# ADR 0046: Öffentliche Statusseiten pro Mandant
+
+|                 |                                                             |
+|-----------------|-------------------------------------------------------------|
+| **Status**      | Proposed                                                    |
+| **Datum**       | 2026-12-26                                                  |
+| **Entscheider** | Projektinhaber                                              |
+| **Bezug**       | FA-STP-01, FA-TEN-04, Z-K-01, E14, AP-6.1, ADR 0012, ADR 0018, ADR 0029, ADR 0036, ADR 0038 |
+
+## Kontext
+
+Ein Mandant soll seinen Kunden den Zustand ausgewählter Dienste zeigen können, ohne Anmeldung. FA-STP-01 nennt
+Monitore, Gruppen, Incidents und eine eigene Domain. Das Limit „Statusseiten“ steht schon in den Plänen (FA-TEN-04).
+
+Statusseiten sind der erste Weg, auf dem Daten eines Mandanten **ohne Anmeldung** herausgehen. Heute sind nur Zustand
+des Nodes und Knotenliste öffentlich. Monitor-Konfigurationen enthalten Ziele, interne Hostnamen und Fehlermeldungen,
+die nicht nach außen gehören. Außerdem steigt die Last genau dann, wenn etwas ausgefallen ist.
+
+## Optionen
+
+### Frage 1: Was wird veröffentlicht?
+
+**1A Monitor-Daten mit ausgeblendeten Feldern**
+
+- Vorteile: Wenig neuer Code.
+- Nachteile: Jedes neue Feld ist zunächst öffentlich. Ein vergessenes Feld ist ein Datenleck.
+
+**1B Eigene öffentliche Typen, nur ausdrücklich eingetragene Angaben**
+
+- Vorteile: Nichts wird versehentlich öffentlich. Der Mandant vergibt je Eintrag einen öffentlichen Namen.
+- Nachteile: Eigener Vertrag und eigene Abbildung.
+
+### Frage 2: Auslieferung
+
+**2A Route in der bestehenden SPA (`/status/<slug>`)**
+
+- Vorteile: Ein Build, vorhandene Übersetzungen und Komponenten.
+- Nachteile: Lädt die Hülle der Verwaltungsoberfläche; ohne JavaScript bleibt die Seite leer.
+
+**2B Vom Backend gerendertes HTML ohne JavaScript (`html/template`)**
+
+- Vorteile: Klein, schnell, gut zwischenzuspeichern, strenge CSP (`script-src 'none'`), lesbar für Suchmaschinen und
+  Screenreader.
+- Nachteile: Zweite Darstellungstechnik neben Angular, Übersetzungen im Go-Code.
+
+### Frage 3: Eigene Domain
+
+**3A Nicht in der ersten Stufe**
+
+- Vorteile: Keine Zertifikats- und Besitzprüfung nötig.
+- Nachteile: Die Seite liegt unter der Domain der Plattform.
+
+**3B Zuordnung über den `Host`-Header, TLS am Reverse-Proxy des Betreibers**
+
+- Vorteile: Eigene Domain ohne ACME im Produkt.
+- Nachteile: Ohne Nachweis des Besitzes kann ein Mandant die Domain eines anderen eintragen.
+
+**3C Wie 3B mit Nachweis per DNS-TXT-Eintrag**
+
+- Vorteile: Verhindert fremde Domains.
+- Nachteile: Zusätzlicher Ablauf und wiederkehrende Prüfung.
+
+## Entscheidung
+
+Vorgeschlagen: **1B, 2B, 3A**, danach 3C als zweite Stufe.
+
+1. **Modell.** Eine Statusseite gehört einem Mandanten und hat Slug, Titel, Beschreibung, Sprache (`de`, `en`),
+   Veröffentlicht ja/nein und geordnete Gruppen. Jede Gruppe enthält Einträge mit Monitor-ID und öffentlichem Namen.
+2. **Slug** ist clusterweit eindeutig, 3 bis 63 Zeichen aus `a-z`, `0-9` und `-`. Eine unveröffentlichte, unbekannte oder
+   zu einem gesperrten Mandanten gehörende Seite liefert dieselbe 404-Antwort.
+3. **Öffentliche Angaben je Eintrag:** Name, Zustand, Uptime für 24 h, 7 und 30 Tage und ein Balken je Tag für 90 Tage.
+   Der Zustand wird auf `betriebsbereit`, `eingeschränkt`, `ausgefallen`, `Wartung` und `unbekannt` abgebildet. PENDING
+   erscheint als betriebsbereit, weil der Ausfall noch nicht bestätigt ist. Nie öffentlich sind Ziel, Typ,
+   Fehlermeldung, Fehlerklasse, Node-Namen, Monitor-ID und Mandant.
+4. **Incidents** erscheinen mit Beginn, Ende und betroffenem Eintrag, ohne Ursache. Freitexte des Mandanten zu einem
+   Incident sind eine spätere Erweiterung.
+5. **Auslieferung** unter `GET /status/{slug}` als HTML und `GET /api/v1/public/status/{slug}` als JSON. Beide nutzen
+   denselben öffentlichen Typ. Ein Test vergleicht die JSON-Felder mit einer festen Liste.
+6. **Last.** Jeder Voter hält das Ergebnis 30 s im Speicher und berechnet es je Seite nur einmal gleichzeitig.
+   `Cache-Control: public, max-age=30`, dazu das Rate-Limit der öffentlichen Endpunkte. Die Seite braucht kein Quorum
+   und zeigt bei veraltetem Stand einen Hinweis.
+7. **Rechte.** Anlegen und Ändern wie bei Monitoren, Veröffentlichen nur `tenant-admin`. Beides steht im Audit-Log.
+8. **Daten.** Tabelle `status_pages` mit dem Dokument als JSON, Befehle `PutStatusPage` und `DeleteStatusPage` in der
+   nächsten freien Befehlsstufe. Wird ein Monitor gelöscht, entfallen seine Einträge beim Lesen. Im Backup enthalten.
+
+### Offene Fragen an den Projektinhaber
+
+- **F1:** HTML vom Backend (Vorschlag 2B) oder Route in der SPA (2A)?
+- **F2:** Eigene Domain erst in der zweiten Stufe (Vorschlag)?
+- **F3:** Soll es Seiten mit Passwort geben? Vorschlag: nein, in der ersten Stufe nur öffentlich oder nicht
+  veröffentlicht.
+- **F4:** Sollen Incidents automatisch erscheinen (Vorschlag) oder erst nach Freigabe durch den Mandanten?
+
+## Konsequenzen
+
+- Positiv: Kunden des Mandanten sehen den Zustand ohne Konto. Die Trennung von internen und öffentlichen Daten steht im
+  Typsystem und wird getestet.
+- Negativ / Risiken: Neue Angriffsfläche ohne Anmeldung. HTML aus Mandantentexten verlangt konsequentes Escaping
+  (`html/template`, CSP ohne Skripte). Ist der Cluster selbst ausgefallen, ist auch die Statusseite weg; wer das
+  vermeiden will, betreibt die Voter an getrennten Standorten.
+- Folgearbeiten: Hauptagent: öffentlicher Typ, Veröffentlichungs- und Mandantenprüfung, CSP. Haiku-Agenten: Store,
+  Befehle, Vorlage, Editor in Angular, Doku.
+
+## Approval
+
+| Datum      | Status   | Durch  | Anmerkung |
+|------------|----------|--------|-----------|
+| 2026-12-26 | Proposed | Claude |           |
