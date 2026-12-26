@@ -120,7 +120,8 @@
   color: var(--status-up);
 }
 
-.chip--unconfirmed {
+.chip--unconfirmed,
+.chip--restored {
   color: var(--status-degraded);
 }
 

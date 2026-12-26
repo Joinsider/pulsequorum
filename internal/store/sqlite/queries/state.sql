@@ -247,8 +247,8 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND monitor_id = sqlc.arg(monitor_id);
 
 -- name: InsertIncident :exec
 -- resolved_ms is 0 for an open incident; a re-evaluated gap is stored closed.
-INSERT INTO incidents (tenant_id, id, monitor_id, started_ms, resolved_ms, cause, error_class, affected_nodes_json, confirmed, reevaluated)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+INSERT INTO incidents (tenant_id, id, monitor_id, started_ms, resolved_ms, cause, error_class, affected_nodes_json, confirmed, reevaluated, restored)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 
 -- name: ResolveIncident :execrows
 UPDATE incidents SET resolved_ms = sqlc.arg(resolved_ms)

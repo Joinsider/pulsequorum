@@ -83,6 +83,7 @@ type Incident struct {
 	AffectedNodesJson string
 	Confirmed         int64
 	Reevaluated       int64
+	Restored          int64
 }
 
 type IssuedCert struct {

@@ -213,8 +213,8 @@ func srcSeed(t *testing.T, db *sql.DB) {
 			created_by_kind, created_by_id, created_by_name)
 			VALUES ('tok-1', 't-a', 'tenant', 'ci', 'viewer', 'hash-tok-1', 80, 900, 'user', 'u-1', 'alice')`,
 		`INSERT INTO incidents (tenant_id, id, monitor_id, started_ms, resolved_ms, cause, error_class,
-			affected_nodes_json, confirmed, reevaluated)
-			VALUES ('t-a', 'inc-1', 'm-1', 90, 95, 'timeout', 'net', '["n1"]', 1, 0)`,
+			affected_nodes_json, confirmed, reevaluated, restored)
+			VALUES ('t-a', 'inc-1', 'm-1', 90, 95, 'timeout', 'net', '["n1"]', 1, 0, 1)`,
 		`INSERT INTO monitor_status_history (tenant_id, monitor_id, since_ms, status)
 			VALUES ('t-a', 'm-1', 100, 'down')`,
 		`INSERT INTO audit_log (raft_index, sub, at_ms, tenant_id, actor_kind, actor_id, actor_name, action,

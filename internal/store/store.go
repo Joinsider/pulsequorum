@@ -413,6 +413,10 @@ type Incident struct {
 	// Reevaluated is true for an incident added to a gap in the history after
 	// the quorum returned (FA-UPT-07, ADR 0024). It never caused a notification.
 	Reevaluated bool
+	// Restored is true for an incident that was open in a backup and was closed
+	// at the backup time when the backup was restored (ADR 0038). ResolvedMs is
+	// then the backup time, not an observed recovery.
+	Restored bool
 }
 
 // Verdicts of an unconfirmed alert, judged by the leader after the quorum

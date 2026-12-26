@@ -92,7 +92,7 @@ var restoreColumns = map[string][]string{
 	"api_tokens": {"id", "tenant_id", "scope", "name", "role", "secret_hash", "created_ms",
 		"expires_ms", "created_by_kind", "created_by_id", "created_by_name"},
 	"incidents": {"tenant_id", "id", "monitor_id", "started_ms", "resolved_ms", "cause",
-		"error_class", "affected_nodes_json", "confirmed", "reevaluated"},
+		"error_class", "affected_nodes_json", "confirmed", "reevaluated", "restored"},
 	"monitor_status_history": {"tenant_id", "monitor_id", "since_ms", "status"},
 	"audit_log": {"raft_index", "sub", "at_ms", "tenant_id", "actor_kind", "actor_id",
 		"actor_name", "action", "object_kind", "object_id", "request_id"},
@@ -240,7 +240,7 @@ func (t *SQLiteTarget) Put(ctx context.Context, typ string, rec any) error {
 			return err
 		}
 		return t.written(typ, t.insert(ctx, "incidents", v.TenantID, v.ID, v.MonitorID, v.StartedMs,
-			v.ResolvedMs, v.Cause, v.ErrorClass, v.AffectedNodesJSON, v.Confirmed, v.Reevaluated))
+			v.ResolvedMs, v.Cause, v.ErrorClass, v.AffectedNodesJSON, v.Confirmed, v.Reevaluated, v.Restored))
 	case TypeStatusHistory:
 		v, err := recordAs[StatusHistory](typ, rec)
 		if err != nil {
@@ -260,12 +260,15 @@ func (t *SQLiteTarget) Put(ctx context.Context, typ string, rec any) error {
 
 // Finish runs after the whole backup was verified. It closes the incidents
 // that were open at the cutoff, because the copy cannot tell whether their
-// outage still lasted. The table has no flag column for it: the restore is
-// marked by the fsm_meta row written here and by the backup.restore audit
-// entry (ADR 0038, 4). Monitor states are not restored; they are rebuilt.
+// outage still lasted. Each of them is marked restored (incidents.restored), so
+// that its end is shown as the backup time and not as an observed recovery.
+// Incidents that were already closed in the backup keep their own flag value.
+// The fsm_meta row written here and the backup.restore audit entry mark the
+// restore as a whole (ADR 0038, 4). Monitor states are not restored; they are
+// rebuilt.
 func (t *SQLiteTarget) Finish(ctx context.Context, h Header) error {
 	if _, err := t.tx.ExecContext(ctx,
-		`UPDATE incidents SET resolved_ms = MAX(started_ms, ?) WHERE resolved_ms = 0`,
+		`UPDATE incidents SET resolved_ms = MAX(started_ms, ?), restored = 1 WHERE resolved_ms = 0`,
 		h.Scope.CutoffMs); err != nil {
 		return fmt.Errorf("backup: close open incidents: %w", err)
 	}

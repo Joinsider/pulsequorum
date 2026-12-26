@@ -184,11 +184,11 @@ func (s *SQLiteSource) Each(ctx context.Context, typ string, fn func(d any) erro
 			})
 	case TypeIncident:
 		return stateEachRows(ctx, s.db, `SELECT tenant_id, id, monitor_id, started_ms, resolved_ms, cause,
-			error_class, affected_nodes_json, confirmed, reevaluated FROM incidents ORDER BY tenant_id, id`, fn,
+			error_class, affected_nodes_json, confirmed, reevaluated, restored FROM incidents ORDER BY tenant_id, id`, fn,
 			func(r *sql.Rows) (Incident, error) {
 				var v Incident
 				err := r.Scan(&v.TenantID, &v.ID, &v.MonitorID, &v.StartedMs, &v.ResolvedMs, &v.Cause,
-					&v.ErrorClass, &v.AffectedNodesJSON, &v.Confirmed, &v.Reevaluated)
+					&v.ErrorClass, &v.AffectedNodesJSON, &v.Confirmed, &v.Reevaluated, &v.Restored)
 				return v, err
 			})
 	case TypeStatusHistory:

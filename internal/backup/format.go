@@ -18,8 +18,11 @@ import (
 // FormatName and FormatVersion identify the backup format (ADR 0038). The
 // NDJSON stream is: one header line, one line per record in TypeOrder, and a
 // trailer line that carries the record counts and the SHA-256 over all
-// previous lines. Version 2 added the push_monitor record type (ADR 0045), so
-// a reader accepts minFormatVersion..FormatVersion and a writer writes 2.
+// previous lines. Version 2 added the push_monitor record type (ADR 0045) and
+// the incident field restored (ADR 0038). Version 2 is not released yet, so the
+// field did not get a version of its own: a version 1 incident record has no
+// such key and decodes to restored=false. A reader accepts
+// minFormatVersion..FormatVersion and a writer writes 2.
 const (
 	FormatName    = "pulsequorum-backup"
 	FormatVersion = 2

@@ -306,6 +306,11 @@ func fingerprint(ctx context.Context, tx *sql.Tx) (string, error) {
 			skip = nodeSkipColumns(level)
 		case t.name == "cluster_ca" && level < caRotationCommandLevel:
 			skip = map[string]bool{"state": true, "activated_ms": true, "emergency": true, "manual": true}
+		case t.name == "incidents" && level < pushCommandLevel:
+			// incidents.restored (ADR 0038) has no command level of its own: only a
+			// restore writes it, and it ships in the release of level 14 together
+			// with the push monitors. Voters of older releases lack the column.
+			skip = map[string]bool{"restored": true}
 		}
 		if err := hashTable(ctx, tx, h, t.name, t.orderBy, skip); err != nil {
 			return "", fmt.Errorf("fingerprint %s: %w", t.name, err)

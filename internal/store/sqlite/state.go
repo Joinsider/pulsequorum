@@ -601,6 +601,7 @@ func (t *stateTx) OpenIncident(ctx context.Context, inc store.Incident) error {
 		AffectedNodesJson: string(affected),
 		Confirmed:         boolToInt(inc.Confirmed),
 		Reevaluated:       boolToInt(inc.Reevaluated),
+		Restored:          boolToInt(inc.Restored),
 	}))
 }
 
@@ -633,6 +634,7 @@ func incidentFromRow(r statedb.Incident, monitorName string) (store.Incident, er
 		AffectedNodes: nodes,
 		Confirmed:     r.Confirmed != 0,
 		Reevaluated:   r.Reevaluated != 0,
+		Restored:      r.Restored != 0,
 	}, nil
 }
 

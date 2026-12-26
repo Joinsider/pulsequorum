@@ -365,6 +365,28 @@ func TestDecode(t *testing.T) {
 	}
 }
 
+// TestDecodeIncidentRestoredDefault covers the restored field of an incident
+// (ADR 0038): a version 1 record has no such key and decodes to false.
+func TestDecodeIncidentRestoredDefault(t *testing.T) {
+	without := `{"tenant_id":"t-a","id":"i-1","monitor_id":"m-1","started_ms":1,"resolved_ms":2,"cause":"",` +
+		`"error_class":"","affected_nodes_json":"[]","confirmed":true,"reevaluated":false}`
+	got, err := Decode[Incident](Record{Type: TypeIncident, Version: 1, Data: json.RawMessage(without)})
+	if err != nil {
+		t.Fatalf("decode without restored: %v", err)
+	}
+	if got.Restored {
+		t.Errorf("restored = true for a record without the key")
+	}
+	with := strings.Replace(without, `"reevaluated":false}`, `"reevaluated":false,"restored":true}`, 1)
+	got, err = Decode[Incident](Record{Type: TypeIncident, Version: 1, Data: json.RawMessage(with)})
+	if err != nil {
+		t.Fatalf("decode with restored: %v", err)
+	}
+	if !got.Restored {
+		t.Errorf("restored = false for a record with restored true")
+	}
+}
+
 func TestTypeTables(t *testing.T) {
 	if len(TypeOrder) != len(TypeVersions) {
 		t.Fatalf("TypeOrder has %d types, TypeVersions %d", len(TypeOrder), len(TypeVersions))

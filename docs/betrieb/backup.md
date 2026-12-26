@@ -159,7 +159,7 @@ Der Server:
 5. schreibt den Audit-Eintrag `backup.restore`,
 6. importiert auf dem Leader die Messdaten, falls das Backup welche enthält (Abschnitt 6).
 
-Offene Incidents werden auf den Stichtag `cutoff_ms` des Backups geschlossen. Monitore starten in `pending`. Die CLI endet mit `restored backup <id> from …` und den nächsten Schritten.
+Offene Incidents werden auf den Stichtag `cutoff_ms` des Backups geschlossen und in der Oberfläche als „Beim Restore geschlossen“ gekennzeichnet (API-Feld `restored`), denn ihr tatsächliches Ende ist unbekannt. Monitore starten in `pending`. Die CLI endet mit `restored backup <id> from …` und den nächsten Schritten.
 
 **4. Prüfen.** Anmelden als Administrator (die Passwörter stammen aus dem Backup), dann in der Node-Liste (`GET /api/v1/admin/nodes`) prüfen, dass nur dieser Node Mitglied ist. Stichproben: Mandanten, Monitore, Kanäle, Audit-Log.
 

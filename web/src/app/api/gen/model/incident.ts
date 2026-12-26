@@ -27,4 +27,6 @@ export interface Incident {
   confirmed?: boolean;
   /** true if the incident was added to a gap in the history after the quorum returned (FA-UPT-07, ADR 0024) */
   reevaluated?: boolean;
+  /** true if the incident was open in a backup and closed at the backup time when it was restored (ADR 0038); the actual end is unknown */
+  restored?: boolean;
 }

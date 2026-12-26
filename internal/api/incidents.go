@@ -97,6 +97,7 @@ func toAPIIncident(inc store.Incident) gen.Incident {
 		AffectedNodes: &nodes,
 		Confirmed:     &inc.Confirmed,
 		Reevaluated:   &inc.Reevaluated,
+		Restored:      &inc.Restored,
 	}
 	if inc.ResolvedMs != 0 {
 		at := time.UnixMilli(inc.ResolvedMs).UTC()

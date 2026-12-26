@@ -82,6 +82,14 @@ describe('IncidentDetailPage', () => {
     expect(content).toContain(ID);
   });
 
+  it('marks a restored incident only when the flag is set', () => {
+    const { fixture } = setup(of(INCIDENT));
+    expect(text(fixture)).not.toContain('incidents.chip.restored');
+    TestBed.resetTestingModule();
+    const { fixture: restored } = setup(of({ ...INCIDENT, restored: true }));
+    expect(text(restored)).toContain('incidents.chip.restored');
+  });
+
   it('shows the not-found message for a 404', () => {
     const { fixture } = setup(
       throwError(
