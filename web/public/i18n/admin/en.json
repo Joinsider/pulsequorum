@@ -124,7 +124,35 @@
       "notMember": "This node is not a member of the cluster.",
       "conflict": "The cluster refused the change because of its current state."
     },
-    "backup": "Create backup"
+    "backup": "Create backup",
+    "ca": {
+      "title": "Cluster CA",
+      "phaseLabel": "Phase",
+      "phase": {
+        "none": "No rotation is running.",
+        "trust": "Rotation in progress: the new CA is trusted, the old CA still signs.",
+        "issue": "Rotation in progress: the new CA signs, the old CA is still trusted.",
+        "abort": "Rotation aborted: the old CA signs again until the new CA is removed."
+      },
+      "since": "Since {{ when }}",
+      "emergency": "Emergency rotation: the CA key has leaked.",
+      "manual": "Manual steps: each phase waits for a command.",
+      "casTitle": "CAs",
+      "state": {
+        "active": "Active",
+        "next": "Next",
+        "previous": "Previous"
+      },
+      "expires": "Expires",
+      "pendingTitle": "Nodes that have not followed yet",
+      "pendingNone": "Every node has followed.",
+      "reachable": "reachable",
+      "unreachable": "unreachable",
+      "signedBy": "Signed by",
+      "signedByUnknown": "Signing CA unknown",
+      "blockersTitle": "Blockers of the next step",
+      "hint": "Rotations are started and advanced only on a voter, with the command below. This view is read-only."
+    }
   },
   "alerts": {
     "title": "Active system alerts",

@@ -9,7 +9,7 @@ import { TranslocoTestingModule } from '@jsverse/transloco';
 import { of, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClusterService } from '../../api/gen/endpoints/cluster/cluster.service';
-import { ClusterNode, ClusterNodeList } from '../../api/gen/model';
+import { ClusterCAStatus, ClusterNode, ClusterNodeList } from '../../api/gen/model';
 import { JoinTokenDialog } from './join-token-dialog';
 import { ClusterPage } from './cluster-page';
 import { RemoveNodeDialog } from './remove-node-dialog';
@@ -58,6 +58,16 @@ const NODES: ClusterNode[] = [
   },
 ];
 
+/** The CA section is loaded by the page as well; without a rotation it shows nothing extra. */
+const CA_STATUS: ClusterCAStatus = {
+  phase: 'none',
+  emergency: false,
+  manual: false,
+  cas: [],
+  nodes: [],
+  blockers: [],
+};
+
 function listOf(nodes: ClusterNode[]): ClusterNodeList {
   return { nodes, leaderId: 'n-leader-0000000000', warnings: [] };
 }
@@ -78,6 +88,7 @@ describe('ClusterPage', () => {
   let fixture: ComponentFixture<ClusterPage> | undefined;
   let api: {
     listClusterNodes: ReturnType<typeof vi.fn>;
+    getClusterCA: ReturnType<typeof vi.fn>;
     removeClusterNode: ReturnType<typeof vi.fn>;
   };
   let dialogAnswers: unknown[];
@@ -91,6 +102,7 @@ describe('ClusterPage', () => {
     calls = [];
     api = {
       listClusterNodes: vi.fn(() => of(listOf(NODES))),
+      getClusterCA: vi.fn(() => of(CA_STATUS)),
       removeClusterNode: vi.fn(() => {
         calls.push('remove');
         return of({ votersLeft: 2 });

@@ -947,3 +947,7 @@ func (a clusterAdmin) Members() ([]cluster.Member, uint64, error) { return a.hos
 func (a clusterAdmin) Leader() (address, id string) { return a.host.Node.Leader() }
 
 func (a clusterAdmin) ID() string { return a.host.Node.ID() }
+
+func (a clusterAdmin) CARotation(ctx context.Context) (*pb.RotateCAResponse, error) {
+	return a.host.CARotator.View(ctx)
+}
