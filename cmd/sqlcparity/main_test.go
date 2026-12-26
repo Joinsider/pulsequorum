@@ -4,6 +4,9 @@
 package main
 
 import (
+	"bytes"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -88,5 +91,52 @@ func TestParseNames(t *testing.T) {
 	}
 	if err := parseNames(strings.NewReader("-- name: X :one\n-- name: X :one\n"), "b.sql", names{}); err == nil {
 		t.Error("duplicate query name accepted")
+	}
+}
+
+func TestRun(t *testing.T) {
+	const tenant = "-- name: GetTenant :one\nSELECT 1;\n"
+	tests := []struct {
+		name       string
+		postgres   string // "" = no directory
+		exceptions string
+		args       []string
+		code       int
+		output     string
+	}{
+		{name: "no postgres queries yet", code: 0, output: "skipping"},
+		{name: "matching", postgres: tenant, exceptions: "Vacuum\n", code: 0, output: "2 sqlite and 1 postgres queries match"},
+		{name: "difference", postgres: tenant, exceptions: "# none\n", code: 1, output: "Vacuum: only in sqlite"},
+		{name: "duplicate name", postgres: tenant + tenant, exceptions: "\n", code: 1, output: "declared twice"},
+		{name: "missing exceptions file", postgres: tenant, args: []string{"-exceptions", "does-not-exist"}, code: 1, output: "open exceptions"},
+		{name: "unknown flag", args: []string{"-nope"}, code: 2, output: "not defined"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write := func(name, content string) string {
+				path := filepath.Join(dir, name)
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				return path
+			}
+			write("sqlite/state.sql", tenant+"-- name: Vacuum :exec\nVACUUM;\n")
+			if tt.postgres != "" {
+				write("postgres/state.sql", tt.postgres)
+			}
+			args := append([]string{"-sqlite", filepath.Join(dir, "sqlite"), "-postgres", filepath.Join(dir, "postgres"),
+				"-exceptions", write("exceptions.txt", tt.exceptions)}, tt.args...)
+			var out bytes.Buffer
+			if code := run(args, &out, &out); code != tt.code {
+				t.Errorf("exit code = %d, want %d", code, tt.code)
+			}
+			if !strings.Contains(out.String(), tt.output) {
+				t.Errorf("output %q does not contain %q", out.String(), tt.output)
+			}
+		})
 	}
 }

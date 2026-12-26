@@ -30,48 +30,53 @@ var queryName = regexp.MustCompile(`^--\s*name:\s*(\w+)\s+:\w+`)
 // names maps every query name to the file that declares it.
 type names map[string]string
 
-func main() {
-	sqliteDir := flag.String("sqlite", "internal/store/sqlite/queries", "SQLite sqlc query directory")
-	postgresDir := flag.String("postgres", "internal/store/postgres/queries", "PostgreSQL sqlc query directory")
-	exceptionsFile := flag.String("exceptions", "cmd/sqlcparity/exceptions.txt", "file with query names allowed to differ")
-	flag.Parse()
+func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
-	if _, err := os.Stat(*postgresDir); errors.Is(err, fs.ErrNotExist) {
-		fmt.Println("postgres queries not present, skipping")
-		return
-	} else if err != nil {
-		fail(fmt.Errorf("stat %s: %w", *postgresDir, err))
+// run returns the exit code: 0 if the engines match or PostgreSQL has no
+// queries yet, 1 on a difference or an error, 2 on wrong flags.
+func run(args []string, stdout, stderr io.Writer) int {
+	fl := flag.NewFlagSet("sqlcparity", flag.ContinueOnError)
+	fl.SetOutput(stderr)
+	sqliteDir := fl.String("sqlite", "internal/store/sqlite/queries", "SQLite sqlc query directory")
+	postgresDir := fl.String("postgres", "internal/store/postgres/queries", "PostgreSQL sqlc query directory")
+	exceptionsFile := fl.String("exceptions", "cmd/sqlcparity/exceptions.txt", "file with query names allowed to differ")
+	if err := fl.Parse(args); err != nil {
+		return 2
 	}
 
+	if _, err := os.Stat(*postgresDir); errors.Is(err, fs.ErrNotExist) {
+		_, _ = fmt.Fprintln(stdout, "postgres queries not present, skipping")
+		return 0
+	}
 	sqliteNames, err := loadNames(*sqliteDir)
 	if err != nil {
-		fail(err)
+		return fail(stderr, err)
 	}
 	postgresNames, err := loadNames(*postgresDir)
 	if err != nil {
-		fail(err)
+		return fail(stderr, err)
 	}
 	exceptions, err := loadExceptions(*exceptionsFile)
 	if err != nil {
-		fail(err)
+		return fail(stderr, err)
 	}
 
 	diffs := compare(sqliteNames, postgresNames, exceptions)
 	if len(diffs) == 0 {
-		fmt.Printf("sqlcparity: %d sqlite and %d postgres queries match\n", len(sqliteNames), len(postgresNames))
-		return
+		_, _ = fmt.Fprintf(stdout, "sqlcparity: %d sqlite and %d postgres queries match\n", len(sqliteNames), len(postgresNames))
+		return 0
 	}
-	fmt.Fprintf(os.Stderr, "sqlcparity: %d query name(s) differ between the engines:\n", len(diffs))
+	_, _ = fmt.Fprintf(stderr, "sqlcparity: %d query name(s) differ between the engines:\n", len(diffs))
 	for _, d := range diffs {
-		fmt.Fprintln(os.Stderr, "  "+d)
+		_, _ = fmt.Fprintln(stderr, "  "+d)
 	}
-	fmt.Fprintf(os.Stderr, "add a name to %s only if the difference is intended\n", *exceptionsFile)
-	os.Exit(1)
+	_, _ = fmt.Fprintf(stderr, "add a name to %s only if the difference is intended\n", *exceptionsFile)
+	return 1
 }
 
-func fail(err error) {
-	fmt.Fprintln(os.Stderr, "sqlcparity:", err)
-	os.Exit(1)
+func fail(stderr io.Writer, err error) int {
+	_, _ = fmt.Fprintln(stderr, "sqlcparity:", err)
+	return 1
 }
 
 // loadNames reads the query names of all .sql files in dir.
