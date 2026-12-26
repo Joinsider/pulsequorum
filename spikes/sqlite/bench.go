@@ -350,11 +350,12 @@ func concurrentPhase(ctx context.Context, p concParams) concStats {
 	defer timer.Stop()
 
 	wg.Add(1)
-	go runConcurrentWriter(ctx, p, &stop, &wg, &st, noteErr)
+	shared := concShared{stop: &stop, wg: &wg, mu: &mu, st: &st, noteErr: noteErr}
+	go runConcurrentWriter(ctx, p, shared)
 
 	for i := 0; i < numReaders; i++ {
 		wg.Add(1)
-		go runConcurrentReader(ctx, p, int64(i+1), &stop, &wg, &mu, &st, noteErr)
+		go runConcurrentReader(ctx, p, int64(i+1), shared)
 	}
 
 	// WAL-Groesse waehrend der Last beobachten (Wachstum durch ueberlappende Leser).
@@ -371,7 +372,17 @@ func concurrentPhase(ctx context.Context, p concParams) concStats {
 	return st
 }
 
-func runConcurrentWriter(ctx context.Context, p concParams, stop *atomic.Bool, wg *sync.WaitGroup, st *concStats, noteErr func(error)) {
+// concShared is the state that the writer and the readers of concurrentPhase share.
+type concShared struct {
+	stop    *atomic.Bool
+	wg      *sync.WaitGroup
+	mu      *sync.Mutex
+	st      *concStats
+	noteErr func(error)
+}
+
+func runConcurrentWriter(ctx context.Context, p concParams, sh concShared) {
+	stop, wg, st, noteErr := sh.stop, sh.wg, sh.st, sh.noteErr
 	defer wg.Done()
 	buf := make([]hb, 0, batchSize)
 	for !stop.Load() {
@@ -393,7 +404,8 @@ func runConcurrentWriter(ctx context.Context, p concParams, stop *atomic.Bool, w
 	}
 }
 
-func runConcurrentReader(ctx context.Context, p concParams, seed int64, stop *atomic.Bool, wg *sync.WaitGroup, mu *sync.Mutex, st *concStats, noteErr func(error)) {
+func runConcurrentReader(ctx context.Context, p concParams, seed int64, sh concShared) {
+	stop, wg, mu, st, noteErr := sh.stop, sh.wg, sh.mu, sh.st, sh.noteErr
 	defer wg.Done()
 	rng := rand.New(rand.NewSource(seed))
 	var local []time.Duration

@@ -88,10 +88,11 @@ func runAS03(ctx context.Context, env *Env) error {
 	}
 
 	alive := survivors[0]
-	if err := as03VerifyDownAndRecoveryAlerts(ctx, env, cl, names, ids, alive, t0, elect, interval); err != nil {
+	failure := leaderFailure{start: t0, elect: elect}
+	if err := as03VerifyDownAndRecoveryAlerts(ctx, env, cl, monitorSet{names: names, ids: ids}, alive, failure, interval); err != nil {
 		return err
 	}
-	if err := as03RestartKilledVoter(ctx, env, cl, slots, oldSlot, alive, newLeader, n); err != nil {
+	if err := as03RestartKilledVoter(ctx, env, cl, slots, oldSlot, alive, newLeader); err != nil {
 		return err
 	}
 	return as03SecondFailover(ctx, env, cl, slots, names, ids, interval)
@@ -155,8 +156,17 @@ func as03SetupChannelAndMonitors(ctx context.Context, env *Env, cl *harness.Clus
 	return names, ids, nil
 }
 
-func as03VerifyDownAndRecoveryAlerts(ctx context.Context, env *Env, cl *harness.Cluster, names, ids []string, alive int, t0 time.Time, elect, interval time.Duration) error {
+// leaderFailure is the failure of the first leader in AS-03: when the target
+// started failing and how long the survivors took to elect a new leader.
+type leaderFailure struct {
+	start time.Time
+	elect time.Duration
+}
+
+func as03VerifyDownAndRecoveryAlerts(ctx context.Context, env *Env, cl *harness.Cluster, mons monitorSet, alive int, failure leaderFailure, interval time.Duration) error {
 	rep := env.Rep
+	names, ids := mons.names, mons.ids
+	t0, elect := failure.start, failure.elect
 	downBy := t0.Add(time.Duration(as03Retries+1)*interval + 30*time.Second + elect)
 	if _, err := pollUntil(ctx, time.Until(downBy), time.Second, func() (bool, error) {
 		for _, name := range names {
@@ -200,8 +210,9 @@ func as03VerifyDownAndRecoveryAlerts(ctx context.Context, env *Env, cl *harness.
 	return nil
 }
 
-func as03RestartKilledVoter(ctx context.Context, env *Env, cl *harness.Cluster, slots []int, oldSlot, alive int, newLeader string, n int) error {
+func as03RestartKilledVoter(ctx context.Context, env *Env, cl *harness.Cluster, slots []int, oldSlot, alive int, newLeader string) error {
 	rep := env.Rep
+	n := len(slots) // voterRange(n) holds n slots
 	restartAt := time.Now()
 	if err := cl.Start(ctx, oldSlot, harness.StartOptions{}); err != nil {
 		rep.Check(prefixRestart+cl.Names().Voter(oldSlot), expectHealthyAgain, err.Error(), false)

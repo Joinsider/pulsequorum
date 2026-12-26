@@ -103,12 +103,13 @@ func runAS04(ctx context.Context, env *Env) error {
 		return err
 	}
 
-	tFail, err := as04TriggerFailureAndCheckAlerts(ctx, env, cl, names, ids, majority, minorityID, interval)
+	part := as04Partition{slots: slots, minority: minority, minorityID: minorityID, majority: majority, oldSlot: oldSlot, oldLeader: oldLeader}
+	tFail, err := as04TriggerFailureAndCheckAlerts(ctx, env, cl, monitorSet{names: names, ids: ids}, part, interval)
 	if err != nil {
 		return err
 	}
 
-	if err := as04HealAndCheckJudgement(ctx, env, cl, slots, minority, oldSlot, oldLeader, names, tFail); err != nil {
+	if err := as04HealAndCheckJudgement(ctx, env, cl, part, monitorSet{names: names}, tFail); err != nil {
 		return err
 	}
 
@@ -213,11 +214,47 @@ func as04IsolateAndAwaitDegraded(ctx context.Context, env *Env, cl *harness.Clus
 	return nil
 }
 
-func as04TriggerFailureAndCheckAlerts(ctx context.Context, env *Env, cl *harness.Cluster, names, ids []string, majority []int, minorityID string, interval time.Duration) (time.Time, error) {
+// as04Partition describes the 2|1 partition of AS-04: the isolated follower,
+// the old leader and the voters that stay connected to each other.
+type as04Partition struct {
+	slots      []int
+	minority   int
+	minorityID string
+	majority   []int
+	oldSlot    int
+	oldLeader  string
+}
+
+func as04TriggerFailureAndCheckAlerts(ctx context.Context, env *Env, cl *harness.Cluster, mons monitorSet, part as04Partition, interval time.Duration) (time.Time, error) {
 	rep := env.Rep
 	tFail := time.Now()
 	env.Target.SetFailing(true)
 	dueBy := tFail.Add(time.Duration(as03Retries+1)*interval + 30*time.Second)
+	allAlerted := as04AwaitDownAlerts(ctx, env, mons.names, tFail, dueBy)
+	if err := waitUntil(ctx, time.Now().Add(interval)); err != nil {
+		return time.Time{}, err
+	}
+	as04CheckMajorityDown(ctx, env, cl, mons, part.majority, tFail, dueBy)
+	if !allAlerted {
+		rep.Info("Alerts of the failure within the due time", "all DOWN alerts by the due time", "not all sent in time")
+	}
+	as04CheckMinorityUnconfirmed(env, mons.names, tFail, part.minorityID)
+	viewClash := 0
+	for _, name := range mons.names {
+		k, _ := countWhere(env.Ntfy, tFail, func(m fake.Message) bool {
+			return m.Title == prefixDown+name && strings.Contains(m.Body, "View: "+part.minorityID+" ·")
+		})
+		viewClash += k
+	}
+	rep.Check("Confirmed DOWN not sent by the isolated follower", "0 confirmed DOWN with the minority's View line",
+		fmt.Sprint(viewClash), viewClash == 0)
+	return tFail, nil
+}
+
+// as04AwaitDownAlerts polls until every monitor has a confirmed and an
+// unconfirmed DOWN alert, or the due time plus a grace period has passed. It
+// reports whether all alerts arrived.
+func as04AwaitDownAlerts(ctx context.Context, env *Env, names []string, tFail, dueBy time.Time) bool {
 	allAlerted, _ := pollUntil(ctx, time.Until(dueBy)+5*time.Second, time.Second, func() (bool, error) {
 		for _, name := range names {
 			if c, _ := notifyCount(env.Ntfy, tFail, prefixDown+name); c == 0 {
@@ -229,13 +266,17 @@ func as04TriggerFailureAndCheckAlerts(ctx context.Context, env *Env, cl *harness
 		}
 		return true, nil
 	})
-	if err := waitUntil(ctx, time.Now().Add(interval)); err != nil {
-		return time.Time{}, err
-	}
-	for k, name := range names {
+	return allAlerted
+}
+
+// as04CheckMajorityDown checks that the majority delivered exactly one
+// confirmed DOWN alert per monitor by the due time.
+func as04CheckMajorityDown(ctx context.Context, env *Env, cl *harness.Cluster, mons monitorSet, majority []int, tFail, dueBy time.Time) {
+	rep := env.Rep
+	for k, name := range mons.names {
 		c, at := notifyCount(env.Ntfy, tFail, prefixDown+name)
 		changed := "status change unknown"
-		if mon, err := cl.Client(majority[0]).GetMonitor(ctx, ids[k]); err == nil {
+		if mon, err := cl.Client(majority[0]).GetMonitor(ctx, mons.ids[k]); err == nil {
 			changed = fmt.Sprintf("status change %s (status %s)", mon.StatusSince.Sub(tFail).Round(time.Second), mon.Status)
 		}
 		rep.Check("Majority DOWN for "+name, fmt.Sprintf("exactly 1 confirmed, delivered by +%s (NFA-REL-03)", dueBy.Sub(tFail).Round(time.Second)),
@@ -243,29 +284,23 @@ func as04TriggerFailureAndCheckAlerts(ctx context.Context, env *Env, cl *harness
 		rep.Info("Messages mentioning "+name+" after the failure", "raw titles and arrival offsets",
 			messagesMentioning(env.Ntfy, tFail, name))
 	}
-	if !allAlerted {
-		rep.Info("Alerts of the failure within the due time", "all DOWN alerts by the due time", "not all sent in time")
-	}
+}
+
+// as04CheckMinorityUnconfirmed checks that the isolated follower sent exactly
+// one unconfirmed DOWN alert per monitor, marked with its own view.
+func as04CheckMinorityUnconfirmed(env *Env, names []string, tFail time.Time, minorityID string) {
+	rep := env.Rep
 	for _, name := range names {
 		c, at := notifyCount(env.Ntfy, tFail, as04UnconfirmedPrefix+prefixDown+name)
 		rep.Check("Minority DOWN for "+name+" carries the unconfirmed prefix", "exactly 1, title '"+strings.TrimSuffix(as04UnconfirmedPrefix, " – ")+"', View line of the isolated follower",
 			fmt.Sprintf("%d unconfirmed DOWN, first +%s, view of isolated follower: %v", c, firstSince(at, tFail), viewOf(env.Ntfy, tFail, unconfirmedDown(name), minorityID)),
 			c == 1 && viewOf(env.Ntfy, tFail, unconfirmedDown(name), minorityID))
 	}
-	viewClash := 0
-	for _, name := range names {
-		k, _ := countWhere(env.Ntfy, tFail, func(m fake.Message) bool {
-			return m.Title == prefixDown+name && strings.Contains(m.Body, "View: "+minorityID+" ·")
-		})
-		viewClash += k
-	}
-	rep.Check("Confirmed DOWN not sent by the isolated follower", "0 confirmed DOWN with the minority's View line",
-		fmt.Sprint(viewClash), viewClash == 0)
-	return tFail, nil
 }
 
-func as04HealAndCheckJudgement(ctx context.Context, env *Env, cl *harness.Cluster, slots []int, minority, oldSlot int, oldLeader string, names []string, tFail time.Time) error {
+func as04HealAndCheckJudgement(ctx context.Context, env *Env, cl *harness.Cluster, part as04Partition, mons monitorSet, tFail time.Time) error {
 	rep := env.Rep
+	slots, minority, oldSlot, oldLeader, names := part.slots, part.minority, part.oldSlot, part.oldLeader, mons.names
 	healAt := time.Now()
 	if err := cl.Heal(ctx, minority); err != nil {
 		rep.Check("Heal the isolated follower", "partition rules removed", err.Error(), false)

@@ -105,7 +105,8 @@ func runPartition(ctx context.Context, env *Env) error {
 	rep.Info("DOWN notifications during the partition", "at least 1 (majority); exactly 1 expected",
 		fmt.Sprintf("%d DOWN before the heal", downBeforeHeal))
 
-	return partitionHealAndVerify(ctx, env, cl, slots, leader, newLeader, minName, mon, t0, interval)
+	heal := partitionHeal{slots: slots, oldLeader: leader, newLeader: newLeader, minName: minName, mon: mon, t0: t0, interval: interval}
+	return partitionHealAndVerify(ctx, env, cl, heal)
 }
 
 func partitionIsolateAndElect(ctx context.Context, env *Env, cl *harness.Cluster, leader, mw int, leaderID string, majority []int) (time.Time, string, error) {
@@ -175,8 +176,22 @@ func formatWriteOutcome(err error) string {
 	return "error: " + err.Error()
 }
 
-func partitionHealAndVerify(ctx context.Context, env *Env, cl *harness.Cluster, slots []int, leader int, newLeader, minName string, mon ucapi.Monitor, t0 time.Time, interval time.Duration) error {
+// partitionHeal is the state of the partition that is healed and verified:
+// the slots, the isolated old leader, the new leader, the monitor of the
+// rejected write and the monitor that goes DOWN during the partition.
+type partitionHeal struct {
+	slots     []int
+	oldLeader int
+	newLeader string
+	minName   string
+	mon       ucapi.Monitor
+	t0        time.Time
+	interval  time.Duration
+}
+
+func partitionHealAndVerify(ctx context.Context, env *Env, cl *harness.Cluster, h partitionHeal) error {
 	rep := env.Rep
+	slots, leader, newLeader, minName, mon, t0, interval := h.slots, h.oldLeader, h.newLeader, h.minName, h.mon, h.t0, h.interval
 	lc := cl.Client(leader)
 	healAt := time.Now()
 	if err := cl.Heal(ctx, leader); err != nil {

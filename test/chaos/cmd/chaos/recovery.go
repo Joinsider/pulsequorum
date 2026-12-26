@@ -110,11 +110,20 @@ func runRecovery(ctx context.Context, env *Env) error {
 	rep.Info("Old volumes of the other survivors copied", "copies kept for the stale-start check",
 		fmt.Sprintf("%s and %s", staleVol[others2(all, best.slot)[0]], staleVol[others2(all, best.slot)[1]]))
 
-	if err := recStartRecoveredAndRejoinOthers(ctx, env, cl, all, best.slot, nodes, others, monIDs, monNames, suffix, interval); err != nil {
+	run := recRun{
+		all:      all,
+		bestSlot: best.slot,
+		nodes:    nodes,
+		oldIDs:   others,
+		mons:     monitorSet{names: monNames, ids: monIDs},
+		suffix:   suffix,
+		interval: interval,
+	}
+	if err := recStartRecoveredAndRejoinOthers(ctx, env, cl, run); err != nil {
 		return err
 	}
 
-	if err := recVerifyStaleCopyRejected(ctx, env, cl, all, best.slot, others, staleVol, prefix); err != nil {
+	if err := recVerifyStaleCopyRejected(ctx, env, cl, run, staleVol, prefix); err != nil {
 		return err
 	}
 
@@ -306,8 +315,23 @@ func extractBackupLine(applied string) string {
 	return backupLine
 }
 
-func recStartRecoveredAndRejoinOthers(ctx context.Context, env *Env, cl *harness.Cluster, all []int, bestSlot int, nodes map[int]string, others, monIDs, monNames []string, suffix string, interval time.Duration) error {
+// recRun is the state of the recovery scenario after the quorum loss: the
+// voter layout, the node IDs and monitors from before the failure, and the
+// node IDs of the voters that are rebuilt from scratch.
+type recRun struct {
+	all      []int
+	bestSlot int
+	nodes    map[int]string
+	oldIDs   []string
+	mons     monitorSet
+	suffix   string
+	interval time.Duration
+}
+
+func recStartRecoveredAndRejoinOthers(ctx context.Context, env *Env, cl *harness.Cluster, r recRun) error {
 	rep := env.Rep
+	all, bestSlot, nodes := r.all, r.bestSlot, r.nodes
+	monNames, suffix := r.mons.names, r.suffix
 	if err := cl.Start(ctx, bestSlot, harness.StartOptions{}); err != nil {
 		rep.Check(fmt.Sprintf("Start voter %d after recover", bestSlot), "healthy", err.Error(), false)
 		return err
@@ -368,7 +392,7 @@ func recStartRecoveredAndRejoinOthers(ctx context.Context, env *Env, cl *harness
 			fmt.Sprintf("joined after %s", time.Since(joinStart).Round(time.Second)), true)
 	}
 
-	return recVerifyPostRejoinCluster(ctx, env, cl, all, bestSlot, others, monIDs, interval)
+	return recVerifyPostRejoinCluster(ctx, env, cl, r)
 }
 
 func countMissingMonitorNames(mons []ucapi.Monitor, names []string) int {
@@ -387,8 +411,9 @@ func countMissingMonitorNames(mons []ucapi.Monitor, names []string) int {
 	return missing
 }
 
-func recVerifyPostRejoinCluster(ctx context.Context, env *Env, cl *harness.Cluster, all []int, bestSlot int, others, monIDs []string, interval time.Duration) error {
+func recVerifyPostRejoinCluster(ctx context.Context, env *Env, cl *harness.Cluster, r recRun) error {
 	rep := env.Rep
+	all, bestSlot, others, monIDs, interval := r.all, r.bestSlot, r.oldIDs, r.mons.ids, r.interval
 	list, err := cl.Members(ctx, bestSlot)
 	if err != nil {
 		rep.Check("Member list after the rejoins", "answers", err.Error(), false)
@@ -428,8 +453,9 @@ func countListedIDs(list ucapi.ClusterNodeList, ids []string) int {
 	return n
 }
 
-func recVerifyStaleCopyRejected(ctx context.Context, env *Env, cl *harness.Cluster, all []int, bestSlot int, others []string, staleVol map[int]string, prefix string) error {
+func recVerifyStaleCopyRejected(ctx context.Context, env *Env, cl *harness.Cluster, r recRun, staleVol map[int]string, prefix string) error {
 	rep := env.Rep
+	all, bestSlot, others := r.all, r.bestSlot, r.oldIDs
 	leaderBefore, _ := cl.LeaderOf(ctx, all)
 	stale := others2(all, bestSlot)[0]
 	staleCont := fmt.Sprintf("%s-stale-v%d", prefix, stale)

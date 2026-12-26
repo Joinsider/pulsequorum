@@ -86,7 +86,7 @@ func runAS02(ctx context.Context, env *Env) error {
 		return err
 	}
 
-	if err := as02CheckNoInterruptionAndReplication(ctx, env, cl, monitors, node1, joinStart, joinEnd, interval); err != nil {
+	if err := as02CheckNoInterruptionAndReplication(ctx, env, cl, monitors, node1, joinWindow{start: joinStart, end: joinEnd}, interval); err != nil {
 		return err
 	}
 	if err := as02CheckClusterStateAndSnapshots(ctx, env, cl, api, monitors); err != nil {
@@ -154,9 +154,16 @@ func as02SetupMonitors(ctx context.Context, env *Env, cl *harness.Cluster, api *
 	return monitors, node1, nil
 }
 
-func as02CheckNoInterruptionAndReplication(ctx context.Context, env *Env, cl *harness.Cluster, monitors []ucapi.Monitor, node1 string, joinStart, joinEnd time.Time, interval time.Duration) error {
+// joinWindow is the time span in which voters 2 and 3 joined the cluster.
+type joinWindow struct {
+	start time.Time
+	end   time.Time
+}
+
+func as02CheckNoInterruptionAndReplication(ctx context.Context, env *Env, cl *harness.Cluster, monitors []ucapi.Monitor, node1 string, join joinWindow, interval time.Duration) error {
 	rep := env.Rep
-	if err := waitUntil(ctx, joinEnd.Add(2*interval)); err != nil {
+	joinStart := join.start
+	if err := waitUntil(ctx, join.end.Add(2*interval)); err != nil {
 		return err
 	}
 	windowEnd := time.Now()

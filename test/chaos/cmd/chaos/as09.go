@@ -93,11 +93,43 @@ func runAS09(ctx context.Context, env *Env) error {
 		return err
 	}
 
-	if err := as09RunRollingUpdate(ctx, env, cl, all, order, nodes, monIDs, interval); err != nil {
+	run := as09Run{
+		suffix:    suffix,
+		topicPath: topicPath,
+		since:     since,
+		cmdBefore: cmdBefore,
+		all:       all,
+		nodes:     nodes,
+		mons:      monitorSet{names: monNames, ids: monIDs},
+		interval:  interval,
+	}
+	if err := as09RunRollingUpdate(ctx, env, cl, run, order); err != nil {
 		return err
 	}
 
-	return as09VerifyPostUpdateState(ctx, env, cl, all, monIDs, monNames, topicPath, suffix, since, cmdBefore)
+	return as09VerifyPostUpdateState(ctx, env, cl, run)
+}
+
+// as09Run is the state of one AS-09 run that the rolling update and the
+// post-update checks share.
+type as09Run struct {
+	suffix    string
+	topicPath string
+	since     time.Time
+	cmdBefore int
+	all       []int
+	nodes     map[int]string
+	mons      monitorSet
+	interval  time.Duration
+}
+
+// as09Step is one voter update of the rolling update.
+type as09Step struct {
+	slot      int       // voter that is updated
+	index     int       // 0-based position in the update order
+	others    []int     // voters that stay up during this step
+	start     time.Time // start of this step
+	failStart time.Time // start of the whole update (first stop)
 }
 
 func as09SetupAndJoinOldCluster(ctx context.Context, env *Env, cl *harness.Cluster, suffix string, interval time.Duration) ([]string, []string, map[int]string, int, error) {
@@ -193,11 +225,11 @@ func as09DetermineUpdateOrder(ctx context.Context, env *Env, cl *harness.Cluster
 	return order, nil
 }
 
-func as09RunRollingUpdate(ctx context.Context, env *Env, cl *harness.Cluster, all, order []int, nodes map[int]string, monIDs []string, interval time.Duration) error {
+func as09RunRollingUpdate(ctx context.Context, env *Env, cl *harness.Cluster, r as09Run, order []int) error {
 	rep := env.Rep
 	var failStart time.Time
 	for step, i := range order {
-		others := others2(all, i)
+		others := others2(r.all, i)
 		if err := opsRefreshLogins(ctx, cl, others); err != nil {
 			rep.Check(fmt.Sprintf("Logins before step %d", step+1), "logins answer", err.Error(), false)
 			return err
@@ -208,7 +240,8 @@ func as09RunRollingUpdate(ctx context.Context, env *Env, cl *harness.Cluster, al
 			env.Target.SetFailing(true)
 		}
 
-		if err := as09UpdateSingleVoter(ctx, env, cl, i, step, others, nodes, monIDs, stepStart, failStart, interval); err != nil {
+		st := as09Step{slot: i, index: step, others: others, start: stepStart, failStart: failStart}
+		if err := as09UpdateSingleVoter(ctx, env, cl, r, st); err != nil {
 			return err
 		}
 	}
@@ -217,8 +250,10 @@ func as09RunRollingUpdate(ctx context.Context, env *Env, cl *harness.Cluster, al
 	return nil
 }
 
-func as09UpdateSingleVoter(ctx context.Context, env *Env, cl *harness.Cluster, i, step int, others []int, nodes map[int]string, monIDs []string, stepStart, failStart time.Time, interval time.Duration) error {
+func as09UpdateSingleVoter(ctx context.Context, env *Env, cl *harness.Cluster, r as09Run, st as09Step) error {
 	rep := env.Rep
+	i, step, others, stepStart, failStart := st.slot, st.index, st.others, st.start, st.failStart
+	nodes, monIDs, interval := r.nodes, r.mons.ids, r.interval
 	t0 := time.Now()
 	if err := cl.Stop(ctx, i); err != nil {
 		rep.Check(fmt.Sprintf("Stop voter %d (SIGTERM)", i), "stopped within grace period", err.Error(), false)
@@ -291,17 +326,10 @@ func as09UpdateSingleVoter(ctx context.Context, env *Env, cl *harness.Cluster, i
 	return nil
 }
 
-func as09VerifyPostUpdateState(ctx context.Context, env *Env, cl *harness.Cluster, all []int, monIDs, monNames []string, topicPath, suffix string, since time.Time, cmdBefore int) error {
+func as09VerifyPostUpdateState(ctx context.Context, env *Env, cl *harness.Cluster, r as09Run) error {
 	rep := env.Rep
-	pending := true
-	_, _ = pollUntil(ctx, 30*time.Second, 2*time.Second, func() (bool, error) {
-		list, err := cl.Members(ctx, 1)
-		if err != nil {
-			return false, err
-		}
-		pending = list.UpgradePending
-		return !list.UpgradePending, nil
-	})
+	all, monIDs, monNames := r.all, r.mons.ids, r.mons.names
+	pending := as09AwaitUpgradePending(ctx, cl)
 	after, err := cl.Members(ctx, 1)
 	if err != nil {
 		rep.Check("Node list after the update", "answers", err.Error(), false)
@@ -313,8 +341,47 @@ func as09VerifyPostUpdateState(ctx context.Context, env *Env, cl *harness.Cluste
 		newCount == 3 && opsVoterCount(after) == 3)
 	rep.Check("upgradePending after the update", "false", fmt.Sprintf("upgradePending %v", pending), !pending)
 	rep.Info("Command level after the update", "commandLevel from the node list",
-		fmt.Sprintf("before %d, after %d (upgradePending %v)", cmdBefore, after.CommandLevel, after.UpgradePending))
+		fmt.Sprintf("before %d, after %d (upgradePending %v)", r.cmdBefore, after.CommandLevel, after.UpgradePending))
 
+	counts, alertsOK, alertErr := as09AwaitAlertCounts(ctx, env, r.topicPath, r.since, monNames)
+	var perMonitor []string
+	for _, name := range monNames {
+		perMonitor = append(perMonitor, fmt.Sprintf("%s: DOWN %d, UP %d", name, counts[prefixDown+name], counts["UP: "+name]))
+	}
+	rep.Check("Exactly one DOWN and one UP per monitor", "1 DOWN and 1 UP each, no duplicates",
+		strings.Join(perMonitor, "; ")+as09ErrSuffix(alertErr), alertsOK)
+
+	as09CheckMonitorsUp(ctx, env, cl, monIDs, monNames)
+
+	snapOK, diffs, err := opsAwaitSnapshots(ctx, cl, all, 60*time.Second)
+	measured := "snapshots of voters 1, 2, 3 equal"
+	if !snapOK {
+		measured = fmt.Sprintf("%d differences: %v%s", len(diffs), as09First(diffs, 5), as09ErrSuffix(err))
+	}
+	rep.Check("Identical data on all voters after the update", "normalized snapshots equal", measured, snapOK)
+
+	return as09CheckWritesVisible(ctx, env, cl, all, r.suffix)
+}
+
+// as09AwaitUpgradePending polls until the upgrade is no longer pending and
+// returns the last observed upgradePending value.
+func as09AwaitUpgradePending(ctx context.Context, cl *harness.Cluster) bool {
+	pending := true
+	_, _ = pollUntil(ctx, 30*time.Second, 2*time.Second, func() (bool, error) {
+		list, err := cl.Members(ctx, 1)
+		if err != nil {
+			return false, err
+		}
+		pending = list.UpgradePending
+		return !list.UpgradePending, nil
+	})
+	return pending
+}
+
+// as09AwaitAlertCounts polls until each monitor has exactly one DOWN and one
+// UP notification, and fails on duplicates. It returns the last notification
+// counts per title.
+func as09AwaitAlertCounts(ctx context.Context, env *Env, topicPath string, since time.Time, monNames []string) (map[string]int, bool, error) {
 	var counts map[string]int
 	alertsOK, alertErr := pollUntil(ctx, 90*time.Second, 2*time.Second, func() (bool, error) {
 		counts = opsNotifyCounts(env.Ntfy, topicPath, since)
@@ -328,13 +395,12 @@ func as09VerifyPostUpdateState(ctx context.Context, env *Env, cl *harness.Cluste
 		}
 		return true, nil
 	})
-	var perMonitor []string
-	for _, name := range monNames {
-		perMonitor = append(perMonitor, fmt.Sprintf("%s: DOWN %d, UP %d", name, counts[prefixDown+name], counts["UP: "+name]))
-	}
-	rep.Check("Exactly one DOWN and one UP per monitor", "1 DOWN and 1 UP each, no duplicates",
-		strings.Join(perMonitor, "; ")+as09ErrSuffix(alertErr), alertsOK)
+	return counts, alertsOK, alertErr
+}
 
+// as09CheckMonitorsUp checks that every baseline monitor is UP on voter 1.
+func as09CheckMonitorsUp(ctx context.Context, env *Env, cl *harness.Cluster, monIDs, monNames []string) {
+	rep := env.Rep
 	var notUp []string
 	for n, id := range monIDs {
 		cur, err := cl.Client(1).GetMonitor(ctx, id)
@@ -348,14 +414,12 @@ func as09VerifyPostUpdateState(ctx context.Context, env *Env, cl *harness.Cluste
 	}
 	rep.Check("Monitors UP after the update", "all monitors UP on voter 1",
 		fmt.Sprintf("%d of %d UP %v", len(monIDs)-len(notUp), len(monIDs), notUp), len(notUp) == 0)
+}
 
-	snapOK, diffs, err := opsAwaitSnapshots(ctx, cl, all, 60*time.Second)
-	measured := "snapshots of voters 1, 2, 3 equal"
-	if !snapOK {
-		measured = fmt.Sprintf("%d differences: %v%s", len(diffs), as09First(diffs, 5), as09ErrSuffix(err))
-	}
-	rep.Check("Identical data on all voters after the update", "normalized snapshots equal", measured, snapOK)
-
+// as09CheckWritesVisible writes through every voter and checks that the write
+// becomes visible on the other voters.
+func as09CheckWritesVisible(ctx context.Context, env *Env, cl *harness.Cluster, all []int, suffix string) error {
+	rep := env.Rep
 	for _, w := range all {
 		seen := others2(all, w)
 		desc, visible, err := opsWriteVisible(ctx, cl, env, w, seen, fmt.Sprintf("as09-%s-after-w%d", suffix, w), fmt.Sprintf("/as09/%s/after-w%d", suffix, w))

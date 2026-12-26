@@ -45,6 +45,35 @@ func init() {
 	})
 }
 
+// as05Plan holds the inputs for creating the AS-05 monitors.
+type as05Plan struct {
+	channelID   string
+	suffix      string
+	interval    time.Duration
+	intervalSec int
+}
+
+// as05Layout is the voter layout of AS-05: the blocked follower, the leader
+// that must stay in place and the egress block applied to the follower.
+type as05Layout struct {
+	slots     []int
+	others    []int
+	leaderID  string
+	blocked   int
+	blockedID string
+	hostIP    string
+	ports     []int
+}
+
+// as05Watch holds the monitors and the system topic that AS-05 observes.
+type as05Watch struct {
+	sysTopic string
+	interval time.Duration
+	ids      []string
+	anyName  string
+	majNames []string
+}
+
 // runAS05 automates AS-05 (FA-CON-04, ADR 0022). One follower loses its egress
 // to the monitor target and the reference target (iptables OUTPUT, only these
 // two ports); the cluster traffic stays. The majority monitors must not send a
@@ -85,7 +114,8 @@ func runAS05(ctx context.Context, env *Env) error {
 		return err
 	}
 
-	anyName, majNames, ids, nodes, err := as05SetupMonitorsAndBaseline(ctx, env, cl, api, ch.ID, suffix, slots, interval, intervalSec, n)
+	anyName, majNames, ids, nodes, err := as05SetupMonitorsAndBaseline(ctx, env, cl, api,
+		as05Plan{channelID: ch.ID, suffix: suffix, interval: interval, intervalSec: intervalSec}, slots)
 	if err != nil {
 		return err
 	}
@@ -109,14 +139,16 @@ func runAS05(ctx context.Context, env *Env) error {
 	}
 	ports := []int{env.TargetPort, env.RefPort}
 
-	t0, err := as05RunBlockPhase(ctx, env, cl, slots, others, blocked, blockedID, leaderID, hostIP, ports, sysTopic, anyName, majNames)
+	layout := as05Layout{slots: slots, others: others, leaderID: leaderID, blocked: blocked, blockedID: blockedID, hostIP: hostIP, ports: ports}
+	watch := as05Watch{sysTopic: sysTopic, interval: interval, ids: ids, anyName: anyName, majNames: majNames}
+	t0, err := as05RunBlockPhase(ctx, env, cl, layout, watch)
 	if err != nil {
 		return err
 	}
-	if err := as05RunUnblockPhase(ctx, env, cl, api, others, blocked, blockedID, hostIP, ports, sysTopic); err != nil {
+	if err := as05RunUnblockPhase(ctx, env, cl, api, layout, watch); err != nil {
 		return err
 	}
-	return as05CheckFinalSummary(ctx, env, cl, api, slots, ids, sysTopic, anyName, majNames, t0, interval)
+	return as05CheckFinalSummary(ctx, env, cl, api, layout, watch, t0)
 }
 
 func as05SetupChannels(ctx context.Context, env *Env, api *ucapi.Client, suffix, sysTopic string) (ucapi.NotificationChannel, error) {
@@ -167,8 +199,10 @@ func as05SetupChannels(ctx context.Context, env *Env, api *ucapi.Client, suffix,
 	return ch, nil
 }
 
-func as05SetupMonitorsAndBaseline(ctx context.Context, env *Env, cl *harness.Cluster, api *ucapi.Client, channelID, suffix string, slots []int, interval time.Duration, intervalSec, n int) (string, []string, []string, map[int]string, error) {
+func as05SetupMonitorsAndBaseline(ctx context.Context, env *Env, cl *harness.Cluster, api *ucapi.Client, plan as05Plan, slots []int) (string, []string, []string, map[int]string, error) {
 	rep := env.Rep
+	channelID, suffix, interval, intervalSec := plan.channelID, plan.suffix, plan.interval, plan.intervalSec
+	n := len(slots) // voterRange(n) holds n slots
 	policies := []struct{ key, policy string }{{"any", "any"}, {"maj1", "majority"}, {"maj2", "majority"}}
 	var names, ids []string
 	created := time.Now()
@@ -224,8 +258,10 @@ func as05SetupMonitorsAndBaseline(ctx context.Context, env *Env, cl *harness.Clu
 	return anyName, majNames, ids, nodes, nil
 }
 
-func as05RunBlockPhase(ctx context.Context, env *Env, cl *harness.Cluster, slots, others []int, blocked int, blockedID, leaderID, hostIP string, ports []int, sysTopic, anyName string, majNames []string) (time.Time, error) {
+func as05RunBlockPhase(ctx context.Context, env *Env, cl *harness.Cluster, l as05Layout, w as05Watch) (time.Time, error) {
 	rep := env.Rep
+	slots, others, blocked, blockedID, leaderID, hostIP, ports := l.slots, l.others, l.blocked, l.blockedID, l.leaderID, l.hostIP, l.ports
+	sysTopic, anyName, majNames := w.sysTopic, w.anyName, w.majNames
 	t0 := time.Now()
 	if err := cl.BlockEgress(ctx, blocked, hostIP, ports); err != nil {
 		rep.Check("Block egress of "+cl.Names().Voter(blocked), "OUTPUT DROP to the host on target and reference ports", err.Error(), false)
@@ -267,16 +303,10 @@ func as05AwaitImpairedAndSystemAlert(ctx context.Context, env *Env, cl *harness.
 			return time.Time{}, time.Time{}, "", err
 		}
 		if impairedAt.IsZero() {
-			if list, err := cl.Client(viewer).ListClusterNodes(ctx); err == nil {
-				if node, ok := findNode(list, blockedID); ok && node.ConnectivityImpaired {
-					impairedAt, reason = time.Now(), node.ConnectivityReason
-				}
-			}
+			impairedAt, reason = as05ImpairedSince(ctx, cl, viewer, blockedID)
 		}
 		if sysAt.IsZero() {
-			if k, at := countWhere(env.Ntfy, t0, nodeImpairedAlert(sysTopic, blockedID, false)); k > 0 {
-				sysAt = at[0]
-			}
+			sysAt = as05NodeImpairedAlertAt(env, t0, sysTopic, blockedID, false)
 		}
 		done := !impairedAt.IsZero() && !sysAt.IsZero() && time.Since(t0) >= 90*time.Second
 		if done || time.Since(t0) >= as05ImpairedLimit+30*time.Second {
@@ -284,6 +314,30 @@ func as05AwaitImpairedAndSystemAlert(ctx context.Context, env *Env, cl *harness.
 		}
 	}
 	return impairedAt, sysAt, reason, nil
+}
+
+// as05ImpairedSince returns when the viewer sees the blocked node with
+// connectivity impaired, and the reported reason. While the node is not
+// impaired, or not listed, it returns a zero time and an empty reason.
+func as05ImpairedSince(ctx context.Context, cl *harness.Cluster, viewer int, blockedID string) (time.Time, string) {
+	list, err := cl.Client(viewer).ListClusterNodes(ctx)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	if node, ok := findNode(list, blockedID); ok && node.ConnectivityImpaired {
+		return time.Now(), node.ConnectivityReason
+	}
+	return time.Time{}, ""
+}
+
+// as05NodeImpairedAlertAt returns the time of the first node_impaired alert
+// for the blocked node since the given time, or of its cleared message when
+// cleared is set. It returns a zero time if there is none.
+func as05NodeImpairedAlertAt(env *Env, since time.Time, sysTopic, blockedID string, cleared bool) time.Time {
+	if k, at := countWhere(env.Ntfy, since, nodeImpairedAlert(sysTopic, blockedID, cleared)); k > 0 {
+		return at[0]
+	}
+	return time.Time{}
 }
 
 func as05CheckBlockedNodeHealthAndOthers(ctx context.Context, rep *harness.Report, cl *harness.Cluster, others []int, blockedID string) {
@@ -308,8 +362,9 @@ func as05CheckBlockedNodeHealthAndOthers(ctx context.Context, rep *harness.Repor
 	rep.Check("Other voters not excluded", "no other node impaired", fmt.Sprint(otherImpaired), otherImpaired == 0)
 }
 
-func as05RunUnblockPhase(ctx context.Context, env *Env, cl *harness.Cluster, api *ucapi.Client, others []int, blocked int, blockedID, hostIP string, ports []int, sysTopic string) error {
+func as05RunUnblockPhase(ctx context.Context, env *Env, cl *harness.Cluster, api *ucapi.Client, l as05Layout, w as05Watch) error {
 	rep := env.Rep
+	others, blocked, blockedID, hostIP, ports, sysTopic := l.others, l.blocked, l.blockedID, l.hostIP, l.ports, w.sysTopic
 	t1 := time.Now()
 	if err := cl.UnblockEgress(ctx, blocked, hostIP, ports); err != nil {
 		rep.Check("Unblock egress of "+cl.Names().Voter(blocked), as05ExpectRulesRemoved, err.Error(), false)
@@ -337,16 +392,10 @@ func as05AwaitCleared(ctx context.Context, env *Env, cl *harness.Cluster, viewer
 			return time.Time{}, time.Time{}, err
 		}
 		if clearedAt.IsZero() {
-			if list, err := cl.Client(viewer).ListClusterNodes(ctx); err == nil {
-				if node, ok := findNode(list, blockedID); ok && !node.ConnectivityImpaired {
-					clearedAt = time.Now()
-				}
-			}
+			clearedAt = as05ClearedSince(ctx, cl, viewer, blockedID)
 		}
 		if clearMsgAt.IsZero() {
-			if k, at := countWhere(env.Ntfy, t1, nodeImpairedAlert(sysTopic, blockedID, true)); k > 0 {
-				clearMsgAt = at[0]
-			}
+			clearMsgAt = as05NodeImpairedAlertAt(env, t1, sysTopic, blockedID, true)
 		}
 		if (!clearedAt.IsZero() && !clearMsgAt.IsZero()) || time.Since(t1) >= as05ClearLimit {
 			break
@@ -355,8 +404,23 @@ func as05AwaitCleared(ctx context.Context, env *Env, cl *harness.Cluster, viewer
 	return clearedAt, clearMsgAt, nil
 }
 
-func as05CheckFinalSummary(ctx context.Context, env *Env, cl *harness.Cluster, api *ucapi.Client, slots []int, ids []string, sysTopic, anyName string, majNames []string, t0 time.Time, interval time.Duration) error {
+// as05ClearedSince returns the time at which the viewer sees the blocked node
+// without impaired connectivity. While the node is still impaired, or not
+// listed, it returns a zero time.
+func as05ClearedSince(ctx context.Context, cl *harness.Cluster, viewer int, blockedID string) time.Time {
+	list, err := cl.Client(viewer).ListClusterNodes(ctx)
+	if err != nil {
+		return time.Time{}
+	}
+	if node, ok := findNode(list, blockedID); ok && !node.ConnectivityImpaired {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+func as05CheckFinalSummary(ctx context.Context, env *Env, cl *harness.Cluster, api *ucapi.Client, l as05Layout, w as05Watch, t0 time.Time) error {
 	rep := env.Rep
+	slots, ids, sysTopic, anyName, majNames, interval := l.slots, w.ids, w.sysTopic, w.anyName, w.majNames, w.interval
 	majDownAll, _ := countWhere(env.Ntfy, t0, downOf(majNames))
 	rep.Check("No DOWN for the majority monitors during the whole run", "0 DOWN", fmt.Sprint(majDownAll), majDownAll == 0)
 	anyDownAll, _ := countWhere(env.Ntfy, t0, downOf([]string{anyName}))
