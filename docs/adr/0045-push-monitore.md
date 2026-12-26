@@ -91,7 +91,7 @@ Vorgeschlagen: **1B, 2B, 3A, 4A.**
 
    | Lage | Ergebnis |
    |------|----------|
-   | noch nie ein Ping | kein Ergebnis, der Monitor bleibt UNKNOWN |
+   | noch nie ein Ping | kein Ergebnis, der Monitor bleibt PENDING |
    | Node kennt keinen Leader oder erst seit weniger als `min(graceSeconds, 60 s)`, mindestens 15 s | kein Ergebnis |
    | letzter Ping meldet `down` | DOWN, Fehlerklasse `assertion`, mit der Meldung des Senders |
    | Frist überschritten | DOWN, Fehlerklasse `timeout`, „no push received for …“ |
@@ -128,8 +128,7 @@ Vorgeschlagen: **1B, 2B, 3A, 4A.**
 8. **Backup.** Token-Hash und letzter Ping werden exportiert, damit Sender nach einem Restore ohne Änderung weiter
    melden. Ein neuer Datensatztyp erhöht die `format_version` (ADR 0038). Beim Restore gilt der `cutoff_ms` des Backups
    nicht als Ping; Monitore mit langem Alter des letzten Pings melden DOWN, bis der Sender sich meldet.
-9. **Rate-Limit** je Adresse wie für die übrigen öffentlichen Endpunkte (10/s, Spitze 50). Der Endpunkt gehört nicht zu
-   den über CORS freigegebenen.
+9. **Rate-Limit** je Adresse wie für die übrigen öffentlichen Endpunkte (10/s, Spitze 50).
 
 ### Offene Fragen an den Projektinhaber
 

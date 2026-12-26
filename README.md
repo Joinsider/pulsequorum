@@ -10,7 +10,7 @@
 
 Pulsequorum prüft die Erreichbarkeit von Diensten von mehreren Knoten aus. Die Knoten bilden einen Raft-Cluster: Ein Monitor gilt erst dann als ausgefallen, wenn sich ein Quorum einig ist. Netzprobleme an einem einzelnen Standort erzeugen so keinen Fehlalarm, und der Ausfall eines Knotens unterbricht die Überwachung nicht.
 
-- **Monitortypen:** HTTP(S) (auch mit Client-Zertifikat/mTLS), TCP, DNS und ICMP
+- **Monitortypen:** HTTP(S) (auch mit Client-Zertifikat/mTLS), TCP, DNS und ICMP, dazu Push-Monitore für Cronjobs
 - **Konsens-Status:** Heartbeats werden zwischen den Knoten repliziert, Statuswechsel und Incidents laufen über Raft
 - **Alarme:** Benachrichtigungskanäle (Shoutrrr-URLs, Webhooks) mit Bündelung, Rate-Limits und Wartungsfenstern
 - **Uptime:** Rollups, Latenzen je Knoten und Aufbewahrungsfristen
@@ -63,6 +63,7 @@ Danach `http://localhost:8080/setup` öffnen und den ersten Administrator anlege
 | [CA-Rotation](docs/betrieb/ca-rotation.md) | Cluster-CA tauschen, regulär und im Notfall |
 | [SSRF-Schutz](docs/betrieb/ssrf.md) | Zielprüfung und Ausnahmen |
 | [ICMP im Container](docs/betrieb/icmp.md) | Ping-Monitore in Containern |
+| [Push-Monitore](docs/betrieb/push-monitore.md) | Cronjobs und Systeme, die sich selbst melden |
 | [Client-Zertifikate (mTLS)](docs/betrieb/mtls-monitore.md) | HTTP-Monitore für Ziele mit mTLS |
 | [Release](docs/betrieb/release.md) | Ablauf, Prüfung und Fehlerfälle |
 
