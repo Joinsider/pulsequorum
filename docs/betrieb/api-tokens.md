@@ -28,6 +28,7 @@ curl -X POST https://uptime.example/api/v1/api-tokens \
 - `/auth/*`, `/me`
 - Nutzerverwaltung
 - `/api-tokens`
+- `/status-pages` (siehe [statusseiten.md](statusseiten.md))
 - `/admin/*`, Cluster- und Mandantenverwaltung
 
 Das FSM lehnt Token-Befehle an Nutzern, Mandanten und Clusterobjekten zusätzlich ab.

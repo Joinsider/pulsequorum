@@ -64,6 +64,7 @@ Danach `http://localhost:8080/setup` öffnen und den ersten Administrator anlege
 | [SSRF-Schutz](docs/betrieb/ssrf.md) | Zielprüfung und Ausnahmen |
 | [ICMP im Container](docs/betrieb/icmp.md) | Ping-Monitore in Containern |
 | [Push-Monitore](docs/betrieb/push-monitore.md) | Cronjobs und Systeme, die sich selbst melden |
+| [Statusseiten](docs/betrieb/statusseiten.md) | Öffentliche Seiten, Rechte, Reverse Proxy |
 | [Client-Zertifikate (mTLS)](docs/betrieb/mtls-monitore.md) | HTTP-Monitore für Ziele mit mTLS |
 | [Release](docs/betrieb/release.md) | Ablauf, Prüfung und Fehlerfälle |
 

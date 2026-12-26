@@ -140,6 +140,7 @@ Der Projektinhaber hat den Entwurf der Seite freigegeben. Damit ist der Prüfpun
   Uhrzeiten nennen sie.
 - **Hingenommen.** Beim Neuladen springen auf- und zugeklappte Bereiche in den Ausgangszustand. Der Wert eines einzelnen
   Tages erscheint nur beim Überfahren mit der Maus. Auf schmalen Bildschirmen sind 45 statt 90 Tage zu sehen.
+- **API-Tokens** dürfen Statusseiten nicht verwalten. Was öffentlich wird, entscheidet ein angemeldeter Mensch.
 - **CSS.** Es steht in der Seite selbst und ist in der CSP über seinen Hash erlaubt. So bleibt es bei einer Antwort.
 
 ## Konsequenzen
