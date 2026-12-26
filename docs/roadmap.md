@@ -141,7 +141,7 @@ ADRs 0034–0040 vorgeschlagen am 2026-11-19; 0035–0040 am 2026-11-20 akzeptie
 
 | AP | Inhalt | Status |
 |----|--------|--------|
-| AP-6.1 | Statusseiten pro Mandant (FA-STP-01) | offen (ADR 0046 Accepted); beginnt mit einem Entwurf der Seite, den der Projektinhaber freigibt, bevor das Backend entsteht |
+| AP-6.1 | Statusseiten pro Mandant (FA-STP-01) | 🔄 in Arbeit (ADR 0046 Accepted, Entwurf der Seite am 2026-12-26 freigegeben), Branch `feat/AP6.1-status-pages` |
 | AP-6.2 | Push-/Heartbeat-Monitore (FA-CHK-50..53), ADR 0045 | 🔄 Umgesetzt auf Branch `feat/AP6.2-push-monitors`, ADR 0045 Accepted, Merge steht aus: Befehlsstufe 14 (`SetPushToken`, `RecordPushes`), Migration `00023_push_monitors`, `internal/push` (Sammeln und gebündelt schreiben), `internal/checker/pushcheck`, `GET`/`POST /api/v1/push/{token}`, Backup-Format 2, Bereich „Push“ auf der Detailseite, Doku `docs/betrieb/push-monitore.md`. Test mit drei Votern samt Leaderwechsel: `internal/clusterhost/push_test.go` |
 | AP-6.3 | Weitere Typen (Zertifikats-/Domain-Ablauf, gRPC-Health, SMTP/IMAP, DB, MQTT) | offen (ADR 0047 Accepted) |
 | AP-6.4 | Node-Labels, Proxy pro Monitor, Gruppen-Monitore | ⬜ |
