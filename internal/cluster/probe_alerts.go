@@ -89,7 +89,11 @@ func applySetProbeAlert(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 	}); err != nil {
 		return nil, storeError(err)
 	}
-	if err := enqueueProbeOfflineAlerts(ctx, tx, tenantID, key, since, now, s.GetSenderNodeId(), n, active); err != nil {
+	change := probeOfflineChange{
+		tenantID: tenantID, key: key, since: since, now: now,
+		senderNodeID: s.GetSenderNodeId(), probe: n, active: active,
+	}
+	if err := enqueueProbeOfflineAlerts(ctx, tx, change); err != nil {
 		return nil, err
 	}
 	return json.Marshal(ProbeAlertResult{Changed: true})
@@ -119,28 +123,43 @@ func validateSetProbeAlert(ctx context.Context, tx store.StateTx, cmd *pb.Comman
 	return n, tenantID, nil
 }
 
-func enqueueProbeOfflineAlerts(ctx context.Context, tx store.StateTx, tenantID, key string, since, now int64, senderNodeID string, n store.Node, active bool) error {
-	sender, err := buildConfirmedSender(ctx, tx, senderNodeID)
+// probeOfflineChange is one change of a private probe's offline alert, as
+// enqueueProbeOfflineAlerts notifies it.
+type probeOfflineChange struct {
+	tenantID string
+	// key is the alert key shared by all deliveries of the change.
+	key string
+	// since is the start of the offline period, now the time of the change.
+	since, now   int64
+	senderNodeID string
+	probe        store.Node
+	active       bool
+}
+
+// enqueueProbeOfflineAlerts enqueues the change for every channel of the tenant
+// that is enabled and subscribed to probe_offline.
+func enqueueProbeOfflineAlerts(ctx context.Context, tx store.StateTx, c probeOfflineChange) error {
+	sender, err := buildConfirmedSender(ctx, tx, c.senderNodeID)
 	if err != nil {
 		return err
 	}
-	probeName := n.Name
+	probeName := c.probe.Name
 	if probeName == "" {
-		probeName = n.ID
+		probeName = c.probe.ID
 	}
 	payload, err := json.Marshal(AlertPayload{
-		AlertID:   key,
-		TenantID:  tenantID,
+		AlertID:   c.key,
+		TenantID:  c.tenantID,
 		Event:     store.EventProbeOffline,
-		SinceMs:   since,
+		SinceMs:   c.since,
 		Confirmed: true,
 		Sender:    sender,
-		Probe:     &ProbeAlertInfo{ID: n.ID, Name: probeName, Active: active},
+		Probe:     &ProbeAlertInfo{ID: c.probe.ID, Name: probeName, Active: c.active},
 	})
 	if err != nil {
 		return err
 	}
-	channels, err := tx.ListChannels(ctx, tenantID)
+	channels, err := tx.ListChannels(ctx, c.tenantID)
 	if err != nil {
 		return storeError(err)
 	}
@@ -149,8 +168,8 @@ func enqueueProbeOfflineAlerts(ctx context.Context, tx store.StateTx, tenantID, 
 			continue
 		}
 		// A probe alert has no monitor; the outbox stores NULL for monitor_id.
-		if err := enqueueAlertDelivery(ctx, tx, now, store.AlertDelivery{
-			TenantID: tenantID, AlertKey: key, ChannelID: ch.ID, Payload: payload,
+		if err := enqueueAlertDelivery(ctx, tx, c.now, store.AlertDelivery{
+			TenantID: c.tenantID, AlertKey: c.key, ChannelID: ch.ID, Payload: payload,
 		}); err != nil {
 			return storeError(err)
 		}

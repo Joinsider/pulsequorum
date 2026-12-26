@@ -258,80 +258,143 @@ func applyPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command) (json.
 	if err := checkAuditHints(ctx, tx, cmd); err != nil {
 		return nil, err
 	}
+	// Each group handles its own command types and reports whether it did.
+	// The groups are disjoint, so the order between them does not matter.
 	if res, handled, err := applyTenantAndAuthPayload(ctx, tx, cmd); handled {
 		return res, err
 	}
+	if res, handled, err := applyClusterPayload(ctx, tx, cmd); handled {
+		return res, err
+	}
+	if res, handled, err := applyMonitoringPayload(ctx, tx, cmd); handled {
+		return res, err
+	}
+	return nil, unhandledPayload(cmd)
+}
+
+// unhandledPayload is the answer for a command whose payload no dispatch group
+// handles: a missing payload is invalid, any other payload is unsupported.
+func unhandledPayload(cmd *pb.Command) error {
+	if cmd.GetPayload() == nil {
+		return invalid("command without payload")
+	}
+	return &CommandError{Code: CodeUnsupported, Message: fmt.Sprintf("payload %T is not supported yet", cmd.GetPayload())}
+}
+
+// applyClusterPayload dispatches the commands about nodes, probes, certificates,
+// cluster CAs, backups and the audit or checkpoint housekeeping.
+func applyClusterPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command) (json.RawMessage, bool, error) {
+	switch p := cmd.GetPayload().(type) {
+	case *pb.Command_Checkpoint:
+		res, err := applyCheckpoint(ctx, tx)
+		return res, true, err
+	case *pb.Command_PruneAudit:
+		res, err := applyPruneAudit(ctx, tx, cmd, p.PruneAudit)
+		return res, true, err
+	case *pb.Command_Batch:
+		res, err := applyBatch(ctx, tx, cmd, p.Batch)
+		return res, true, err
+	case *pb.Command_RegisterNode:
+		res, err := applyRegisterNode(ctx, tx, cmd, p.RegisterNode)
+		return res, true, err
+	case *pb.Command_RegisterProbe:
+		res, err := applyRegisterProbe(ctx, tx, cmd, p.RegisterProbe)
+		return res, true, err
+	case *pb.Command_RedeemJoinToken:
+		res, err := applyRedeemJoinToken(ctx, tx, cmd, p.RedeemJoinToken)
+		return res, true, err
+	case *pb.Command_RevokeCertificate:
+		res, err := applyRevokeCertificate(ctx, tx, cmd, p.RevokeCertificate)
+		return res, true, err
+	case *pb.Command_RevokeNode:
+		res, err := applyRevokeNode(ctx, tx, cmd, p.RevokeNode)
+		return res, true, err
+	case *pb.Command_SetFeatureLevel:
+		res, err := applySetFeatureLevel(ctx, tx, cmd, p.SetFeatureLevel)
+		return res, true, err
+	case *pb.Command_RecordIncarnation:
+		res, err := applyRecordIncarnation(ctx, tx, cmd, p.RecordIncarnation)
+		return res, true, err
+	case *pb.Command_SetNodeHealth:
+		res, err := applySetNodeHealth(ctx, tx, cmd, p.SetNodeHealth)
+		return res, true, err
+	case *pb.Command_SetNodeConnectivity:
+		res, err := applySetNodeConnectivity(ctx, tx, cmd, p.SetNodeConnectivity)
+		return res, true, err
+	case *pb.Command_RecordBackup:
+		res, err := applyRecordBackup(ctx, tx, cmd, p.RecordBackup)
+		return res, true, err
+	case *pb.Command_AddClusterCa:
+		res, err := applyAddClusterCA(ctx, tx, cmd, p.AddClusterCa)
+		return res, true, err
+	case *pb.Command_ActivateClusterCa:
+		res, err := applyActivateClusterCA(ctx, tx, cmd, p.ActivateClusterCa)
+		return res, true, err
+	case *pb.Command_RemoveClusterCa:
+		res, err := applyRemoveClusterCA(ctx, tx, cmd, p.RemoveClusterCa)
+		return res, true, err
+	case *pb.Command_RecordIssuedCertificate:
+		res, err := applyRecordIssuedCertificate(ctx, tx, cmd, p.RecordIssuedCertificate)
+		return res, true, err
+	default:
+		return nil, false, nil
+	}
+}
+
+// applyMonitoringPayload dispatches the commands about entities, monitor state,
+// alerts, push notifications and public status pages.
+func applyMonitoringPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command) (json.RawMessage, bool, error) {
 	switch p := cmd.GetPayload().(type) {
 	case *pb.Command_PutEntity:
-		return applyPut(ctx, tx, cmd, p.PutEntity)
+		res, err := applyPut(ctx, tx, cmd, p.PutEntity)
+		return res, true, err
 	case *pb.Command_DeleteEntity:
-		return applyDelete(ctx, tx, cmd, p.DeleteEntity)
+		res, err := applyDelete(ctx, tx, cmd, p.DeleteEntity)
+		return res, true, err
 	case *pb.Command_SetMonitorState:
-		return applySetMonitorState(ctx, tx, cmd, p.SetMonitorState)
+		res, err := applySetMonitorState(ctx, tx, cmd, p.SetMonitorState)
+		return res, true, err
 	case *pb.Command_EnqueueAlert:
-		return applyEnqueueAlert(ctx, tx, cmd, p.EnqueueAlert)
+		res, err := applyEnqueueAlert(ctx, tx, cmd, p.EnqueueAlert)
+		return res, true, err
 	case *pb.Command_AckAlertDelivery:
-		return applyAckAlertDelivery(ctx, tx, cmd, p.AckAlertDelivery)
-	case *pb.Command_RedeemJoinToken:
-		return applyRedeemJoinToken(ctx, tx, cmd, p.RedeemJoinToken)
-	case *pb.Command_RevokeCertificate:
-		return applyRevokeCertificate(ctx, tx, cmd, p.RevokeCertificate)
-	case *pb.Command_RevokeNode:
-		return applyRevokeNode(ctx, tx, cmd, p.RevokeNode)
-	case *pb.Command_RegisterNode:
-		return applyRegisterNode(ctx, tx, cmd, p.RegisterNode)
-	case *pb.Command_RegisterProbe:
-		return applyRegisterProbe(ctx, tx, cmd, p.RegisterProbe)
+		res, err := applyAckAlertDelivery(ctx, tx, cmd, p.AckAlertDelivery)
+		return res, true, err
 	case *pb.Command_SetProbeAlert:
-		return applySetProbeAlert(ctx, tx, cmd, p.SetProbeAlert)
-	case *pb.Command_SetNodeHealth:
-		return applySetNodeHealth(ctx, tx, cmd, p.SetNodeHealth)
-	case *pb.Command_SetNodeConnectivity:
-		return applySetNodeConnectivity(ctx, tx, cmd, p.SetNodeConnectivity)
-	case *pb.Command_SetFeatureLevel:
-		return applySetFeatureLevel(ctx, tx, cmd, p.SetFeatureLevel)
+		res, err := applySetProbeAlert(ctx, tx, cmd, p.SetProbeAlert)
+		return res, true, err
 	case *pb.Command_ClearMonitorFlapping:
-		return applyClearMonitorFlapping(ctx, tx, cmd, p.ClearMonitorFlapping)
+		res, err := applyClearMonitorFlapping(ctx, tx, cmd, p.ClearMonitorFlapping)
+		return res, true, err
 	case *pb.Command_ReportDegradedAlerts:
-		return applyReportDegradedAlerts(ctx, tx, cmd, p.ReportDegradedAlerts)
+		res, err := applyReportDegradedAlerts(ctx, tx, cmd, p.ReportDegradedAlerts)
+		return res, true, err
 	case *pb.Command_ResolveUnconfirmedAlerts:
-		return applyResolveUnconfirmedAlerts(ctx, tx, cmd, p.ResolveUnconfirmedAlerts)
+		res, err := applyResolveUnconfirmedAlerts(ctx, tx, cmd, p.ResolveUnconfirmedAlerts)
+		return res, true, err
 	case *pb.Command_RecordMonitorHistory:
-		return applyRecordMonitorHistory(ctx, tx, cmd, p.RecordMonitorHistory)
+		res, err := applyRecordMonitorHistory(ctx, tx, cmd, p.RecordMonitorHistory)
+		return res, true, err
 	case *pb.Command_SetSystemAlert:
-		return applySetSystemAlert(ctx, tx, cmd, p.SetSystemAlert)
-	case *pb.Command_RecordIncarnation:
-		return applyRecordIncarnation(ctx, tx, cmd, p.RecordIncarnation)
-	case *pb.Command_Checkpoint:
-		return applyCheckpoint(ctx, tx)
-	case *pb.Command_PruneAudit:
-		return applyPruneAudit(ctx, tx, cmd, p.PruneAudit)
-	case *pb.Command_Batch:
-		return applyBatch(ctx, tx, cmd, p.Batch)
-	case *pb.Command_RecordBackup:
-		return applyRecordBackup(ctx, tx, cmd, p.RecordBackup)
-	case *pb.Command_AddClusterCa:
-		return applyAddClusterCA(ctx, tx, cmd, p.AddClusterCa)
-	case *pb.Command_ActivateClusterCa:
-		return applyActivateClusterCA(ctx, tx, cmd, p.ActivateClusterCa)
-	case *pb.Command_RemoveClusterCa:
-		return applyRemoveClusterCA(ctx, tx, cmd, p.RemoveClusterCa)
-	case *pb.Command_RecordIssuedCertificate:
-		return applyRecordIssuedCertificate(ctx, tx, cmd, p.RecordIssuedCertificate)
+		res, err := applySetSystemAlert(ctx, tx, cmd, p.SetSystemAlert)
+		return res, true, err
 	case *pb.Command_SetPushToken:
-		return applySetPushToken(ctx, tx, cmd, p.SetPushToken)
+		res, err := applySetPushToken(ctx, tx, cmd, p.SetPushToken)
+		return res, true, err
 	case *pb.Command_RecordPushes:
-		return applyRecordPushes(ctx, tx, cmd, p.RecordPushes)
+		res, err := applyRecordPushes(ctx, tx, cmd, p.RecordPushes)
+		return res, true, err
 	case *pb.Command_PutStatusPage:
-		return applyPutStatusPage(ctx, tx, cmd, p.PutStatusPage)
+		res, err := applyPutStatusPage(ctx, tx, cmd, p.PutStatusPage)
+		return res, true, err
 	case *pb.Command_SetStatusPagePublished:
-		return applySetStatusPagePublished(ctx, tx, cmd, p.SetStatusPagePublished)
+		res, err := applySetStatusPagePublished(ctx, tx, cmd, p.SetStatusPagePublished)
+		return res, true, err
 	case *pb.Command_DeleteStatusPage:
-		return applyDeleteStatusPage(ctx, tx, cmd, p.DeleteStatusPage)
-	case nil:
-		return nil, invalid("command without payload")
+		res, err := applyDeleteStatusPage(ctx, tx, cmd, p.DeleteStatusPage)
+		return res, true, err
 	default:
-		return nil, &CommandError{Code: CodeUnsupported, Message: fmt.Sprintf("payload %T is not supported yet", p)}
+		return nil, false, nil
 	}
 }
 
@@ -614,27 +677,16 @@ func syncPausedState(ctx context.Context, tx store.StateTx, tenantID, monitorID 
 func applySetMonitorState(ctx context.Context, tx store.StateTx, cmd *pb.Command, set *pb.SetMonitorState) (json.RawMessage, error) {
 	tenantID, monitorID := cmd.GetTenantId(), set.GetMonitorId()
 	to := store.MonitorStatus(set.GetStatus())
-	switch {
-	case tenantID == "" || monitorID == "":
-		return nil, invalid("monitor state without tenant or monitor")
-	case !to.Valid() || to == store.StatusPaused:
-		return nil, invalid("monitor state %q cannot be set", to)
-	case to == store.StatusDown && set.GetIncident().GetIncidentId() == "":
-		return nil, invalid("change to DOWN without incident")
+	if err := validateMonitorStateChange(tenantID, monitorID, to, set); err != nil {
+		return nil, err
 	}
 
 	cur, err := tx.GetMonitorState(ctx, tenantID, monitorID)
 	if err != nil {
 		return nil, storeError(err)
 	}
-	if cur.Status == store.StatusPaused {
-		return nil, &CommandError{Code: CodeConflict, Message: fmt.Sprintf("monitor %s is paused", monitorID)}
-	}
-	if cur.Status != store.MonitorStatus(set.GetExpectedStatus()) {
-		return nil, &CommandError{Code: CodeConflict, Message: fmt.Sprintf("monitor %s is %s, not %s", monitorID, cur.Status, set.GetExpectedStatus())}
-	}
-	if cur.Status == to {
-		return nil, invalid("monitor %s is already %s", monitorID, to)
+	if err := checkMonitorStateTransition(cur, to, set, monitorID); err != nil {
+		return nil, err
 	}
 	// The history must stay ordered; a change never predates the current state.
 	since := max(set.GetSinceMs(), cur.SinceMs)
@@ -645,25 +697,69 @@ func applySetMonitorState(ctx context.Context, tx store.StateTx, cmd *pb.Command
 		}
 	}
 	if to == store.StatusDown {
-		inc := set.GetIncident()
-		err := tx.OpenIncident(ctx, store.Incident{
-			TenantID:      tenantID,
-			ID:            inc.GetIncidentId(),
-			MonitorID:     monitorID,
-			StartedMs:     since,
-			Cause:         inc.GetCause(),
-			ErrorClass:    ErrorClassFromProto(inc.GetErrorClass()),
-			AffectedNodes: inc.GetAffectedNodeIds(),
-			Confirmed:     set.GetConfirmed(),
-		})
-		if err != nil {
+		if err := openMonitorIncident(ctx, tx, tenantID, monitorID, set, since); err != nil {
 			return nil, storeError(err)
 		}
 	}
-	err = tx.PutMonitorState(ctx, tenantID, monitorID, store.MonitorState{Status: to, Confirmed: set.GetConfirmed(), SinceMs: since})
-	if err != nil {
+	if err := tx.PutMonitorState(ctx, tenantID, monitorID, store.MonitorState{Status: to, Confirmed: set.GetConfirmed(), SinceMs: since}); err != nil {
 		return nil, storeError(err)
 	}
+	if err := finishMonitorStateChange(ctx, tx, cmd, set, cur, to, since); err != nil {
+		return nil, err
+	}
+	return json.Marshal(StateResult{Status: to})
+}
+
+// validateMonitorStateChange rejects a change that is malformed on its own,
+// before the monitor state is read.
+func validateMonitorStateChange(tenantID, monitorID string, to store.MonitorStatus, set *pb.SetMonitorState) error {
+	switch {
+	case tenantID == "" || monitorID == "":
+		return invalid("monitor state without tenant or monitor")
+	case !to.Valid() || to == store.StatusPaused:
+		return invalid("monitor state %q cannot be set", to)
+	case to == store.StatusDown && set.GetIncident().GetIncidentId() == "":
+		return invalid("change to DOWN without incident")
+	}
+	return nil
+}
+
+// checkMonitorStateTransition rejects a change against the current state of the
+// monitor: a paused monitor, a stale expectation or a change to the same state.
+func checkMonitorStateTransition(cur store.MonitorState, to store.MonitorStatus, set *pb.SetMonitorState, monitorID string) error {
+	if cur.Status == store.StatusPaused {
+		return &CommandError{Code: CodeConflict, Message: fmt.Sprintf("monitor %s is paused", monitorID)}
+	}
+	if cur.Status != store.MonitorStatus(set.GetExpectedStatus()) {
+		return &CommandError{Code: CodeConflict, Message: fmt.Sprintf("monitor %s is %s, not %s", monitorID, cur.Status, set.GetExpectedStatus())}
+	}
+	if cur.Status == to {
+		return invalid("monitor %s is already %s", monitorID, to)
+	}
+	return nil
+}
+
+// openMonitorIncident opens the incident that a change to DOWN starts.
+func openMonitorIncident(ctx context.Context, tx store.StateTx, tenantID, monitorID string, set *pb.SetMonitorState, since int64) error {
+	inc := set.GetIncident()
+	return tx.OpenIncident(ctx, store.Incident{
+		TenantID:      tenantID,
+		ID:            inc.GetIncidentId(),
+		MonitorID:     monitorID,
+		StartedMs:     since,
+		Cause:         inc.GetCause(),
+		ErrorClass:    ErrorClassFromProto(inc.GetErrorClass()),
+		AffectedNodes: inc.GetAffectedNodeIds(),
+		Confirmed:     set.GetConfirmed(),
+	})
+}
+
+// finishMonitorStateChange records the state event, prunes the status history,
+// and notifies the subscribers unless flapping suppresses the change. The
+// returned errors are already converted to command errors where they are
+// deterministic.
+func finishMonitorStateChange(ctx context.Context, tx store.StateTx, cmd *pb.Command, set *pb.SetMonitorState, cur store.MonitorState, to store.MonitorStatus, since int64) error {
+	tenantID, monitorID := cmd.GetTenantId(), set.GetMonitorId()
 	ev := StateEvent{TenantID: tenantID, MonitorID: monitorID, Status: to, Confirmed: set.GetConfirmed(),
 		SinceMs: since, IncidentResolved: cur.Status == store.StatusDown}
 	if to == store.StatusDown {
@@ -671,20 +767,21 @@ func applySetMonitorState(ctx context.Context, tx store.StateTx, cmd *pb.Command
 	}
 	recordStateEvent(ctx, ev)
 	if err := tx.PruneStatusHistory(ctx, tenantID, monitorID, cmd.GetIssuedAtMs()-statusHistoryRetention.Milliseconds()); err != nil {
-		return nil, err
+		return err
 	}
 	// Flapping decides whether the change notifies at all (ADR 0023, 4); the
 	// status itself is written in any case.
 	suppressed, err := handleFlapping(ctx, tx, cmd, set, cur, to, since)
 	if err != nil {
-		return nil, storeError(err)
+		return storeError(err)
 	}
-	if !suppressed {
-		if err := notifyStateChange(ctx, tx, cmd, set, cur.Status, to, since); err != nil {
-			return nil, storeError(err)
-		}
+	if suppressed {
+		return nil
 	}
-	return json.Marshal(StateResult{Status: to})
+	if err := notifyStateChange(ctx, tx, cmd, set, cur.Status, to, since); err != nil {
+		return storeError(err)
+	}
+	return nil
 }
 
 // StateResult is the result of a SetMonitorState command.

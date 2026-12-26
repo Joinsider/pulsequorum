@@ -109,36 +109,52 @@ func statusPageFromDocument(tenantID, id string, doc StatusPageDocument, issuedA
 	if !ok {
 		return store.StatusPage{}, invalid("status page description must be at most %d characters without control characters", MaxStatusPageDescriptionRunes)
 	}
-	// Groups and entries keep the order of the document.
-	groups := make([]store.StatusPageGroup, 0, len(doc.Groups))
-	entries := 0
-	for _, g := range doc.Groups {
-		name, ok := statusPageText(g.Name, 1, MaxStatusPageTitleRunes, false)
-		if !ok {
-			return store.StatusPage{}, invalid("status page group name must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
-		}
-		entries += len(g.Entries)
-		if entries > MaxStatusPageEntries {
-			return store.StatusPage{}, invalid("status page has more than %d entries", MaxStatusPageEntries)
-		}
-		out := make([]store.StatusPageEntry, 0, len(g.Entries))
-		for _, e := range g.Entries {
-			if e.MonitorID == "" {
-				return store.StatusPage{}, invalid("status page entry without monitor")
-			}
-			entryName, ok := statusPageText(e.Name, 1, MaxStatusPageTitleRunes, false)
-			if !ok {
-				return store.StatusPage{}, invalid("status page entry name must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
-			}
-			out = append(out, store.StatusPageEntry{MonitorID: e.MonitorID, Name: entryName})
-		}
-		groups = append(groups, store.StatusPageGroup{Name: name, Entries: out})
+	groups, err := statusPageGroups(doc.Groups)
+	if err != nil {
+		return store.StatusPage{}, err
 	}
 	return store.StatusPage{
 		TenantID: tenantID, ID: id, Slug: doc.Slug, Title: title, Description: description,
 		Language: doc.Language, Timezone: doc.Timezone, Groups: groups,
 		CreatedMs: issuedAt, UpdatedMs: issuedAt,
 	}, nil
+}
+
+// statusPageGroups validates the groups and keeps the order of the document.
+func statusPageGroups(in []store.StatusPageGroup) ([]store.StatusPageGroup, error) {
+	groups := make([]store.StatusPageGroup, 0, len(in))
+	total := 0
+	for _, g := range in {
+		name, ok := statusPageText(g.Name, 1, MaxStatusPageTitleRunes, false)
+		if !ok {
+			return nil, invalid("status page group name must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
+		}
+		total += len(g.Entries)
+		if total > MaxStatusPageEntries {
+			return nil, invalid("status page has more than %d entries", MaxStatusPageEntries)
+		}
+		entries, err := statusPageEntries(g.Entries)
+		if err != nil {
+			return nil, err
+		}
+		groups = append(groups, store.StatusPageGroup{Name: name, Entries: entries})
+	}
+	return groups, nil
+}
+
+func statusPageEntries(in []store.StatusPageEntry) ([]store.StatusPageEntry, error) {
+	entries := make([]store.StatusPageEntry, 0, len(in))
+	for _, e := range in {
+		if e.MonitorID == "" {
+			return nil, invalid("status page entry without monitor")
+		}
+		name, ok := statusPageText(e.Name, 1, MaxStatusPageTitleRunes, false)
+		if !ok {
+			return nil, invalid("status page entry name must be 1 to %d characters without control characters", MaxStatusPageTitleRunes)
+		}
+		entries = append(entries, store.StatusPageEntry{MonitorID: e.MonitorID, Name: name})
+	}
+	return entries, nil
 }
 
 // StatusPageLimitViolation returns a CodeLimitExceeded error if one more status
