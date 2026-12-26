@@ -334,7 +334,7 @@ func (w *writeDeadlineWriter) SetWriteDeadline(t time.Time) error {
 func TestBackupWriteDeadlineOnlyForCreateBackup(t *testing.T) {
 	t.Parallel()
 	called := 0
-	var f gen.StrictHandlerFunc = func(context.Context, http.ResponseWriter, *http.Request, any) (any, error) {
+	f := func(context.Context, http.ResponseWriter, *http.Request, any) (any, error) {
 		called++
 		return "ok", nil
 	}
