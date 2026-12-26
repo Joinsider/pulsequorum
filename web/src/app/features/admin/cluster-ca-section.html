@@ -19,7 +19,7 @@
         @if (s.phaseSince; as since) {
           <p class="hint">
             <time [attr.datetime]="since">{{
-              t('admin.cluster.ca.since', { when: since | date: 'medium' })
+              t('admin.cluster.ca.since', { when: since | localDate: 'medium' : lang() })
             }}</time>
           </p>
         }
@@ -41,7 +41,9 @@
             <span class="chip">{{ t('admin.cluster.ca.state.' + ca.state) }}</span>
             <span class="ca-item__expiry">
               {{ t('admin.cluster.ca.expires') }}
-              <time [attr.datetime]="ca.notAfter">{{ ca.notAfter | date: 'mediumDate' }}</time>
+              <time [attr.datetime]="ca.notAfter">{{
+                ca.notAfter | localDate: 'mediumDate' : lang()
+              }}</time>
             </span>
           </li>
         } @empty {

@@ -48,7 +48,9 @@
           <div class="row__facts">
             <span class="chip">{{ t('apiTokens.role.' + token.role) }}</span>
             <span class="muted">
-              {{ t('apiTokens.expiresOn', { when: (token.expiresAt | date: 'medium') }) }}
+              {{
+                t('apiTokens.expiresOn', { when: (token.expiresAt | localDate: 'medium' : lang()) })
+              }}
             </span>
             @if (token.expired) {
               <span class="badge badge--off">{{ t('apiTokens.expiredBadge') }}</span>
