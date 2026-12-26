@@ -45,6 +45,7 @@ const NAV_ITEMS: readonly NavItem[] = [
   { path: '/incidents', labelKey: 'nav.incidents', icon: 'warning' },
   { path: '/channels', labelKey: 'nav.channels', icon: 'notifications' },
   { path: '/maintenance', labelKey: 'nav.maintenance', icon: 'build' },
+  { path: '/status-pages', labelKey: 'nav.statusPages', icon: 'monitorHeart' },
   { path: '/users', labelKey: 'nav.users', icon: 'group', adminOnly: true, localOnly: true },
   { path: '/probes', labelKey: 'nav.probes', icon: 'hub', adminOnly: true },
   { path: '/api-tokens', labelKey: 'nav.apiTokens', icon: 'code', adminOnly: true },

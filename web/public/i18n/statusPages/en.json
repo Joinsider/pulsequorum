@@ -1,0 +1,88 @@
+{
+  "title": "Status pages",
+  "new": "New status page",
+  "list": {
+    "label": "Status pages",
+    "published": "Published",
+    "draft": "Draft",
+    "address": "Public address",
+    "entries": "Entries",
+    "entryCount": "{{ count }} in the groups",
+    "openNamed": "Open the public page of {{ name }} (new tab)",
+    "editNamed": "Edit {{ name }}",
+    "publishNamed": "Publish {{ name }}",
+    "unpublishNamed": "Withdraw publication of {{ name }}",
+    "deleteNamed": "Delete {{ name }}"
+  },
+  "empty": {
+    "title": "No status page yet",
+    "text": "A status page shows visitors without a login how selected monitors are doing: state, uptime, incidents and history. You create groups, add monitors and give each one a public name. The page is only published when you release it."
+  },
+  "publish": {
+    "title": "Publish {{ name }}?",
+    "message": "Anyone with the address can see the page {{ name }} without logging in. That includes the names of the entries, their state, the uptime and the incidents. Editors can change the published page afterwards. Changes are public within 30 seconds.",
+    "confirm": "Publish"
+  },
+  "unpublish": {
+    "title": "Withdraw {{ name }}?",
+    "message": "The page {{ name }} is no longer publicly reachable afterwards. It is kept as a draft and can be published again.",
+    "confirm": "Withdraw"
+  },
+  "delete": {
+    "title": "Delete {{ name }}?",
+    "message": "The page {{ name }} is deleted with all its groups and entries. The public address will no longer serve anything. This cannot be undone."
+  },
+  "errors": {
+    "action": "The action could not be completed. Please try again.",
+    "load": "The status pages could not be loaded.",
+    "loadOne": "The status page could not be loaded.",
+    "validation": "Please check the marked fields.",
+    "forbidden": "Your role does not allow this change.",
+    "slugTaken": "This address is already taken. Choose another one.",
+    "required": "Required.",
+    "tooLong": "Too long.",
+    "slugLength": "The address must be 3 to 63 characters long.",
+    "slugPattern": "Only lower case letters, digits and hyphens, not at the start or end.",
+    "timezone": "Choose a valid time zone.",
+    "groups": "At most 20 groups are allowed.",
+    "entries": "At most 100 entries are allowed in all groups together."
+  },
+  "editor": {
+    "newTitle": "New status page",
+    "editTitle": "Edit status page",
+    "general": "General",
+    "pageTitle": "Title",
+    "slug": "Address (slug)",
+    "slugHint": "Last part of the address /status/… Only a to z, 0 to 9 and hyphens.",
+    "description": "Description",
+    "language": "Language",
+    "languageDe": "German",
+    "languageEn": "English",
+    "zone": "Time zone",
+    "zoneHint": "Times and day bars use this time zone.",
+    "publishedNote": "The page is published. Changes are public within 30 seconds.",
+    "groups": "Groups and entries",
+    "counts": "Entries in total: {{ entries }} of {{ max }}",
+    "noGroups": "No group yet. Groups bundle monitors, for example Web or Databases.",
+    "groupName": "Group name",
+    "groupNumber": "Group {{ number }}",
+    "moveGroupUp": "Move group {{ name }} up",
+    "moveGroupDown": "Move group {{ name }} down",
+    "removeGroup": "Remove group {{ name }}",
+    "addGroup": "Add group",
+    "entries": "Entries",
+    "monitor": "Monitor",
+    "unknownMonitor": "Unknown monitor",
+    "entryName": "Public name",
+    "entryNameHint": "This name becomes public. Replace internal names.",
+    "moveEntryUp": "Move entry {{ name }} up",
+    "moveEntryDown": "Move entry {{ name }} down",
+    "removeEntry": "Remove entry {{ name }}",
+    "noEntries": "No entry in this group yet.",
+    "searchMonitors": "Search monitors",
+    "searchHint": "Type part of the name, then choose a match.",
+    "noMonitorMatch": "No monitor matches the search.",
+    "addToGroup": "Add {{ monitor }} to {{ group }}",
+    "save": "Save"
+  }
+}

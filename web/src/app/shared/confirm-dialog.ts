@@ -20,10 +20,13 @@ export interface ConfirmOptions {
   confirmKey?: string;
   /** Marks irreversible actions: the confirm button uses the warning colour. */
   danger?: boolean;
+  /** Interpolation values for the title and the message, e.g. the name of the object. */
+  params?: Record<string, unknown>;
 }
 
-export interface ConfirmData extends Required<Omit<ConfirmOptions, 'danger'>> {
+export interface ConfirmData extends Required<Omit<ConfirmOptions, 'danger' | 'params'>> {
   danger: boolean;
+  params?: Record<string, unknown>;
 }
 
 /** Dialog body used by {@link confirm}. Closes with `true` only on confirmation. */
@@ -31,9 +34,9 @@ export interface ConfirmData extends Required<Omit<ConfirmOptions, 'danger'>> {
   selector: 'app-confirm-dialog',
   imports: [MatDialogModule, MatButtonModule, TranslocoPipe],
   template: `
-    <h2 mat-dialog-title>{{ data.titleKey | transloco }}</h2>
+    <h2 mat-dialog-title>{{ data.titleKey | transloco: data.params }}</h2>
     <mat-dialog-content class="form-stack">
-      <p>{{ data.messageKey | transloco }}</p>
+      <p>{{ data.messageKey | transloco: data.params }}</p>
     </mat-dialog-content>
     <mat-dialog-actions align="end">
       <button mat-button type="button" [mat-dialog-close]="false">
@@ -76,6 +79,7 @@ export function confirm(dialog: MatDialog, options: ConfirmOptions): Promise<boo
     messageKey: options.messageKey,
     confirmKey: options.confirmKey ?? 'common.confirm',
     danger: options.danger ?? false,
+    ...(options.params ? { params: options.params } : {}),
   };
   const ref: MatDialogRef<ConfirmDialog, boolean> = dialog.open(ConfirmDialog, {
     data,
