@@ -97,6 +97,8 @@ summary:focus-visible, a:focus-visible { outline: 2px solid var(--status-mainten
 
 .entry { display: grid; grid-template-columns: 1fr auto; gap: 0.5rem 1rem; padding: 0.5rem 1.25rem 1.25rem; }
 .entry h3 { font-size: 1rem; font-weight: 500; overflow-wrap: anywhere; }
+/* Text for screen readers; the bars are only a picture of it. */
+.vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .strip { grid-column: 1 / -1; display: flex; align-items: end; gap: 1px; height: 2rem; }
 /* Trouble is taller as well as coloured, so it does not depend on colour. */
 .strip i { position: relative; flex: 1 1 0; height: 60%; border-radius: 1px; background: var(--status-operational); }
