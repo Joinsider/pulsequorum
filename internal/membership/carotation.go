@@ -179,7 +179,7 @@ func (c *CARotator) wait(ctx context.Context) time.Duration {
 }
 
 // tick moves the rotation to the next phase if nothing blocks it. An aborted
-// rotation is always finished: the operator has decided already.
+// rotation goes on even in manual mode: the operator has decided already.
 func (c *CARotator) tick(ctx context.Context) {
 	if !c.Raft.IsLeader() {
 		c.resetFollowed()

@@ -224,11 +224,14 @@ func TestCARotationAbort(t *testing.T) {
 	oldCA := clusterCAs(ctx, t, leader)[0].Fingerprint
 	rotate := &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Manual: true}
 
+	started := time.Now()
 	mustRotateCA(ctx, t, leader, rotate)
 	if _, err := rotateCA(ctx, leader, rotate); err == nil {
 		t.Error("a second rotation started")
 	}
-	if _, err := rotateCA(ctx, leader, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ACTIVATE}); err == nil {
+	// On a loaded machine the short dwell time can pass before this call; the
+	// activation is then allowed. TestDwellTime covers the rule with a fake clock.
+	if _, err := rotateCA(ctx, leader, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ACTIVATE}); err == nil && time.Since(started) < testCARotationDwell {
 		t.Error("activation without the minimum dwell time")
 	}
 	mustRotateCA(ctx, t, leader, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ABORT})
