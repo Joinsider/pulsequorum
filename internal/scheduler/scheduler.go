@@ -273,12 +273,15 @@ func (s *Scheduler) run(ctx context.Context, e *entry, scheduled time.Time) {
 		typ = s.observedType(m.Type)
 		obs.CheckStarted(typ)
 	}
-	res := s.execute(checkCtx, m)
+	res := s.execute(checker.WithMonitor(checkCtx, m.TenantID, m.ID), m)
 	if obs != nil {
 		obs.CheckFinished(typ, strings.ToLower(res.Status.String()), time.Since(began))
 	}
 	if ctx.Err() != nil {
 		return // monitor removed or node shutting down; the result is meaningless
+	}
+	if res.Status == checker.StatusNone {
+		return // no verdict: a missing heartbeat never counts as DOWN (FA-CON-05)
 	}
 	s.opts.Sink.Record(ctx, Outcome{Monitor: m, Scheduled: scheduled, Started: started, Result: res})
 }

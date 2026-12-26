@@ -280,6 +280,16 @@ func (Unimplemented) PauseMonitor(context.Context, gen.PauseMonitorRequestObject
 	return nil, ErrNotImplemented
 }
 
+// GetMonitorPush is not implemented yet.
+func (Unimplemented) GetMonitorPush(context.Context, gen.GetMonitorPushRequestObject) (gen.GetMonitorPushResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// CreatePushToken is not implemented yet.
+func (Unimplemented) CreatePushToken(context.Context, gen.CreatePushTokenRequestObject) (gen.CreatePushTokenResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
 // ResumeMonitor is not implemented yet.
 func (Unimplemented) ResumeMonitor(context.Context, gen.ResumeMonitorRequestObject) (gen.ResumeMonitorResponseObject, error) {
 	return nil, ErrNotImplemented

@@ -377,9 +377,9 @@ func createTokenRes(t *testing.T, e *env, admin []string, name, role string) gen
 // incidents, stream, tenant and audit.
 var wantTokenOperations = []string{
 	"bulkMonitors", "cloneMonitor", "createMaintenanceWindow", "createMonitor",
-	"createNotificationChannel", "createStreamTicket", "deleteMaintenanceWindow",
+	"createNotificationChannel", "createPushToken", "createStreamTicket", "deleteMaintenanceWindow",
 	"deleteMonitor", "deleteNotificationChannel", "getHealth", "getIncident",
-	"getMaintenanceWindow", "getMonitor", "getNotificationChannel", "getOwnTenant",
+	"getMaintenanceWindow", "getMonitor", "getMonitorPush", "getNotificationChannel", "getOwnTenant",
 	"getUptime", "listAssignableNodes", "listAudit", "listHeartbeats", "listIncidents",
 	"listMaintenanceWindows", "listMonitorTypes", "listMonitors",
 	"listNotificationChannels", "listPublicNodes", "pauseMonitor", "resumeMonitor", "testMonitor",

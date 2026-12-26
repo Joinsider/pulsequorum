@@ -40,7 +40,9 @@ import type {
   Monitor,
   MonitorInput,
   MonitorPage,
+  MonitorPush,
   MonitorType,
+  PushToken,
   UptimeStats
 } from '../../model';
 
@@ -603,6 +605,76 @@ export class MonitorsService {
     );
   }
 /**
+ * @summary Token state and last push of a push monitor (ADR 0045)
+ */
+ getMonitorPush<TData = MonitorPush>(monitorId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ getMonitorPush<TData = MonitorPush>(monitorId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getMonitorPush<TData = MonitorPush>(monitorId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getMonitorPush<TData = MonitorPush>(
+    monitorId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/v1/monitors/${monitorId}/push`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/v1/monitors/${monitorId}/push`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/v1/monitors/${monitorId}/push`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+/**
+ * Returns the token once; only its hash is stored. A previous token stops working at once. The sender calls GET or POST {API base}/push/{token}, optionally with the query parameters status (up or down) and msg. That endpoint needs no login and answers 204 (stored), 202 (accepted, stored when the cluster has a quorum again), 404 or 429.
+ * @summary Create or replace the push token of a push monitor (ADR 0045)
+ */
+ createPushToken<TData = PushToken>(monitorId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ createPushToken<TData = PushToken>(monitorId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ createPushToken<TData = PushToken>(monitorId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  createPushToken<TData = PushToken>(
+    monitorId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.post<TData>(
+      `/api/v1/monitors/${monitorId}/push-token`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post<TData>(
+      `/api/v1/monitors/${monitorId}/push-token`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.post<TData>(
+      `/api/v1/monitors/${monitorId}/push-token`,
+      undefined,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+/**
  * @summary List heartbeats
  */
  listHeartbeats<TData = HeartbeatPage>(monitorId: string,
@@ -694,5 +766,7 @@ export type PauseMonitorClientResult = NonNullable<Monitor>
 export type ResumeMonitorClientResult = NonNullable<Monitor>
 export type CloneMonitorClientResult = NonNullable<Monitor>
 export type TestMonitorClientResult = NonNullable<CheckResult>
+export type GetMonitorPushClientResult = NonNullable<MonitorPush>
+export type CreatePushTokenClientResult = NonNullable<PushToken>
 export type ListHeartbeatsClientResult = NonNullable<HeartbeatPage>
 export type GetUptimeClientResult = NonNullable<UptimeStats>
