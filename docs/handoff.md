@@ -1,6 +1,6 @@
 # Handoff für den nächsten KI-Agenten
 
-**Stand:** 2026-12-25. `origin/master` enthält P0–P4, AP-6.5 (ADR 0042), die P5-ADRs 0034–0044 und AP-5.1, AP-5.2, AP-5.2c, AP-5.2b und AP-5.3. Darauf liegen zwei gestapelte Branches: `feat/AP5.5a-backup-format` (AP-5.5a Backup, fertig, PR #68) und `feat/AP5.5b-ca-rotation` (AP-5.5b CA-Rotation, Code und Tests fertig). **Als Nächstes:** das Runbook der CA-Rotation gegen einen Compose-Cluster testen, danach AP-5.4. Diese Datei ergänzt [CLAUDE.md](../CLAUDE.md) und ersetzt es nicht; bei Widerspruch gelten CLAUDE.md, das Pflichtenheft und die akzeptierten ADRs.
+**Stand:** 2026-12-25. `origin/master` enthält P0–P4, AP-6.5 (ADR 0042), die P5-ADRs 0034–0044 und AP-5.1, AP-5.2, AP-5.2c, AP-5.2b und AP-5.3. Darauf liegt ein Stack: `feat/AP5.5a-backup-format` (AP-5.5a, PR #68) → `chore/deps-2026-12` (Abhängigkeiten, PR #88) → `test/AP5.5a-coverage` (PR #89) → `feat/AP5.5b-ca-rotation` (AP-5.5b, Code und Tests fertig, PR #90) → `feat/AP5.4-prep` (PostgreSQL-Vorarbeiten). **Als Nächstes:** das Runbook der CA-Rotation gegen einen Compose-Cluster testen. Diese Datei ergänzt [CLAUDE.md](../CLAUDE.md) und ersetzt es nicht; bei Widerspruch gelten CLAUDE.md, das Pflichtenheft und die akzeptierten ADRs.
 
 ## 1. Zuerst lesen
 
@@ -12,7 +12,7 @@
    - [0044](adr/0044-haertung-privater-probes.md): Härtung privater Probes, lokale Zielrichtlinie (AP-5.2c, ✅)
    - [0043](adr/0043-eigenes-probe-image.md): Eigenes Probe-Binary und -Image (AP-5.2b, ✅ Option A)
    - [0036](adr/0036-externes-frontend-und-client-failover.md): Externes Frontend & Client-Failover (AP-5.3, ✅)
-   - [0037](adr/0037-postgresql-backend-und-lease-leader.md): PostgreSQL-Vorarbeiten (AP-5.4, ⬜ nur Vorarbeiten in P5)
+   - [0037](adr/0037-postgresql-backend-und-lease-leader.md): PostgreSQL-Vorarbeiten (AP-5.4, ✅ Vorarbeiten; Backend nach 1.0)
    - [0038](adr/0038-backup-export-und-restore.md): Backup, Export und Restore (AP-5.5a, ✅)
    - [0039](adr/0039-ca-rotation.md): CA-Rotation (AP-5.5b, 🔄)
    - [0040](adr/0040-ci-cd-haertung-und-manuelle-releases.md): CI/CD-Härtung und Releases (AP-5.0, 🔄)
@@ -27,7 +27,7 @@
 | P0 Fundament | fertig; AP-0.9/0.10 sind in AP-5.0 aufgegangen |
 | P1 Kern, P2 Cluster, P3 HA-Logik | abgenommen (`docs/abnahme/p1-kern.md`, `p2-cluster.md`, `p3-ha.md`) |
 | P4 Mandanten | abgenommen (`docs/abnahme/p4-mandanten.md`) |
-| P5 Reichweite | AP-5.1 ✅, AP-5.2 ✅, AP-5.2c ✅, AP-5.2b ✅, AP-5.3 ✅; AP-5.5a ✅; **AP-5.5b 🔄 (aktiv)**; AP-5.0 🔄; offen: AP-5.4 (Vorarbeiten), AP-5.6 |
+| P5 Reichweite | AP-5.1 ✅, AP-5.2 ✅, AP-5.2c ✅, AP-5.2b ✅, AP-5.3 ✅; AP-5.5a ✅; **AP-5.5b 🔄 (aktiv)**; AP-5.0 🔄; AP-5.4 ✅ (Vorarbeiten); offen: AP-5.6 |
 | P6 Ausbau | AP-6.5 ✅ (ADR 0042); AP-6.1..6.4 offen |
 
 **Was AP-5.1 gebracht hat:** Probe-Rolle mit `ProbeService` (`Subscribe`, `Upload`, `GetBufferStatus`), `RegisterProbe` hinter Befehlsstufe 10, Voter-Gateway `internal/probegw`, Probe-Runtime `internal/probe` mit lokalem Puffer, Failover und `ErrCertRejected`.
@@ -80,7 +80,7 @@
 
 1. **AP-5.5a:** PR #68 mergen, sobald die CI grün ist.
 2. **AP-5.5b (`feat/AP5.5b-ca-rotation`):** `docs/betrieb/ca-rotation.md` gegen einen Compose-Cluster mit drei Votern durchspielen und das Testprotokoll ausfüllen. Das ist die Abnahme laut **FA-PKI-05**. Danach Roadmap auf ✅ setzen.
-3. **AP-5.4 – PostgreSQL-Vorarbeiten (ADR 0037):** nur Koordinations-Schnittstelle und geteilter Apply-Kern in P5; das PostgreSQL-Backend selbst folgt nach 1.0.
+3. **AP-5.4 – PostgreSQL-Vorarbeiten (ADR 0037):** fertig (`cluster.Coordinator`, `store.Replicated`, `cmd/sqlcparity`); das PostgreSQL-Backend selbst folgt nach 1.0.
 4. **AP-5.0 – Release `v0.0.1`:** Repository öffentlich schalten (ADR 0040 F6, Projektinhaber), dann signierter Tag über `make release`.
 5. **AP-5.6 – Abnahme AS-08 & 24-h-NAT-Langzeittest**, Release-Reife 1.0.
 6. **P6 (AP-6.1..6.4)** nach Roadmap-Reihenfolge, sobald P5 abgeschlossen ist.
@@ -112,7 +112,7 @@
 
 ## 6. Technische Stolpersteine
 
-- **FSM & Befehlsstufen:** `Apply` muss strikt deterministisch sein (keine Uhr, kein Zufall, nur Befehl + Store). Aktuelle `CommandVersion` ist **`12`** (`BackupCommandLevel = 12` für `RecordBackup`, `internal/cluster/commands.go`); Stufe 10 = Probes, 11 = `public_url`, 13 = CA-Rotation (geplant). Neues Verhalten in der FSM immer mit einem Feature-Gate an die jeweilige Befehlsstufe binden, sonst divergieren gemischte Voter im Rolling Update. Jeder neue Payload-Typ braucht zwingend einen Eintrag in `internal/cluster/audit.go`, sonst schlägt `TestAuditPolicyCoversEveryPayload` fehl.
+- **FSM & Befehlsstufen:** `Apply` muss strikt deterministisch sein (keine Uhr, kein Zufall, nur Befehl + Store). Aktuelle `CommandVersion` ist **`13`** (CA-Rotation, `internal/cluster/commands.go`); Stufe 10 = Probes, 11 = `public_url`, 12 = `RecordBackup`. Neues Verhalten in der FSM immer mit einem Feature-Gate an die jeweilige Befehlsstufe binden, sonst divergieren gemischte Voter im Rolling Update. Jeder neue Payload-Typ braucht zwingend einen Eintrag in `internal/cluster/audit.go`, sonst schlägt `TestAuditPolicyCoversEveryPayload` fehl.
 - **Backup-Tabellen:** Die Zuordnung in `internal/backup/tables.go` zwingt für jede neue Tabelle in `state.db` oder `metrics.db` eine bewusste Entscheidung (exportieren, neu verschlüsseln, neu erzeugen, neue Identität, neuer Login, flüchtig). `TestStateTablesClassified` und `TestMetricsTablesClassified` schlagen sonst fehl.
 - **Restore-Marker:** Ein erfolgreicher Restore setzt `restored_from` in `fsm_meta` (`internal/backup/sqlitetarget.go`). Der Restore installiert die Datei über `Node.RestoreState` (`raft.Restore`). Ein zweiter Restore wird durch den Marker verhindert; ein Cluster ohne Marker ist frisch zu prüfen (`CheckRestorable`).
 - **State-Fingerprint:** Neue Spalten/Tabellen erst ab der passenden `effectiveLevel`-Stufe in `internal/store/sqlite/state_snapshot.go` in den Fingerprint aufnehmen; siehe `fingerprint_level_test.go`.
