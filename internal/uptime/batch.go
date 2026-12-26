@@ -36,17 +36,30 @@ func (s *Service) ConsensusTotals(ctx context.Context, tenantID string, ms []sto
 	}
 
 	nowMs := now.UnixMilli()
-	hourWM, err := s.Metrics.Watermark(ctx, wmHour)
+	last := floorTo(nowMs, bucket)
+	first := last - int64(n-1)*bucket
+	buckets, _, err := s.consensusHours(ctx, tenantID, ms, ids, first, last+hourMs, nowMs)
 	if err != nil {
 		return nil, err
 	}
-	last := floorTo(nowMs, bucket)
-	first := last - int64(n-1)*bucket
-	end := last + hourMs
+	for _, m := range ms {
+		out[m.ID] = merge(buckets[m.ID], store.Rollup{TenantID: m.TenantID, MonitorID: m.ID, NodeID: "", BucketMs: bucket, StartMs: first})
+	}
+	return out, nil
+}
 
+// consensusHours returns the consensus hourly buckets of [first, end) for each
+// monitor of ms, in time order, and the stored hourly rollups they were taken
+// from (keyed by monitor ID and hour start). The rollups and the status history
+// of all monitors are loaded with one query each. ids must be the IDs of ms.
+func (s *Service) consensusHours(ctx context.Context, tenantID string, ms []store.Monitor, ids []string, first, end, nowMs int64) (map[string][]store.Rollup, map[string]map[int64]store.Rollup, error) {
+	hourWM, err := s.Metrics.Watermark(ctx, wmHour)
+	if err != nil {
+		return nil, nil, err
+	}
 	stored, err := s.loadStoredHourRollups(ctx, tenantID, ids, first, end, len(ms))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	queries := make([]query, len(ms))
@@ -56,9 +69,10 @@ func (s *Service) ConsensusTotals(ctx context.Context, tenantID string, ms []sto
 
 	changes, err := s.loadLiveChangesForQueries(ctx, tenantID, queries, stored, first, end)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	out := make(map[string][]store.Rollup, len(ms))
 	for i := range queries {
 		q := &queries[i]
 		m := q.m
@@ -66,11 +80,11 @@ func (s *Service) ConsensusTotals(ctx context.Context, tenantID string, ms []sto
 			return consensusHour(m, statusWindow(changes[m.ID], start, e), start, e), nil
 		})
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		out[m.ID] = merge(buckets, store.Rollup{TenantID: m.TenantID, MonitorID: m.ID, NodeID: "", BucketMs: bucket, StartMs: first})
+		out[m.ID] = buckets
 	}
-	return out, nil
+	return out, stored, nil
 }
 
 func monitorIDsForTenant(tenantID string, ms []store.Monitor) ([]string, error) {
