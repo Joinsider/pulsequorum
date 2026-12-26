@@ -6,7 +6,7 @@
 
 1. [CLAUDE.md](../CLAUDE.md): Regeln für Delegation (Haiku 5.5), ADRs, Git und Sprache.
 2. [docs/roadmap.md](roadmap.md): „Aktueller Stand“, Tabelle „P5 – Reichweite“ mit Stack-Reihenfolge und Befehlsstufen (10–13).
-3. [docs/adr/README.md](adr/README.md): ADRs 0001 bis 0044 sind `Accepted`. Nächster freier ADR: **0045**. Für P5 zentral:
+3. [docs/adr/README.md](adr/README.md): ADRs 0001 bis 0044 sind `Accepted`, 0045 und 0046 `Proposed`. Nächster freier ADR: **0047**. Für P5 zentral:
    - [0034](adr/0034-probe-protokoll-und-puffer.md): Probe-Protokoll, Keepalive, Failover, Puffer (AP-5.1, ✅)
    - [0035](adr/0035-private-probes-und-mandantenbindung.md): Private Probes, Mandantenbindung, Probe-Alerts (AP-5.2, ✅)
    - [0044](adr/0044-haertung-privater-probes.md): Härtung privater Probes, lokale Zielrichtlinie (AP-5.2c, ✅)
@@ -72,7 +72,7 @@
 
 ### ADR-, Commit- und Sprachregeln
 
-- **Nächster freier ADR:** **0045** (Vorlage `docs/adr/0000-template.md`, Liste `docs/adr/README.md`). Status `Accepted` setzt nur der Projektinhaber oder auf ausdrückliche Anweisung im Chat.
+- **Nächster freier ADR:** **0047** (Vorlage `docs/adr/0000-template.md`, Liste `docs/adr/README.md`). Status `Accepted` setzt nur der Projektinhaber oder auf ausdrückliche Anweisung im Chat.
 - **Commits:** Conventional Commits auf Englisch (`feat(...)`, `fix(...)`, `test(...)`, `docs(...)`), Body erklärt das *Warum*; logische Schritte getrennt committen. Roadmap-Status im selben Commit mitführen.
 - **Sprache:** Dokumentation (Roadmap, Betriebsdoku, Handoff, ADRs) auf **Deutsch**; Code, Bezeichner, Kommentare, API-Felder, Logs und Commit-Messages auf **Englisch**.
 
