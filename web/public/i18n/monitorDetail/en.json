@@ -93,5 +93,27 @@
     "notFound": "This monitor does not exist or you have no access to it.",
     "section": "This section could not be loaded.",
     "action": "The action failed. Please try again."
+  },
+  "push": {
+    "title": "Push",
+    "target": "Receives pings from the monitored system",
+    "url": "Push URL",
+    "existsSince": "Set up since {{ when }}",
+    "none": "No push URL yet",
+    "last": "Last ping",
+    "noPush": "No ping yet",
+    "create": "Create push URL",
+    "replace": {
+      "button": "Replace push URL",
+      "title": "Replace push URL?",
+      "message": "The current URL stops working at once. Update the monitored system with the new URL, otherwise the monitor goes DOWN.",
+      "confirm": "Replace"
+    },
+    "urlLabel": "Push URL",
+    "onceOnly": "This URL is shown only now. Treat it like a password: anyone who has it can send pings for this monitor. Store it in a safe place.",
+    "copy": "Copy URL",
+    "copied": "Copied",
+    "example": "Example for a cron job. The retries cover short network interruptions.",
+    "close": "Close"
   }
 }

@@ -7,12 +7,13 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { TranslocoTestingModule } from '@jsverse/transloco';
 import { provideEchartsCore } from 'ngx-echarts';
-import { Subject, of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { IncidentsService } from '../../api/gen/endpoints/incidents/incidents.service';
 import { MonitorsService } from '../../api/gen/endpoints/monitors/monitors.service';
 import { ErrorClass, Heartbeat, Monitor, UptimeStats } from '../../api/gen/model';
 import { AuthService } from '../../core/auth/auth.service';
+import { ConfigService } from '../../core/config/config.service';
 import { LiveStreamService } from '../../core/stream/live-stream.service';
 import { MonitorDetailPage } from './monitor-detail-page';
 
@@ -44,7 +45,7 @@ const SSRF_HINT =
   'The target address is in a blocked network range (private, loopback, link-local or cloud metadata). SSRF protection is on for this installation.';
 
 interface Setup {
-  monitor?: () => ReturnType<MonitorsService['getMonitor']>;
+  monitor?: () => Observable<Monitor>;
   canEdit?: boolean;
   heartbeats?: Heartbeat[];
 }
@@ -58,6 +59,7 @@ function setup({
     getMonitor: monitor ?? (() => of(MONITOR)),
     listHeartbeats: () => of({ items: heartbeats }),
     getUptime: () => of(UPTIME),
+    getMonitorPush: () => of({ hasToken: false }),
   };
   const incidents = { listIncidents: () => of({ items: [] }) };
   const live = { events: new Subject().asObservable(), resync: signal(0).asReadonly() };
@@ -88,6 +90,7 @@ function setup({
       { provide: IncidentsService, useValue: incidents },
       { provide: LiveStreamService, useValue: live },
       { provide: AuthService, useValue: { canEdit: signal(canEdit).asReadonly() } },
+      { provide: ConfigService, useValue: { apiBaseUrl: () => '' } },
     ],
   });
   const fixture = TestBed.createComponent(MonitorDetailPage);
@@ -138,6 +141,24 @@ describe('MonitorDetailPage', () => {
     expect(
       (fixture.nativeElement as HTMLElement).querySelector('a[href="/monitors/m1/edit"]'),
     ).toBeNull();
+  });
+
+  it('shows the push section only for push monitors', async () => {
+    const http = setup();
+    await settle(http);
+    expect((http.nativeElement as HTMLElement).querySelector('app-push-section')).toBeNull();
+    http.destroy();
+    TestBed.resetTestingModule();
+
+    const push = setup({
+      monitor: () =>
+        of({ ...MONITOR, type: 'push', config: { periodSeconds: 3600, graceSeconds: 300 } }),
+    });
+    const text = await settle(push);
+
+    expect((push.nativeElement as HTMLElement).querySelector('app-push-section')).not.toBeNull();
+    expect(text).toContain('monitorDetail.push.title');
+    expect(text).toContain('monitorDetail.push.target');
   });
 
   it('shows the not-found message when the monitor does not exist', async () => {

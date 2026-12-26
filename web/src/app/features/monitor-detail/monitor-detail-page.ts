@@ -12,6 +12,7 @@ import {
   resource,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
@@ -62,6 +63,7 @@ import {
   splitDuration,
   uptimeQuery,
 } from './monitor-detail.model';
+import { PushSection } from './push-section';
 
 /**
  * Monitor detail (FA-UI-04): consensus status, status and latency per node,
@@ -83,6 +85,7 @@ import {
     UptimeBar,
     Icon,
     RelativeTimePipe,
+    PushSection,
   ],
   templateUrl: './monitor-detail-page.html',
   styleUrl: './monitor-detail-page.scss',
@@ -194,6 +197,9 @@ export class MonitorDetailPage {
   });
 
   protected readonly isNotFound = isNotFound;
+
+  /** Push state of a push monitor; reloaded together with the monitor. */
+  private readonly pushSection = viewChild(PushSection);
 
   constructor() {
     this.live.events.pipe(takeUntilDestroyed()).subscribe((ev) => this.onLiveEvent(ev));
@@ -344,6 +350,7 @@ export class MonitorDetailPage {
         break;
       case 'state':
         this.monitorRes.reload();
+        this.pushSection()?.reload();
         break;
       case 'incident':
         this.incidentsRes.reload();
@@ -365,6 +372,7 @@ export class MonitorDetailPage {
     this.heartbeatsRes.reload();
     this.incidentsRes.reload();
     this.uptimeRes.reload();
+    this.pushSection()?.reload();
   }
 
   /** Translates with a dependency on the translations, so the result updates with them. */
