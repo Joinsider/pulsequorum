@@ -28,6 +28,7 @@ import (
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/publicnodes"
 	"github.com/joinsider/pulsequorum/internal/replication"
+	"github.com/joinsider/pulsequorum/internal/statuspage"
 	"github.com/joinsider/pulsequorum/internal/store"
 	"github.com/joinsider/pulsequorum/internal/stream"
 	"github.com/joinsider/pulsequorum/internal/uptime"
@@ -122,6 +123,8 @@ type Handlers struct {
 	deps   Deps
 	log    *slog.Logger
 	uptime *uptime.Service
+	// statusPages builds the public status pages (ADR 0046).
+	statusPages *statuspage.Service
 	// schemas caches the secret paths of each monitor type (ADR 0015).
 	schemas *configsecret.Schemas
 }
@@ -164,7 +167,8 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		panic(err)
 	}
 	h := &Handlers{cfg: cfg, deps: deps, log: log, uptime: &uptime.Service{State: deps.State, Metrics: deps.Metrics},
-		schemas: &configsecret.Schemas{Registry: deps.Registry}}
+		statusPages: &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
+		schemas:     &configsecret.Schemas{Registry: deps.Registry}}
 	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
@@ -187,6 +191,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	// Senders authenticate with the token in the path (ADR 0045).
 	mux.HandleFunc("GET "+PushPathPrefix+"{token}", h.servePush)
 	mux.HandleFunc("POST "+PushPathPrefix+"{token}", h.servePush)
+	mux.HandleFunc("GET "+StatusPagePathPrefix+"{slug}", h.serveStatusPage)
 	gen.HandlerWithOptions(strict, gen.StdHTTPServerOptions{
 		BaseURL:    BaseURL,
 		BaseRouter: mux,

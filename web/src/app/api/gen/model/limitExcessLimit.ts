@@ -18,5 +18,6 @@ export const LimitExcessLimit = {
   maxMonitors: 'maxMonitors',
   minIntervalSeconds: 'minIntervalSeconds',
   maxChannels: 'maxChannels',
+  maxStatusPages: 'maxStatusPages',
   maxPrivateProbes: 'maxPrivateProbes',
 } as const;

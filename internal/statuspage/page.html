@@ -1,0 +1,48 @@
+{{- /* SPDX-License-Identifier: AGPL-3.0-only */ -}}
+{{define "icon"}}<svg viewBox="0 -960 960 960" aria-hidden="true"><path d="{{icon .}}"/></svg>{{end -}}
+{{define "incidents"}}<ul>{{range .}}
+<li><b>{{.Name}}</b><span class="took">{{.Took}}</span><span class="when">{{.When}}</span></li>{{end}}
+</ul>{{end -}}
+<!DOCTYPE html>
+<html lang="{{.Lang}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="60">
+<title>{{.Verdict}} | {{.Title}}</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>{{.CSS}}</style>
+</head>
+<body>
+<header class="verdict {{.Band}}"><div class="wrap">
+<p class="site">{{.Title}}</p>
+<h1>{{.Verdict}}</h1>
+{{with .Note}}<p>{{.}}</p>{{end}}
+{{with .Now}}<ul class="now">{{range .}}
+<li>{{template "icon" .Status}}<span><b>{{.Name}}</b> {{.When}}</span></li>{{end}}
+</ul>{{end}}
+</div></header>
+<main class="wrap">
+{{with .Description}}<p class="about">{{.}}</p>
+{{end}}{{if .Groups}}<div class="head" aria-hidden="true"><span>{{t "days90"}}</span><span class="nums"><span>{{t "h24"}}</span><span>{{t "d7"}}</span><span>{{t "d30"}}</span></span></div>
+<div class="groups">{{range .Groups}}
+<details open>
+<summary><svg class="chev" viewBox="0 -960 960 960" aria-hidden="true"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg><h2>{{.Name}}</h2><span class="sum state {{.Status}}">{{template "icon" .Status}}{{t (print .Status)}}</span></summary>
+<ul>{{range .Entries}}
+<li class="entry"><h3>{{.Name}}</h3><span class="state {{.Status}}">{{template "icon" .Status}}{{t (print .Status)}}</span>
+<div class="strip" role="img" aria-label="{{.Label}}">{{range .Days}}<i{{if ne (print .Status) "operational"}} class="{{.Status}}"{{end}} data-t="{{.Tip}}"></i>{{end}}</div>
+<div class="scale" aria-hidden="true"><span class="d90">{{t "ago90"}}</span><span class="d45">{{t "ago45"}}</span><span>{{t "today"}}</span></div>
+<dl class="uptime"><div><dt>{{t "h24"}}</dt><dd>{{.H24}}</dd></div><div><dt>{{t "d7"}}</dt><dd>{{.D7}}</dd></div><div><dt>{{t "d30"}}</dt><dd>{{.D30}}</dd></div></dl></li>{{end}}
+</ul>
+</details>{{end}}
+</div>
+<ul class="legend" aria-label="{{t "legend"}}"><li class="operational"><i></i>{{t "legend.operational"}}</li><li class="degraded"><i></i>{{t "legend.degraded"}}</li><li class="down"><i></i>{{t "legend.down"}}</li><li class="maintenance"><i></i>{{t "maintenance"}}</li><li class="unknown"><i></i>{{t "nodata"}}</li></ul>{{end}}
+<section class="history">
+<h2>{{t "past"}}</h2>
+{{if .Recent}}{{template "incidents" .Recent}}{{else}}<p>{{t "none"}}</p>{{end}}
+{{with .Older}}<details class="older"><summary><svg class="chev" viewBox="0 -960 960 960" aria-hidden="true"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg>{{t "older"}}</summary>{{template "incidents" .}}</details>{{end}}
+</section>
+</main>
+<footer><div class="wrap"><span>{{.AsOf}}</span><span>{{t "powered"}}</span></div></footer>
+</body>
+</html>

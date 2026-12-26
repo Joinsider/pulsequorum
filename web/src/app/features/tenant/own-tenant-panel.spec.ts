@@ -48,11 +48,12 @@ describe('OwnTenantPanel', () => {
     render(of(OWN));
 
     const rows = [...root().querySelectorAll<HTMLElement>('[data-testid="usage-row"]')];
-    expect(rows).toHaveLength(3);
+    expect(rows).toHaveLength(4);
     expect(rows[0].classList).toContain('row--reached');
-    expect(rows[2].classList).toContain('row--exceeded');
+    expect(rows[3].classList).toContain('row--exceeded');
     expect(rows[1].classList).not.toContain('row--reached');
     expect(rows[1].classList).not.toContain('row--exceeded');
+    expect(rows[2].classList).not.toContain('row--exceeded');
   });
 
   it('shows a hint for a reached limit and for an exceeded interval', () => {

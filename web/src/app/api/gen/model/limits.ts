@@ -13,7 +13,6 @@
 
 /**
  * Tenant limits (FA-TEN-04). A missing or null field is unlimited.
- * `maxStatusPages` is stored now and enforced once the feature exists.
  */
 export interface Limits {
   /**

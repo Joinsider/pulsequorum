@@ -22,6 +22,7 @@ describe('usageRows', () => {
     expect(usageRows(tenant())).toEqual([
       { key: 'monitors', used: 3, limit: 10, state: 'ok' },
       { key: 'channels', used: 1, limit: null, state: 'ok' },
+      { key: 'statusPages', used: 0, limit: null, state: 'ok' },
       { key: 'interval', used: 60, limit: 60, state: 'ok' },
     ]);
   });
@@ -42,12 +43,12 @@ describe('usageRows', () => {
       }),
     );
     expect(rows[0]).toMatchObject({ key: 'monitors', state: 'exceeded' });
-    expect(rows[2]).toMatchObject({ key: 'interval', used: 20, limit: 60, state: 'exceeded' });
+    expect(rows[3]).toMatchObject({ key: 'interval', used: 20, limit: 60, state: 'exceeded' });
   });
 
   it('shows no interval when there are no monitors', () => {
     const rows = usageRows(tenant({ usage: { monitors: 0, channels: 0 } }));
-    expect(rows[2]).toMatchObject({ used: null, state: 'ok' });
+    expect(rows[3]).toMatchObject({ used: null, state: 'ok' });
   });
 
   it('includes privateProbes row when limit is set or usage > 0', () => {
@@ -57,7 +58,7 @@ describe('usageRows', () => {
     });
     const rows = usageRows(tWithLimit);
     expect(rows).toContainEqual({ key: 'privateProbes', used: 2, limit: 2, state: 'reached' });
-    expect(hintKey(rows[2])).toBe('dashboard.usage.hints.reached.privateProbes');
+    expect(hintKey(rows[3])).toBe('dashboard.usage.hints.reached.privateProbes');
   });
 });
 

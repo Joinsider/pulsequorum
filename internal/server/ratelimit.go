@@ -21,23 +21,26 @@ import (
 const (
 	authRate, authBurst     = 1.0, 10
 	publicRate, publicBurst = 10.0, 50
-	rateLimitKeys           = 20_000
+	// Status pages come from a cache, and behind a reverse proxy all visitors
+	// share one address, most of them during an outage (ADR 0046).
+	pageRate, pageBurst = 100.0, 500
+	rateLimitKeys       = 20_000
 )
 
 // limits holds the limiters for the unauthenticated endpoints.
 type limits struct {
-	auth, public *ratelimit.Limiter
+	auth, public, page *ratelimit.Limiter
 }
 
 func newLimits() *limits {
-	l := &limits{auth: ratelimit.New(authRate, authBurst), public: ratelimit.New(publicRate, publicBurst)}
-	l.auth.Limit, l.public.Limit = rateLimitKeys, rateLimitKeys
+	l := &limits{auth: ratelimit.New(authRate, authBurst), public: ratelimit.New(publicRate, publicBurst), page: ratelimit.New(pageRate, pageBurst)}
+	l.auth.Limit, l.public.Limit, l.page.Limit = rateLimitKeys, rateLimitKeys, rateLimitKeys
 	return l
 }
 
-// setClock sets the clock of both limiters; nil keeps time.Now.
+// setClock sets the clock of all limiters; nil keeps time.Now.
 func (l *limits) setClock(now func() time.Time) {
-	l.auth.Now, l.public.Now = now, now
+	l.auth.Now, l.public.Now, l.page.Now = now, now, now
 }
 
 // limiterFor returns the limiter of an unauthenticated endpoint, or nil.
@@ -49,6 +52,8 @@ func (l *limits) limiterFor(r *http.Request) *ratelimit.Limiter {
 		return l.auth
 	case strings.HasPrefix(p, api.PushPathPrefix), p == api.BaseURL+"/health", p == api.BaseURL+"/stream", p == api.BaseURL+"/cluster/nodes", p == "/config.json":
 		return l.public
+	case strings.HasPrefix(p, api.StatusPagePathPrefix), strings.HasPrefix(p, api.BaseURL+"/public/status/"):
+		return l.page
 	}
 	return nil
 }

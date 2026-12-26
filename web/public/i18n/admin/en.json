@@ -194,7 +194,6 @@
     "unlimitedCheckbox": "Unlimited",
     "emptyUnlimited": "Empty means unlimited",
     "planValue": "Plan: {{ value }}",
-    "planValueNotEnforced": "Plan: {{ value }}. Saved now, enforced once the feature exists.",
     "rule": "Enter a whole number from {{ min }} to {{ max }}.",
     "fields": {
       "maxMonitors": "Monitors",
@@ -226,12 +225,14 @@
       "monitors": "{{ used }} / {{ limit }} monitors",
       "channels": "{{ used }} / {{ limit }} channels",
       "privateProbes": "{{ used }} / {{ limit }} private probes",
-      "interval": "Shortest interval {{ used }} (minimum {{ limit }})"
+      "interval": "Shortest interval {{ used }} (minimum {{ limit }})",
+      "statusPages": "{{ used }} / {{ limit }} status pages"
     },
     "exceededTitle": "Limits exceeded: existing items keep running, new ones are refused.",
     "exceeded": {
       "maxMonitors": "{{ actual }} monitors, {{ allowed }} allowed",
       "maxChannels": "{{ actual }} channels, {{ allowed }} allowed",
+      "maxStatusPages": "{{ actual }} status pages, {{ allowed }} allowed",
       "maxPrivateProbes": "{{ actual }} private probes, {{ allowed }} allowed",
       "minIntervalSeconds": "Shortest interval {{ actual }} s, minimum {{ allowed }} s"
     },

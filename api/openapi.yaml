@@ -51,6 +51,8 @@ tags:
     description: Audit log of the tenant (ADR 0031)
   - name: probes
     description: Private probes of the tenant (interactive logins only, ADR 0035)
+  - name: status-pages
+    description: Public status pages of the tenant (interactive logins only, ADR 0046)
 
 paths:
   /health:
@@ -82,6 +84,33 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/PublicNodeList" }
+        "429": { $ref: "#/components/responses/TooManyRequests" }
+
+  /public/status/{slug}:
+    get:
+      tags: [status-pages]
+      operationId: getPublicStatusPage
+      summary: Published status page as JSON (ADR 0046)
+      description: >-
+        Unauthenticated and rate limited like /health. The same content as the
+        HTML page under /status/{slug}. An unknown, unpublished or suspended
+        page answers with the same 404. Responses are cached for 30 seconds.
+      security: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Status page
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PublicStatusPage" }
+        "404": { $ref: "#/components/responses/NotFound" }
         "429": { $ref: "#/components/responses/TooManyRequests" }
 
   # --- Auth (local mode, ADR 0008) ------------------------------------------
@@ -734,6 +763,119 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+
+  # --- Status pages (ADR 0046) ----------------------------------------------
+  /status-pages:
+    get:
+      tags: [status-pages]
+      operationId: listStatusPages
+      summary: List the status pages of the tenant
+      responses:
+        "200":
+          description: Status pages, ordered by title
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/StatusPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [status-pages]
+      operationId: createStatusPage
+      summary: Create a status page
+      description: The new page is not published.
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StatusPageInput" }
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+  /status-pages/{statusPageId}:
+    parameters:
+      - $ref: "#/components/parameters/StatusPageId"
+    get:
+      tags: [status-pages]
+      operationId: getStatusPage
+      summary: Get a status page
+      responses:
+        "200":
+          description: Status page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    put:
+      tags: [status-pages]
+      operationId: updateStatusPage
+      summary: Replace a status page
+      description: >-
+        Never changes whether the page is published. Changes to a published
+        page are public within 30 seconds.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/StatusPageInput" }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
+    delete:
+      tags: [status-pages]
+      operationId: deleteStatusPage
+      summary: Delete a status page
+      responses:
+        "204": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /status-pages/{statusPageId}/published:
+    parameters:
+      - $ref: "#/components/parameters/StatusPageId"
+    put:
+      tags: [status-pages]
+      operationId: setStatusPagePublished
+      summary: Publish or unpublish a status page
+      description: Tenant admins and platform admins only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [published]
+              properties:
+                published: { type: boolean }
+      responses:
+        "200":
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/StatusPage" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "422": { $ref: "#/components/responses/ValidationError" }
 
   # --- Incidents ---------------------------------------------------------------
   /incidents:
@@ -1532,6 +1674,11 @@ components:
       in: path
       required: true
       schema: { type: string, format: uuid }
+    StatusPageId:
+      name: statusPageId
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
     MaintenanceId:
       name: maintenanceId
       in: path
@@ -2152,6 +2299,121 @@ components:
             inProgress: { type: boolean }
             createdAt: { type: string, format: date-time }
 
+    # --- Status pages (ADR 0046) ---------------------------------------------
+    StatusPageInput:
+      type: object
+      required: [slug, title, language, timezone, groups]
+      properties:
+        slug:
+          type: string
+          minLength: 3
+          maxLength: 63
+          pattern: "^[a-z0-9][a-z0-9-]*[a-z0-9]$"
+          description: Last part of the public address /status/{slug}, unique in the cluster
+        title: { type: string, minLength: 1, maxLength: 100 }
+        description: { type: string, maxLength: 1000 }
+        language: { type: string, enum: [de, en] }
+        timezone:
+          type: string
+          maxLength: 64
+          example: Europe/Berlin
+          description: IANA time zone for times and day bars
+        groups:
+          type: array
+          maxItems: 20
+          description: At most 100 entries in all groups together
+          items: { $ref: "#/components/schemas/StatusPageGroup" }
+    StatusPageGroup:
+      type: object
+      required: [name, entries]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 100 }
+        entries:
+          type: array
+          maxItems: 100
+          items: { $ref: "#/components/schemas/StatusPageEntry" }
+    StatusPageEntry:
+      type: object
+      required: [monitorId, name]
+      properties:
+        monitorId: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 100, description: Public name of the entry }
+    StatusPage:
+      allOf:
+        - $ref: "#/components/schemas/StatusPageInput"
+        - type: object
+          required: [id, published, createdAt, updatedAt]
+          properties:
+            id: { type: string, format: uuid }
+            published: { type: boolean }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+    PublicStatus:
+      type: string
+      enum: [operational, degraded, down, maintenance, unknown]
+      x-enum-varnames: [PublicOperational, PublicDegraded, PublicDown, PublicMaintenance, PublicUnknown]
+    PublicStatusPage:
+      type: object
+      description: |
+        Everything a published status page tells the world. A new field here
+        becomes public: targets, monitor types, error messages, node names,
+        monitor IDs and the tenant must never appear (ADR 0046).
+      required: [title, language, timezone, status, stale, updatedAt, groups, incidents]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        language: { type: string, enum: [de, en] }
+        timezone: { type: string }
+        status: { $ref: "#/components/schemas/PublicStatus" }
+        stale:
+          type: boolean
+          description: true if this node has lost contact with the cluster, so the content may be outdated
+        updatedAt: { type: string, format: date-time }
+        groups:
+          type: array
+          items: { $ref: "#/components/schemas/PublicStatusGroup" }
+        incidents:
+          type: array
+          description: Incidents of the last 90 days, newest first
+          items: { $ref: "#/components/schemas/PublicStatusIncident" }
+    PublicStatusGroup:
+      type: object
+      required: [name, status, entries]
+      properties:
+        name: { type: string }
+        status: { $ref: "#/components/schemas/PublicStatus" }
+        entries:
+          type: array
+          items: { $ref: "#/components/schemas/PublicStatusEntry" }
+    PublicStatusEntry:
+      type: object
+      required: [name, status, days]
+      properties:
+        name: { type: string }
+        status: { $ref: "#/components/schemas/PublicStatus" }
+        since: { type: string, format: date-time, description: Start of the current status }
+        uptime24h: { type: number, format: double, description: Percent; absent without data }
+        uptime7d: { type: number, format: double }
+        uptime30d: { type: number, format: double }
+        days:
+          type: array
+          description: The last 90 calendar days in the time zone of the page, oldest first
+          items: { $ref: "#/components/schemas/PublicStatusDay" }
+    PublicStatusDay:
+      type: object
+      required: [date, status]
+      properties:
+        date: { type: string, format: date }
+        status: { $ref: "#/components/schemas/PublicStatus" }
+        uptime: { type: number, format: double, description: Percent; absent without data }
+    PublicStatusIncident:
+      type: object
+      required: [name, startedAt]
+      properties:
+        name: { type: string, description: Public name of the entry }
+        startedAt: { type: string, format: date-time }
+        resolvedAt: { type: string, format: date-time }
+
     # --- Incidents ----------------------------------------------------------
     Incident:
       type: object
@@ -2557,7 +2819,6 @@ components:
       type: object
       description: |
         Tenant limits (FA-TEN-04). A missing or null field is unlimited.
-        `maxStatusPages` is stored now and enforced once the feature exists.
       additionalProperties: false
       properties:
         maxMonitors: { type: integer, nullable: true, minimum: 0, maximum: 1000000 }
@@ -2593,6 +2854,7 @@ components:
         monitors: { type: integer, minimum: 0 }
         channels: { type: integer, minimum: 0 }
         privateProbes: { type: integer, minimum: 0 }
+        statusPages: { type: integer, minimum: 0 }
         minIntervalSeconds:
           type: integer
           minimum: 1
@@ -2602,7 +2864,7 @@ components:
       description: A limit the current stock exceeds, e.g. after a smaller plan (ADR 0029).
       required: [limit, allowed, actual]
       properties:
-        limit: { type: string, enum: [maxMonitors, minIntervalSeconds, maxChannels, maxPrivateProbes] }
+        limit: { type: string, enum: [maxMonitors, minIntervalSeconds, maxChannels, maxStatusPages, maxPrivateProbes] }
         allowed: { type: integer }
         actual: { type: integer }
     Tenant:

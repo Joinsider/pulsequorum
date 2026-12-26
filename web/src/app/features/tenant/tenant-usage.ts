@@ -8,7 +8,10 @@ import { OwnTenant } from '../../api/gen/model';
  * limits that are enforced today are shown: monitors, channels and the shortest interval.
  */
 
-export type UsageKey = 'monitors' | 'channels' | 'privateProbes' | 'interval';
+export type UsageKey = 'monitors' | 'channels' | 'statusPages' | 'privateProbes' | 'interval';
+
+/** Keys of the counted rows, which have a limit. */
+type CountedKey = 'monitors' | 'channels' | 'statusPages' | 'privateProbes';
 
 /**
  * ok: below the limit. reached: at the limit, so one more object is refused.
@@ -25,9 +28,10 @@ export interface UsageRow {
   readonly state: UsageState;
 }
 
-const LIMIT_NAMES: Record<'monitors' | 'channels' | 'privateProbes', string> = {
+const LIMIT_NAMES: Record<CountedKey, string> = {
   monitors: 'maxMonitors',
   channels: 'maxChannels',
+  statusPages: 'maxStatusPages',
   privateProbes: 'maxPrivateProbes',
 };
 
@@ -35,11 +39,7 @@ const LIMIT_NAMES: Record<'monitors' | 'channels' | 'privateProbes', string> = {
 export function usageRows(tenant: OwnTenant): UsageRow[] {
   const exceeded = new Set<string>(tenant.exceeded.map((e) => e.limit));
   const limits = tenant.effectiveLimits;
-  const counted = (
-    key: 'monitors' | 'channels' | 'privateProbes',
-    used: number,
-    limit: number | null = null,
-  ) => {
+  const counted = (key: CountedKey, used: number, limit: number | null = null) => {
     const limitName = LIMIT_NAMES[key];
     const exceededHere = exceeded.has(limitName);
     let state: UsageState = 'ok';
@@ -58,6 +58,7 @@ export function usageRows(tenant: OwnTenant): UsageRow[] {
   const rows: UsageRow[] = [
     counted('monitors', tenant.usage.monitors, limits.maxMonitors),
     counted('channels', tenant.usage.channels, limits.maxChannels),
+    counted('statusPages', tenant.usage.statusPages ?? 0, limits.maxStatusPages),
   ];
   const privateProbesUsed = tenant.usage.privateProbes ?? 0;
   if (limits.maxPrivateProbes != null || privateProbesUsed > 0) {
