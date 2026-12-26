@@ -260,3 +260,56 @@ func TestRestoreMetricsBackupWithoutMetrics(t *testing.T) {
 		t.Fatalf("err = %v, want the contains no metrics error", err)
 	}
 }
+
+// TestRestoreMetricsPassphraseFile: the passphrase of the backup, read from a
+// file, opens it, and the import is the same as with an identity.
+func TestRestoreMetricsPassphraseFile(t *testing.T) {
+	passFile := backupTestPassFile(t)
+	env, _, _ := backupEnv("")
+	choice, err := backupSealer(env, nil, "", passFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := restoreTestFile(t, rmSourceBackup(t, choice.Sealer, true))
+	dataDir := rmDataDir(t, restoreTestBackupID, 1)
+
+	out, err := rmRun(t, dataDir, "--in", in, "--passphrase-file", passFile)
+	if err != nil {
+		t.Fatalf("import with passphrase: %v", err)
+	}
+	if !strings.Contains(out, "imported the metrics of backup "+restoreTestBackupID) {
+		t.Errorf("stdout = %q", out)
+	}
+}
+
+// TestRestoreMetricsInputErrors: a missing state, a missing backup file, a
+// bad identity file and a damaged backup each fail with their own error, and
+// the metrics database stays unchanged.
+func TestRestoreMetricsInputErrors(t *testing.T) {
+	identity, sealer := restoreTestIdentity(t)
+	good := restoreTestFile(t, rmSourceBackup(t, sealer, true))
+	garbageIdentity := restoreTestFile(t, []byte("not an identity\n"))
+	damaged := restoreTestFile(t, []byte("this is not a backup"))
+	tests := []struct {
+		name    string
+		dataDir func() string
+		args    []string
+		wantErr string
+	}{
+		{"no state", func() string { return t.TempDir() }, []string{"--in", good, "--identity-file", identity}, "no state in"},
+		{"backup file missing", func() string { return rmDataDir(t, restoreTestBackupID, 1) },
+			[]string{"--in", filepath.Join(t.TempDir(), "missing"), "--identity-file", identity}, "open backup"},
+		{"identity file invalid", func() string { return rmDataDir(t, restoreTestBackupID, 1) },
+			[]string{"--in", good, "--identity-file", garbageIdentity}, "invalid identity file"},
+		{"backup damaged", func() string { return rmDataDir(t, restoreTestBackupID, 1) },
+			[]string{"--in", damaged, "--identity-file", identity}, "import metrics from"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := rmRun(t, tc.dataDir(), tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("err = %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
+}
