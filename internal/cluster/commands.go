@@ -30,8 +30,12 @@ import (
 // (ADR 0031), version 10 RegisterProbe and the probe registry columns (ADR 0034, 0035),
 // version 11 the public node URL of voters (ADR 0036), version 12 RecordBackup
 // (ADR 0038), version 13 the CA rotation and the record of issued certificates
-// (ADR 0039).
-const CommandVersion = 13
+// (ADR 0039), version 14 push monitors (ADR 0045).
+const CommandVersion = 14
+
+// PushCommandLevel is the command level of SetPushToken and RecordPushes
+// (ADR 0045).
+const PushCommandLevel = 14
 
 // CARotationCommandLevel is the command level of the CA rotation commands and
 // of RecordIssuedCertificate (ADR 0039).

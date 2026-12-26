@@ -121,6 +121,9 @@ DELETE FROM audit_log WHERE tenant_id = ?;
 -- name: DeleteTenantProbeAlerts :exec
 DELETE FROM probe_alerts WHERE tenant_id = ?;
 
+-- name: DeleteTenantPushMonitors :exec
+DELETE FROM push_monitors WHERE tenant_id = ?;
+
 -- name: DeleteTenantRow :execrows
 DELETE FROM tenants WHERE id = ?;
 
@@ -746,3 +749,22 @@ SELECT CAST(COUNT(*) AS INTEGER) FROM nodes WHERE role = 'probe' AND owner_tenan
 
 -- name: CountOpenTenantJoinTokens :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM join_tokens WHERE tenant_id = ? AND role = 'probe' AND used_ms IS NULL AND expires_ms > ?;
+
+-- name: SetPushToken :exec
+-- A new token keeps the last push, so replacing it does not raise an alert.
+INSERT INTO push_monitors (tenant_id, monitor_id, token_hash, token_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (tenant_id, monitor_id) DO UPDATE SET token_hash = excluded.token_hash, token_ms = excluded.token_ms;
+
+-- name: RecordPush :execrows
+-- Only a newer push replaces the stored one; pushes may arrive out of order
+-- because every voter collects its own (ADR 0045, section 5).
+UPDATE push_monitors
+SET last_ms = @last_ms, last_down = @last_down, last_message = @last_message
+WHERE tenant_id = @tenant_id AND monitor_id = @monitor_id AND (last_ms IS NULL OR last_ms < @last_ms);
+
+-- name: GetPushMonitor :one
+SELECT * FROM push_monitors WHERE tenant_id = ? AND monitor_id = ?;
+
+-- name: GetPushMonitorByToken :one
+SELECT * FROM push_monitors WHERE token_hash = ?;

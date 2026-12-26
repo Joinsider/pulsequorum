@@ -318,6 +318,10 @@ func applyPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command) (json.
 		return applyRemoveClusterCA(ctx, tx, cmd, p.RemoveClusterCa)
 	case *pb.Command_RecordIssuedCertificate:
 		return applyRecordIssuedCertificate(ctx, tx, cmd, p.RecordIssuedCertificate)
+	case *pb.Command_SetPushToken:
+		return applySetPushToken(ctx, tx, cmd, p.SetPushToken)
+	case *pb.Command_RecordPushes:
+		return applyRecordPushes(ctx, tx, cmd, p.RecordPushes)
 	case nil:
 		return nil, invalid("command without payload")
 	default:

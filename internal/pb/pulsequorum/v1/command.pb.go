@@ -308,6 +308,8 @@ type Command struct {
 	//	*Command_ActivateClusterCa
 	//	*Command_RemoveClusterCa
 	//	*Command_RecordIssuedCertificate
+	//	*Command_SetPushToken
+	//	*Command_RecordPushes
 	Payload       isCommand_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -752,6 +754,24 @@ func (x *Command) GetRecordIssuedCertificate() *RecordIssuedCertificate {
 	return nil
 }
 
+func (x *Command) GetSetPushToken() *SetPushToken {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_SetPushToken); ok {
+			return x.SetPushToken
+		}
+	}
+	return nil
+}
+
+func (x *Command) GetRecordPushes() *RecordPushes {
+	if x != nil {
+		if x, ok := x.Payload.(*Command_RecordPushes); ok {
+			return x.RecordPushes
+		}
+	}
+	return nil
+}
+
 type isCommand_Payload interface {
 	isCommand_Payload()
 }
@@ -919,6 +939,15 @@ type Command_RecordIssuedCertificate struct {
 	RecordIssuedCertificate *RecordIssuedCertificate `protobuf:"bytes,51,opt,name=record_issued_certificate,json=recordIssuedCertificate,proto3,oneof"`
 }
 
+type Command_SetPushToken struct {
+	// Push monitors (ADR 0045, command level 14).
+	SetPushToken *SetPushToken `protobuf:"bytes,52,opt,name=set_push_token,json=setPushToken,proto3,oneof"`
+}
+
+type Command_RecordPushes struct {
+	RecordPushes *RecordPushes `protobuf:"bytes,53,opt,name=record_pushes,json=recordPushes,proto3,oneof"`
+}
+
 func (*Command_PutEntity) isCommand_Payload() {}
 
 func (*Command_DeleteEntity) isCommand_Payload() {}
@@ -998,6 +1027,10 @@ func (*Command_ActivateClusterCa) isCommand_Payload() {}
 func (*Command_RemoveClusterCa) isCommand_Payload() {}
 
 func (*Command_RecordIssuedCertificate) isCommand_Payload() {}
+
+func (*Command_SetPushToken) isCommand_Payload() {}
+
+func (*Command_RecordPushes) isCommand_Payload() {}
 
 // Actor is who caused a command (audit log, FA-DAT-01).
 type Actor struct {
@@ -4188,11 +4221,191 @@ func (x *RecordIssuedCertificate) GetNotAfterMs() int64 {
 	return 0
 }
 
+// SetPushToken sets or replaces the token of a push monitor of the command's
+// tenant (ADR 0045, 6). The previous token stops working at once.
+type SetPushToken struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	MonitorId string                 `protobuf:"bytes,1,opt,name=monitor_id,json=monitorId,proto3" json:"monitor_id,omitempty"`
+	// SHA-256 of the token, lower-case hex. The token itself never leaves the
+	// API response.
+	TokenHash     string `protobuf:"bytes,2,opt,name=token_hash,json=tokenHash,proto3" json:"token_hash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SetPushToken) Reset() {
+	*x = SetPushToken{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[48]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SetPushToken) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SetPushToken) ProtoMessage() {}
+
+func (x *SetPushToken) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[48]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SetPushToken.ProtoReflect.Descriptor instead.
+func (*SetPushToken) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{48}
+}
+
+func (x *SetPushToken) GetMonitorId() string {
+	if x != nil {
+		return x.MonitorId
+	}
+	return ""
+}
+
+func (x *SetPushToken) GetTokenHash() string {
+	if x != nil {
+		return x.TokenHash
+	}
+	return ""
+}
+
+// RecordPushes stores the pushes a voter has received since its last flush, at
+// most one per monitor (ADR 0045, 5). Entries of unknown monitors and entries
+// that are not newer than the stored push are skipped.
+type RecordPushes struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Pushes        []*RecordPushes_Push   `protobuf:"bytes,1,rep,name=pushes,proto3" json:"pushes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordPushes) Reset() {
+	*x = RecordPushes{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[49]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordPushes) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordPushes) ProtoMessage() {}
+
+func (x *RecordPushes) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[49]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordPushes.ProtoReflect.Descriptor instead.
+func (*RecordPushes) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{49}
+}
+
+func (x *RecordPushes) GetPushes() []*RecordPushes_Push {
+	if x != nil {
+		return x.Pushes
+	}
+	return nil
+}
+
+type RecordPushes_Push struct {
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	TenantId   string                 `protobuf:"bytes,1,opt,name=tenant_id,json=tenantId,proto3" json:"tenant_id,omitempty"`
+	MonitorId  string                 `protobuf:"bytes,2,opt,name=monitor_id,json=monitorId,proto3" json:"monitor_id,omitempty"`
+	ReceivedMs int64                  `protobuf:"varint,3,opt,name=received_ms,json=receivedMs,proto3" json:"received_ms,omitempty"`
+	// The sender reported a failure (status=down).
+	Down          bool   `protobuf:"varint,4,opt,name=down,proto3" json:"down,omitempty"`
+	Message       string `protobuf:"bytes,5,opt,name=message,proto3" json:"message,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RecordPushes_Push) Reset() {
+	*x = RecordPushes_Push{}
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[51]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RecordPushes_Push) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RecordPushes_Push) ProtoMessage() {}
+
+func (x *RecordPushes_Push) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_command_proto_msgTypes[51]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RecordPushes_Push.ProtoReflect.Descriptor instead.
+func (*RecordPushes_Push) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_command_proto_rawDescGZIP(), []int{49, 0}
+}
+
+func (x *RecordPushes_Push) GetTenantId() string {
+	if x != nil {
+		return x.TenantId
+	}
+	return ""
+}
+
+func (x *RecordPushes_Push) GetMonitorId() string {
+	if x != nil {
+		return x.MonitorId
+	}
+	return ""
+}
+
+func (x *RecordPushes_Push) GetReceivedMs() int64 {
+	if x != nil {
+		return x.ReceivedMs
+	}
+	return 0
+}
+
+func (x *RecordPushes_Push) GetDown() bool {
+	if x != nil {
+		return x.Down
+	}
+	return false
+}
+
+func (x *RecordPushes_Push) GetMessage() string {
+	if x != nil {
+		return x.Message
+	}
+	return ""
+}
+
 var File_pulsequorum_v1_command_proto protoreflect.FileDescriptor
 
 const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\n" +
-	"\x1cpulsequorum/v1/command.proto\x12\x0epulsequorum.v1\x1a\x1epulsequorum/v1/heartbeat.proto\"\xb8\x19\n" +
+	"\x1cpulsequorum/v1/command.proto\x12\x0epulsequorum.v1\x1a\x1epulsequorum/v1/heartbeat.proto\"\xc3\x1a\n" +
 	"\aCommand\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x1d\n" +
 	"\n" +
@@ -4248,7 +4461,9 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\x0eadd_cluster_ca\x180 \x01(\v2\x1c.pulsequorum.v1.AddClusterCAH\x00R\faddClusterCa\x12S\n" +
 	"\x13activate_cluster_ca\x181 \x01(\v2!.pulsequorum.v1.ActivateClusterCAH\x00R\x11activateClusterCa\x12M\n" +
 	"\x11remove_cluster_ca\x182 \x01(\v2\x1f.pulsequorum.v1.RemoveClusterCAH\x00R\x0fremoveClusterCa\x12e\n" +
-	"\x19record_issued_certificate\x183 \x01(\v2'.pulsequorum.v1.RecordIssuedCertificateH\x00R\x17recordIssuedCertificateB\t\n" +
+	"\x19record_issued_certificate\x183 \x01(\v2'.pulsequorum.v1.RecordIssuedCertificateH\x00R\x17recordIssuedCertificate\x12D\n" +
+	"\x0eset_push_token\x184 \x01(\v2\x1c.pulsequorum.v1.SetPushTokenH\x00R\fsetPushToken\x12C\n" +
+	"\rrecord_pushes\x185 \x01(\v2\x1c.pulsequorum.v1.RecordPushesH\x00R\frecordPushesB\t\n" +
 	"\apayloadJ\x04\b\r\x10\x0eJ\x04\b\x0e\x10\x0f\"\xad\x01\n" +
 	"\x05Actor\x12.\n" +
 	"\x04kind\x18\x01 \x01(\x0e2\x1a.pulsequorum.v1.Actor.KindR\x04kind\x12\x0e\n" +
@@ -4514,7 +4729,22 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\anode_id\x18\x02 \x01(\tR\x06nodeId\x12%\n" +
 	"\x0eca_fingerprint\x18\x03 \x01(\tR\rcaFingerprint\x12 \n" +
 	"\fnot_after_ms\x18\x04 \x01(\x03R\n" +
-	"notAfterMs*\xab\x02\n" +
+	"notAfterMs\"L\n" +
+	"\fSetPushToken\x12\x1d\n" +
+	"\n" +
+	"monitor_id\x18\x01 \x01(\tR\tmonitorId\x12\x1d\n" +
+	"\n" +
+	"token_hash\x18\x02 \x01(\tR\ttokenHash\"\xdd\x01\n" +
+	"\fRecordPushes\x129\n" +
+	"\x06pushes\x18\x01 \x03(\v2!.pulsequorum.v1.RecordPushes.PushR\x06pushes\x1a\x91\x01\n" +
+	"\x04Push\x12\x1b\n" +
+	"\ttenant_id\x18\x01 \x01(\tR\btenantId\x12\x1d\n" +
+	"\n" +
+	"monitor_id\x18\x02 \x01(\tR\tmonitorId\x12\x1f\n" +
+	"\vreceived_ms\x18\x03 \x01(\x03R\n" +
+	"receivedMs\x12\x12\n" +
+	"\x04down\x18\x04 \x01(\bR\x04down\x12\x18\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage*\xab\x02\n" +
 	"\n" +
 	"EntityKind\x12\x1b\n" +
 	"\x17ENTITY_KIND_UNSPECIFIED\x10\x00\x12\x17\n" +
@@ -4541,7 +4771,7 @@ func file_pulsequorum_v1_command_proto_rawDescGZIP() []byte {
 }
 
 var file_pulsequorum_v1_command_proto_enumTypes = make([]protoimpl.EnumInfo, 4)
-var file_pulsequorum_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 49)
+var file_pulsequorum_v1_command_proto_msgTypes = make([]protoimpl.MessageInfo, 52)
 var file_pulsequorum_v1_command_proto_goTypes = []any{
 	(EntityKind)(0),                  // 0: pulsequorum.v1.EntityKind
 	(Actor_Kind)(0),                  // 1: pulsequorum.v1.Actor.Kind
@@ -4595,8 +4825,11 @@ var file_pulsequorum_v1_command_proto_goTypes = []any{
 	(*ActivateClusterCA)(nil),        // 49: pulsequorum.v1.ActivateClusterCA
 	(*RemoveClusterCA)(nil),          // 50: pulsequorum.v1.RemoveClusterCA
 	(*RecordIssuedCertificate)(nil),  // 51: pulsequorum.v1.RecordIssuedCertificate
-	nil,                              // 52: pulsequorum.v1.NodeInfo.LabelsEntry
-	(ErrorClass)(0),                  // 53: pulsequorum.v1.ErrorClass
+	(*SetPushToken)(nil),             // 52: pulsequorum.v1.SetPushToken
+	(*RecordPushes)(nil),             // 53: pulsequorum.v1.RecordPushes
+	nil,                              // 54: pulsequorum.v1.NodeInfo.LabelsEntry
+	(*RecordPushes_Push)(nil),        // 55: pulsequorum.v1.RecordPushes.Push
+	(ErrorClass)(0),                  // 56: pulsequorum.v1.ErrorClass
 }
 var file_pulsequorum_v1_command_proto_depIdxs = []int32{
 	5,  // 0: pulsequorum.v1.Command.actor:type_name -> pulsequorum.v1.Actor
@@ -4640,27 +4873,30 @@ var file_pulsequorum_v1_command_proto_depIdxs = []int32{
 	49, // 38: pulsequorum.v1.Command.activate_cluster_ca:type_name -> pulsequorum.v1.ActivateClusterCA
 	50, // 39: pulsequorum.v1.Command.remove_cluster_ca:type_name -> pulsequorum.v1.RemoveClusterCA
 	51, // 40: pulsequorum.v1.Command.record_issued_certificate:type_name -> pulsequorum.v1.RecordIssuedCertificate
-	1,  // 41: pulsequorum.v1.Actor.kind:type_name -> pulsequorum.v1.Actor.Kind
-	0,  // 42: pulsequorum.v1.PutEntity.kind:type_name -> pulsequorum.v1.EntityKind
-	0,  // 43: pulsequorum.v1.DeleteEntity.kind:type_name -> pulsequorum.v1.EntityKind
-	9,  // 44: pulsequorum.v1.SetMonitorState.incident:type_name -> pulsequorum.v1.IncidentStart
-	53, // 45: pulsequorum.v1.IncidentStart.error_class:type_name -> pulsequorum.v1.ErrorClass
-	21, // 46: pulsequorum.v1.RegisterNode.node:type_name -> pulsequorum.v1.NodeInfo
-	21, // 47: pulsequorum.v1.RegisterProbe.node:type_name -> pulsequorum.v1.NodeInfo
-	2,  // 48: pulsequorum.v1.NodeInfo.role:type_name -> pulsequorum.v1.NodeInfo.Role
-	52, // 49: pulsequorum.v1.NodeInfo.labels:type_name -> pulsequorum.v1.NodeInfo.LabelsEntry
-	26, // 50: pulsequorum.v1.ReportDegradedAlerts.entries:type_name -> pulsequorum.v1.DegradedAlertEntry
-	28, // 51: pulsequorum.v1.ResolveUnconfirmedAlerts.verdicts:type_name -> pulsequorum.v1.UnconfirmedVerdict
-	30, // 52: pulsequorum.v1.RecordMonitorHistory.entries:type_name -> pulsequorum.v1.HistoryEntry
-	45, // 53: pulsequorum.v1.Batch.ops:type_name -> pulsequorum.v1.BatchOp
-	6,  // 54: pulsequorum.v1.BatchOp.put_entity:type_name -> pulsequorum.v1.PutEntity
-	7,  // 55: pulsequorum.v1.BatchOp.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
-	3,  // 56: pulsequorum.v1.RecordBackup.kind:type_name -> pulsequorum.v1.RecordBackup.Kind
-	57, // [57:57] is the sub-list for method output_type
-	57, // [57:57] is the sub-list for method input_type
-	57, // [57:57] is the sub-list for extension type_name
-	57, // [57:57] is the sub-list for extension extendee
-	0,  // [0:57] is the sub-list for field type_name
+	52, // 41: pulsequorum.v1.Command.set_push_token:type_name -> pulsequorum.v1.SetPushToken
+	53, // 42: pulsequorum.v1.Command.record_pushes:type_name -> pulsequorum.v1.RecordPushes
+	1,  // 43: pulsequorum.v1.Actor.kind:type_name -> pulsequorum.v1.Actor.Kind
+	0,  // 44: pulsequorum.v1.PutEntity.kind:type_name -> pulsequorum.v1.EntityKind
+	0,  // 45: pulsequorum.v1.DeleteEntity.kind:type_name -> pulsequorum.v1.EntityKind
+	9,  // 46: pulsequorum.v1.SetMonitorState.incident:type_name -> pulsequorum.v1.IncidentStart
+	56, // 47: pulsequorum.v1.IncidentStart.error_class:type_name -> pulsequorum.v1.ErrorClass
+	21, // 48: pulsequorum.v1.RegisterNode.node:type_name -> pulsequorum.v1.NodeInfo
+	21, // 49: pulsequorum.v1.RegisterProbe.node:type_name -> pulsequorum.v1.NodeInfo
+	2,  // 50: pulsequorum.v1.NodeInfo.role:type_name -> pulsequorum.v1.NodeInfo.Role
+	54, // 51: pulsequorum.v1.NodeInfo.labels:type_name -> pulsequorum.v1.NodeInfo.LabelsEntry
+	26, // 52: pulsequorum.v1.ReportDegradedAlerts.entries:type_name -> pulsequorum.v1.DegradedAlertEntry
+	28, // 53: pulsequorum.v1.ResolveUnconfirmedAlerts.verdicts:type_name -> pulsequorum.v1.UnconfirmedVerdict
+	30, // 54: pulsequorum.v1.RecordMonitorHistory.entries:type_name -> pulsequorum.v1.HistoryEntry
+	45, // 55: pulsequorum.v1.Batch.ops:type_name -> pulsequorum.v1.BatchOp
+	6,  // 56: pulsequorum.v1.BatchOp.put_entity:type_name -> pulsequorum.v1.PutEntity
+	7,  // 57: pulsequorum.v1.BatchOp.delete_entity:type_name -> pulsequorum.v1.DeleteEntity
+	3,  // 58: pulsequorum.v1.RecordBackup.kind:type_name -> pulsequorum.v1.RecordBackup.Kind
+	55, // 59: pulsequorum.v1.RecordPushes.pushes:type_name -> pulsequorum.v1.RecordPushes.Push
+	60, // [60:60] is the sub-list for method output_type
+	60, // [60:60] is the sub-list for method input_type
+	60, // [60:60] is the sub-list for extension type_name
+	60, // [60:60] is the sub-list for extension extendee
+	0,  // [0:60] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_command_proto_init() }
@@ -4710,6 +4946,8 @@ func file_pulsequorum_v1_command_proto_init() {
 		(*Command_ActivateClusterCa)(nil),
 		(*Command_RemoveClusterCa)(nil),
 		(*Command_RecordIssuedCertificate)(nil),
+		(*Command_SetPushToken)(nil),
+		(*Command_RecordPushes)(nil),
 	}
 	file_pulsequorum_v1_command_proto_msgTypes[32].OneofWrappers = []any{}
 	file_pulsequorum_v1_command_proto_msgTypes[41].OneofWrappers = []any{
@@ -4722,7 +4960,7 @@ func file_pulsequorum_v1_command_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pulsequorum_v1_command_proto_rawDesc), len(file_pulsequorum_v1_command_proto_rawDesc)),
 			NumEnums:      4,
-			NumMessages:   49,
+			NumMessages:   52,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

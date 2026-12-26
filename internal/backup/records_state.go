@@ -112,6 +112,19 @@ type Monitor struct {
 	Tags              []string `json:"tags"`
 }
 
+// PushMonitor is one record of the push_monitors table (ADR 0045). TokenHash
+// is the SHA-256 of the push token, not the token itself. LastMs is nil until
+// the first push.
+type PushMonitor struct {
+	TenantID    string `json:"tenant_id"`
+	MonitorID   string `json:"monitor_id"`
+	TokenHash   string `json:"token_hash"`
+	TokenMs     int64  `json:"token_ms"`
+	LastMs      *int64 `json:"last_ms"`
+	LastDown    bool   `json:"last_down"`
+	LastMessage string `json:"last_message"`
+}
+
 // MonitorChannel is one record of the monitor_channels table.
 type MonitorChannel struct {
 	TenantID  string `json:"tenant_id"`

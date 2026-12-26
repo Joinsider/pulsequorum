@@ -77,6 +77,9 @@ message Command {
     ActivateClusterCA activate_cluster_ca = 49;
     RemoveClusterCA remove_cluster_ca = 50;
     RecordIssuedCertificate record_issued_certificate = 51;
+    // Push monitors (ADR 0045, command level 14).
+    SetPushToken set_push_token = 52;
+    RecordPushes record_pushes = 53;
   }
 }
 
@@ -586,4 +589,28 @@ message RecordIssuedCertificate {
   string node_id = 2;
   string ca_fingerprint = 3;
   int64 not_after_ms = 4;
+}
+
+// SetPushToken sets or replaces the token of a push monitor of the command's
+// tenant (ADR 0045, 6). The previous token stops working at once.
+message SetPushToken {
+  string monitor_id = 1;
+  // SHA-256 of the token, lower-case hex. The token itself never leaves the
+  // API response.
+  string token_hash = 2;
+}
+
+// RecordPushes stores the pushes a voter has received since its last flush, at
+// most one per monitor (ADR 0045, 5). Entries of unknown monitors and entries
+// that are not newer than the stored push are skipped.
+message RecordPushes {
+  message Push {
+    string tenant_id = 1;
+    string monitor_id = 2;
+    int64 received_ms = 3;
+    // The sender reported a failure (status=down).
+    bool down = 4;
+    string message = 5;
+  }
+  repeated Push pushes = 1;
 }

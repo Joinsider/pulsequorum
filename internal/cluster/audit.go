@@ -51,6 +51,7 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_Batch]():              auditAlways,
 	reflect.TypeFor[*pb.Command_CreateApiToken]():     auditAlways,
 	reflect.TypeFor[*pb.Command_RevokeApiToken]():     auditAlways,
+	reflect.TypeFor[*pb.Command_SetPushToken]():       auditAlways,
 	reflect.TypeFor[*pb.Command_BindTenantOrg]():      auditAlways,
 	reflect.TypeFor[*pb.Command_CreateTenant]():       auditAlways,
 	reflect.TypeFor[*pb.Command_UpdateTenant]():       auditAlways,
@@ -91,6 +92,7 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_Checkpoint]():               auditNever,
 	reflect.TypeFor[*pb.Command_PruneAudit]():               auditNever,
 	reflect.TypeFor[*pb.Command_SetProbeAlert]():            auditNever,
+	reflect.TypeFor[*pb.Command_RecordPushes]():             auditNever,
 }
 
 // auditHints are the values of audit_action that refine the verb of a monitor
@@ -260,6 +262,8 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return []auditRecord{{tenantID: tenantID, action: "api_token.create", objectKind: "api_token", objectID: p.CreateApiToken.GetId()}}
 	case *pb.Command_RevokeApiToken:
 		return []auditRecord{{tenantID: tenantID, action: "api_token.revoke", objectKind: "api_token", objectID: p.RevokeApiToken.GetId()}}
+	case *pb.Command_SetPushToken:
+		return []auditRecord{{tenantID: tenantID, action: "monitor.push_token", objectKind: "monitor", objectID: p.SetPushToken.GetMonitorId()}}
 
 	case *pb.Command_BindTenantOrg:
 		return []auditRecord{systemRecord("tenant.bind_org", "tenant", p.BindTenantOrg.GetTenantId())}

@@ -48,6 +48,10 @@ const publicURLCommandLevel = 11
 // columns of cluster_ca and the table issued_certs are left out of the fingerprint.
 const caRotationCommandLevel = 13
 
+// pushCommandLevel is the command level of ADR 0045. Below it the table
+// push_monitors is left out of the fingerprint.
+const pushCommandLevel = 14
+
 const orderByTenantID = "tenant_id, id"
 
 // fingerprintTables lists the replicated tables with a total order. fsm_meta
@@ -87,6 +91,7 @@ var fingerprintTables = []struct {
 	{"audit_log", "raft_index, sub", auditLevel},
 	{"probe_alerts", "tenant_id, probe_id", probeCommandLevel},
 	{"issued_certs", "serial", caRotationCommandLevel},
+	{"push_monitors", "tenant_id, monitor_id", pushCommandLevel},
 }
 
 // AppliedIndex returns the last applied Raft index stored in state.db.

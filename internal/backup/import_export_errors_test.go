@@ -293,7 +293,7 @@ func TestVerifyRejectsDamagedRecordStreams(t *testing.T) {
 		},
 		{
 			name:    "header from a newer format",
-			header:  `{"format":"pulsequorum-backup","format_version":2,"backup_id":"` + expBackupID + `","created_ms":1,"scope":{}}`,
+			header:  `{"format":"pulsequorum-backup","format_version":3,"backup_id":"` + expBackupID + `","created_ms":1,"scope":{}}`,
 			lines:   nil,
 			wantErr: ErrTooNew,
 		},

@@ -195,7 +195,7 @@ func TestWriterErrors(t *testing.T) {
 func TestNewWriterRejectsHeader(t *testing.T) {
 	tests := map[string]func(h *Header){
 		"other format":  func(h *Header) { h.Format = "other" },
-		"other version": func(h *Header) { h.FormatVersion = 2 },
+		"other version": func(h *Header) { h.FormatVersion = 3 },
 		"no backup id":  func(h *Header) { h.BackupID = "" },
 	}
 	for name, mod := range tests {
@@ -229,7 +229,7 @@ func TestReaderRejects(t *testing.T) {
 			return craft(t, `{"format":"pulsequorum-backup","format_version":1}`)
 		}, ErrInvalidHeader},
 		{"too new format version", func(t *testing.T) []byte {
-			return craft(t, strings.Replace(testHeader, `"format_version":1`, `"format_version":2`, 1), plan)
+			return craft(t, strings.Replace(testHeader, `"format_version":1`, `"format_version":3`, 1), plan)
 		}, ErrTooNew},
 		{"tampered data line", func(t *testing.T) []byte {
 			return bytes.Replace(craft(t, testHeader, plan), []byte("alpha"), []byte("alpHa"), 1)
@@ -281,13 +281,41 @@ func TestReaderRejects(t *testing.T) {
 }
 
 func TestTooNewMessage(t *testing.T) {
-	data := craft(t, strings.Replace(testHeader, `"format_version":1`, `"format_version":2`, 1))
+	data := craft(t, strings.Replace(testHeader, `"format_version":1`, `"format_version":3`, 1))
 	_, err := NewReader(bytes.NewReader(data))
 	if !errors.Is(err, ErrTooNew) {
 		t.Fatalf("err = %v, want ErrTooNew", err)
 	}
-	if !strings.Contains(err.Error(), "at least format version 2 required") {
+	if !strings.Contains(err.Error(), "at least format version 3 required") {
 		t.Fatalf("message %q lacks required version", err)
+	}
+}
+
+// TestReaderFormatVersions checks which header versions are read. Version 1
+// files have no push_monitor records and must still restore (ADR 0038, 0045).
+func TestReaderFormatVersions(t *testing.T) {
+	const plan = `{"t":"plan","v":1,"d":{"name":"alpha"}}`
+	tests := []struct {
+		name    string
+		version string
+		wantErr error
+	}{
+		{"version 1 without push monitors", "1", nil},
+		{"version 2", "2", nil},
+		{"version 0", "0", ErrInvalidHeader},
+		{"version 3", "3", ErrTooNew},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			header := strings.Replace(testHeader, `"format_version":1`, `"format_version":`+tc.version, 1)
+			_, recs, err := readAll(craft(t, header, plan))
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("err = %v, want %v", err, tc.wantErr)
+			}
+			if tc.wantErr == nil && (len(recs) != 1 || recs[0].Type != TypePlan) {
+				t.Fatalf("records = %+v, want one plan", recs)
+			}
+		})
 	}
 }
 
