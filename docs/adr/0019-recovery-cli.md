@@ -137,7 +137,7 @@ Für den Quorumverlust **Option A**, für das Passwort **Option A**.
 
 **6. Runbook und Tests**
 
-- Runbook `docs/betrieb/recovery.md`: Quorumverlust Schritt für Schritt, Entscheidungshilfe für die Wahl des
+- Runbook `docs/operations/recovery.md`: Quorumverlust Schritt für Schritt, Entscheidungshilfe für die Wahl des
   Überlebenden, Passwort-Reset, Fehlerbilder.
 - Integrationstest in `internal/clusterhost`:
     - 3 Voter, 2 werden gestoppt.

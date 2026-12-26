@@ -299,7 +299,7 @@ neue Tabelle ohne Eintrag lässt den Test fehlschlagen.
 
 **7. Betrieb**
 
-- Ein Runbook `docs/betrieb/backup.md` beschreibt Export, Ablage, Restore Schritt für Schritt, Messdaten je Voter,
+- Ein Runbook `docs/operations/backup.md` beschreibt Export, Ablage, Restore Schritt für Schritt, Messdaten je Voter,
   Auth-Modus und häufige Fehler.
 - Es empfiehlt X25519-Empfänger, deren privaten Schlüssel offline liegt, und regelmäßige Restore-Proben.
 - Wiederkehrende Backups laufen in Version 1 extern (Cron oder systemd-Timer mit `admin backup`), siehe offene Frage 5.

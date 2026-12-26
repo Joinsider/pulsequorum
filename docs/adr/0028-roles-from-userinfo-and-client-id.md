@@ -108,7 +108,7 @@ Vorschlag: **1A und 2A, zusätzlich 2B als einfache Alternative.**
     - Mit `userinfo` hängt die erste Anfrage mit jedem neuen Token am IdP.
     - Die feste Rolle verlagert die Zugangskontrolle ganz zum IdP. Das muss die Doku deutlich sagen.
 - **Folgearbeiten:**
-    - Doku `docs/betrieb/oidc.md` mit einem PocketID-Abschnitt, der gegen eine echte Instanz geprüft ist.
+    - Doku `docs/operations/oidc.md` mit einem PocketID-Abschnitt, der gegen eine echte Instanz geprüft ist.
     - Claim-Fixture aus PocketID.
     - Den Anzeigenamen in der SPA aus dem ID-Token zeigen statt `sub` (Befund aus dem Keycloak-Test).
 

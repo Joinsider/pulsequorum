@@ -355,7 +355,7 @@ Entscheidung: **1B, 2B, 3B, 4A, 5A (5B als Opt-in), 6A + 6B + 6C.** (6B auf Wuns
 - **Unterbefehl `pulsequorum frontend`:** liest `FRONTEND_NODES`, `AUTH_MODE` und die `OIDC_*`-Werte für die SPA,
   `FRONTEND_LISTEN` (Standard `:8080`) und optional TLS-Dateien. Liefert die SPA mit `config.json` und Security-Headern
   wie der Voter, `/healthz` für den Container-Healthcheck. Gleiches Image, anderer `CMD`.
-- **Doku `docs/betrieb/frontend.md`:** „Domains und Cookies“ (Folgearbeit aus ADR 0008), Matrix Host × Auth-Modus,
+- **Doku `docs/operations/frontend.md`:** „Domains und Cookies“ (Folgearbeit aus ADR 0008), Matrix Host × Auth-Modus,
   Redirect-URIs beim IdP, Hinweis zu Chrome Local Network Access, Beispiel-Compose mit drei Votern und Frontend.
 
 ## Konsequenzen
@@ -384,7 +384,7 @@ Entscheidung: **1B, 2B, 3B, 4A, 5A (5B als Opt-in), 6A + 6B + 6C.** (6B auf Wuns
     - Optionaler `Idempotency-Key` für die übrigen anlegenden POSTs (Vertrag, rückwärtskompatibel).
     - E2E-Test mit drei Votern und gestopptem Voter (Abnahme FA-UI-03), dazu ein E2E-Test externes Frontend auf anderem
       Port (same-site `localhost`).
-    - Doku `docs/betrieb/frontend.md`, STRIDE-Ergänzung für Node-Liste und CORS.
+    - Doku `docs/operations/frontend.md`, STRIDE-Ergänzung für Node-Liste und CORS.
     - Pflichtenheft: `/api/v1/cluster/nodes` als öffentlicher Endpunkt, `FRONTEND_*`-Variablen, Unterbefehl `frontend`.
 
 ### Offene Fragen an Projektinhaber

@@ -105,7 +105,7 @@ Präfixe bleiben unberührt, auch wenn sie mit demselben Text beginnen.
 | `latency` | `cmd/chaos/latency.go` | NFA-REL-02: 100 ms ± 10 ms Latenz zwischen allen Votern, zwei Leader-Ausfälle. Prüft: neuer Leader < 10 s, Schreiben unter Latenz. |
 | `as09` | `cmd/chaos/as09.go` | AS-09: Image *n* aus `-from-ref` (Standard `HEAD`) per `git worktree`, Image *n+1* aus dem Arbeitsbaum. Rolling Update Follower zuerst, Leader zuletzt, mit Ausfall des Ziels mittendrin. Prüft: keine Lücke > 2 × Intervall auf den laufenden Votern, genau ein DOWN und ein UP je Monitor, danach alle Voter auf *n+1*, identische Daten. |
 | `replace` | `cmd/chaos/replace.go` | FA-CLU-08 „Knoten ersetzen“ und Datenverzeichnis löschen: Join unter derselben Adresse wird abgelehnt (alte Node-ID im Log), Entfernen über einen Follower, Neubeitritt mit neuer Node-ID, Kopie des alten Datenverzeichnisses bleibt ausgesperrt. |
-| `recovery` | `cmd/chaos/recovery.go` | Runbook `docs/betrieb/recovery.md`: Quorumverlust (2 von 3), `admin raft-info`, `admin recover` (Dry-Run, `--yes`), Sperre der alten Mitglieder, Neubeitritt zweier frischer Voter, veraltete Kopie stört nicht, `admin reset-password`. |
+| `recovery` | `cmd/chaos/recovery.go` | Runbook `docs/operations/recovery.md`: Quorumverlust (2 von 3), `admin raft-info`, `admin recover` (Dry-Run, `--yes`), Sperre der alten Mitglieder, Neubeitritt zweier frischer Voter, veraltete Kopie stört nicht, `admin reset-password`. |
 | `selftest` | `cmd/chaos/selftest.go` | Prüft die Fault-Werkzeuge: `Isolate` (Voter 1 erreicht Voter 3 nicht mehr, Replikation von Voter 3 bricht ab), `Heal` (Verbindung und Replikation kommen zurück), `Latency` (Anfragen von Voter 1 an Voter 2 werden um mindestens 150 ms langsamer), `ClearLatency`. |
 
 Neue Szenarien: eine Datei im Paket `cmd/chaos` anlegen, die in `init` mit
@@ -166,7 +166,7 @@ test/internal/ucapi/      REST-Client der Admin-API
 - **netem wirkt nur zwischen Containern** (siehe oben). Latenz zu Clients oder
   zum Host ist mit diesem Aufbau nicht prüfbar.
 - **ICMP** ist in den Containern nicht verfügbar (Warnung im Log des Voters,
-  `docs/betrieb/icmp.md`). Die Szenarien verwenden nur HTTP-Monitore.
+  `docs/operations/icmp.md`). Die Szenarien verwenden nur HTTP-Monitore.
 - **Ein Lauf je Präfix.** Derselbe Präfix darf nicht parallel laufen.
 - **Docker** ist eingebaut, aber nicht getestet.
 - **Image-Stand.** Das Voter-Image wird aus dem aktuellen Arbeitsverzeichnis

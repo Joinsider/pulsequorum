@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 The Pulsequorum Authors
 
-// Command as01 automates acceptance scenario AS-01 (docs/pflichtenheft.md,
+// Command as01 automates acceptance scenario AS-01 (docs/requirements.md,
 // section 13.2) against a running single-node Pulsequorum.
 //
 // The node is started separately (Compose or binary). The driver starts an

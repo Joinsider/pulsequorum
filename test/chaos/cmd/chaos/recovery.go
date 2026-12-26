@@ -48,7 +48,7 @@ type recSurvivor struct {
 	info recRaftInfo
 }
 
-// runRecovery follows docs/betrieb/recovery.md with three voters that hold
+// runRecovery follows docs/operations/recovery.md with three voters that hold
 // data: two voters die (quorum lost), the survivors are inspected with
 // "admin raft-info", the most up-to-date one runs "admin recover", the
 // other two rejoin as new nodes, and a copy of an old data directory must not

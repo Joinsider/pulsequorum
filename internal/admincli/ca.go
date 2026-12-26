@@ -40,7 +40,7 @@ actions:
   finish   [--force]                      end the trust in the CA that no longer signs
   abort                                   return to the old CA
 
-The node must be running. See docs/betrieb/ca-rotation.md before a rotation.
+The node must be running. See docs/operations/ca-rotation.md before a rotation.
 `
 
 // caRequest is a parsed "admin ca" invocation.

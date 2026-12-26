@@ -32,11 +32,11 @@ Pulsequorum prüft die Erreichbarkeit von Diensten von mehreren Knoten aus. Die 
 | P5 – Reichweite | Probes, externes Frontend, Backup; Release 1.0 | 🔄 in Arbeit |
 | P6 – Ausbau | Statusseiten, Push-Monitore, weitere Typen, Node-Labels | ⬜ geplant |
 
-Details und Abnahmeberichte: [docs/roadmap.md](docs/roadmap.md), [docs/abnahme/](docs/abnahme/).
+Details und Abnahmeberichte: [docs/roadmap.md](docs/roadmap.md), [docs/acceptance/](docs/acceptance/).
 
 ## Schnellstart
 
-Ein Knoten mit Docker oder Podman Compose, Anleitung in [docs/betrieb/compose.md](docs/betrieb/compose.md):
+Ein Knoten mit Docker oder Podman Compose, Anleitung in [docs/operations/compose.md](docs/operations/compose.md):
 
 ```bash
 docker compose -f deploy/compose.single.yaml up -d --build
@@ -49,24 +49,24 @@ Danach `http://localhost:8080/setup` öffnen und den ersten Administrator anlege
 
 | Dokument | Inhalt |
 |----------|--------|
-| [Konzept](pulsequorum-konzept.md) | Ursprüngliches Konzept v0.3 |
-| [Pflichtenheft](docs/pflichtenheft.md) | Verbindliche Anforderungen und Abnahmekriterien |
+| [Konzept](pulsequorum-concept.md) | Ursprüngliches Konzept v0.3 |
+| [Pflichtenheft](docs/requirements.md) | Verbindliche Anforderungen und Abnahmekriterien |
 | [Roadmap](docs/roadmap.md) | Phasen, Arbeitspakete und aktueller Stand |
 | [ADRs](docs/adr/README.md) | Architekturentscheidungen |
-| [Abnahmeberichte](docs/abnahme/) | Nachweise je Phase |
-| [Single-Node mit Compose](docs/betrieb/compose.md) | Einzelknoten-Betrieb und Konfiguration |
-| [Cluster erweitern und verkleinern](docs/betrieb/cluster.md) | Voter hinzufügen, entfernen und ersetzen |
-| [Anmeldung über OIDC](docs/betrieb/oidc.md) | Zitadel und andere OIDC-Anbieter |
-| [Externes Frontend und Client-Failover](docs/betrieb/frontend.md) | Auslieferung der SPA, Domains, Cookies, Failover |
-| [API-Tokens, Audit-Log](docs/betrieb/api-tokens.md) | Tokens, Protokoll und Massenaktionen |
-| [Recovery](docs/betrieb/recovery.md) | Quorumverlust und Admin-Passwort |
-| [CA-Rotation](docs/betrieb/ca-rotation.md) | Cluster-CA tauschen, regulär und im Notfall |
-| [SSRF-Schutz](docs/betrieb/ssrf.md) | Zielprüfung und Ausnahmen |
-| [ICMP im Container](docs/betrieb/icmp.md) | Ping-Monitore in Containern |
-| [Push-Monitore](docs/betrieb/push-monitore.md) | Cronjobs und Systeme, die sich selbst melden |
-| [Statusseiten](docs/betrieb/statusseiten.md) | Öffentliche Seiten, Rechte, Reverse Proxy |
-| [Client-Zertifikate (mTLS)](docs/betrieb/mtls-monitore.md) | HTTP-Monitore für Ziele mit mTLS |
-| [Release](docs/betrieb/release.md) | Ablauf, Prüfung und Fehlerfälle |
+| [Abnahmeberichte](docs/acceptance/) | Nachweise je Phase |
+| [Single-Node mit Compose](docs/operations/compose.md) | Einzelknoten-Betrieb und Konfiguration |
+| [Cluster erweitern und verkleinern](docs/operations/cluster.md) | Voter hinzufügen, entfernen und ersetzen |
+| [Anmeldung über OIDC](docs/operations/oidc.md) | Zitadel und andere OIDC-Anbieter |
+| [Externes Frontend und Client-Failover](docs/operations/frontend.md) | Auslieferung der SPA, Domains, Cookies, Failover |
+| [API-Tokens, Audit-Log](docs/operations/api-tokens.md) | Tokens, Protokoll und Massenaktionen |
+| [Recovery](docs/operations/recovery.md) | Quorumverlust und Admin-Passwort |
+| [CA-Rotation](docs/operations/ca-rotation.md) | Cluster-CA tauschen, regulär und im Notfall |
+| [SSRF-Schutz](docs/operations/ssrf.md) | Zielprüfung und Ausnahmen |
+| [ICMP im Container](docs/operations/icmp.md) | Ping-Monitore in Containern |
+| [Push-Monitore](docs/operations/push-monitors.md) | Cronjobs und Systeme, die sich selbst melden |
+| [Statusseiten](docs/operations/status-pages.md) | Öffentliche Seiten, Rechte, Reverse Proxy |
+| [Client-Zertifikate (mTLS)](docs/operations/mtls-monitors.md) | HTTP-Monitore für Ziele mit mTLS |
+| [Release](docs/operations/release.md) | Ablauf, Prüfung und Fehlerfälle |
 
 ## Entwicklung
 

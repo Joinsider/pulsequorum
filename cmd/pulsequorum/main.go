@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 // Command pulsequorum runs a Pulsequorum node. The role (voter or probe) is
-// selected via NODE_ROLE; see docs/pflichtenheft.md, chapter 9.5.
+// selected via NODE_ROLE; see docs/requirements.md, chapter 9.5.
 package main
 
 import (
@@ -288,7 +288,7 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 	// ICMP self-test (FA-CHK-31, FA-NODE-06).
 	icmpMode, icmpErr := icmpcheck.DetectMode(ctx, cfg.ICMPMode)
 	if icmpMode == icmpcheck.ModeOff && cfg.ICMPMode != icmpcheck.ModeOff {
-		log.Warn("ICMP checks are unavailable on this node; see docs/betrieb/icmp.md", "configured", cfg.ICMPMode, "err", icmpErr)
+		log.Warn("ICMP checks are unavailable on this node; see docs/operations/icmp.md", "configured", cfg.ICMPMode, "err", icmpErr)
 	} else {
 		log.Info("ICMP mode", "mode", icmpMode)
 	}

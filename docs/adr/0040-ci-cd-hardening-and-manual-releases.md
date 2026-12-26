@@ -331,7 +331,7 @@ Muss, vorbehaltlich F1). Nach Accept erhält ADR 0009 den Status-Zusatz „teilw
       Release-Workflow → Dry-Run → `v0.0.1`.
     - Roadmap: AP-0.9/AP-0.10 schließen, neues AP für diesen ADR, Vermerk an AP-5.6 (`0.x` vor `1.0.0`). ADR-Index
       ergänzen. ADR 0009 mit Hinweis versehen.
-    - Doku `docs/betrieb/release.md`: Ablauf, Prüfung (`git verify-tag`, `cosign verify`, `gh release verify`),
+    - Doku `docs/operations/release.md`: Ablauf, Prüfung (`git verify-tag`, `cosign verify`, `gh release verify`),
       Schlüsselrotation.
     - Bei Veröffentlichung des Repositorys: Abschnitt 7 umsetzen.
 

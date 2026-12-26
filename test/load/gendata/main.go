@@ -3,7 +3,7 @@
 
 // Command gendata fills the data directory of a stopped voter with synthetic
 // history for the monitors that already exist in its state.db. It supports the
-// acceptance scenario AS-10 (docs/pflichtenheft.md): 30 days of data, then a
+// acceptance scenario AS-10 (docs/requirements.md): 30 days of data, then a
 // retention run, then API measurements. It is a load test tool, not product code.
 //
 // The history is written as the voter's own heartbeat stream (node ID from

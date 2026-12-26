@@ -7,7 +7,7 @@
 | **Entscheider** | Projektinhaber                                                                                              |
 | **Bezug**       | NFA-MNT-01/02, NFA-SEC-06, NFA-PORT-01, RB-LIC-03/05, Konzept 18.1 (GitHub Actions, GHCR, distroless) |
 
-> Teilweise ersetzt durch [ADR 0040](0040-ci-cd-haertung-und-manuelle-releases.md) (Trigger, Release-Ablauf, Image-Tag `latest`, cosign).
+> Teilweise ersetzt durch [ADR 0040](0040-ci-cd-hardening-and-manual-releases.md) (Trigger, Release-Ablauf, Image-Tag `latest`, cosign).
 
 ## Kontext
 

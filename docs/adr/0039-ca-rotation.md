@@ -343,7 +343,7 @@ Raft-Zustand steht (`next` vorhanden bzw. `previous` vorhanden).
     - Ein Voter, der über die ganze Rotation gestoppt war, wird abgewiesen und tritt mit Recovery-Verfahren neu bei.
     - Notfallmodus: ein mit dem alten Schlüssel selbst geprägtes Voter-Blatt wird schon in der Überlappung abgewiesen
       und bekommt keine Erneuerung.
-- Runbook `docs/betrieb/ca-rotation.md` mit Testprotokoll gegen einen Compose-Cluster (wie `docs/betrieb/recovery.md`).
+- Runbook `docs/operations/ca-rotation.md` mit Testprotokoll gegen einen Compose-Cluster (wie `docs/operations/recovery.md`).
 
 ## Konsequenzen
 

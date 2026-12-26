@@ -32,7 +32,7 @@ func init() {
 	})
 }
 
-// runReplace checks the replacement of a node (FA-CLU-08, docs/betrieb/cluster.md
+// runReplace checks the replacement of a node (FA-CLU-08, docs/operations/cluster.md
 // "Node ersetzen"). Voter 3 is stopped and its data is wiped. A join under the
 // same address must be refused while the old member is still listed. After
 // the old member is removed through a follower, a join with a new token gives

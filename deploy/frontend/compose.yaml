@@ -11,7 +11,7 @@
 # API an. Der Browser lädt die Node-Liste aus der config.json und verbindet sich direkt.
 # Lokaler Build statt GHCR: make docker-web (erzeugt pulsequorum-web:dev).
 #
-# Anleitung: docs/betrieb/frontend.md
+# Anleitung: docs/operations/frontend.md
 services:
   voter1:
     image: ghcr.io/joinsider/pulsequorum:0.0

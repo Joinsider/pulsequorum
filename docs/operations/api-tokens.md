@@ -1,6 +1,6 @@
 # API-Tokens, Audit-Log und Massenaktionen
 
-Grundlage ist [ADR 0031](../adr/0031-api-tokens-audit-massenaktionen.md) (FA-AUTH-10, FA-DAT-01, FA-MON-06). Alle drei Funktionen gibt es erst, wenn alle Voter eine Version mit Befehlsstufe 9 haben und der Cluster diese Stufe erreicht hat. Bis dahin antwortet `POST /api/v1/api-tokens` mit 409, und Tokens werden nicht angenommen.
+Grundlage ist [ADR 0031](../adr/0031-api-tokens-audit-bulk-actions.md) (FA-AUTH-10, FA-DAT-01, FA-MON-06). Alle drei Funktionen gibt es erst, wenn alle Voter eine Version mit Befehlsstufe 9 haben und der Cluster diese Stufe erreicht hat. Bis dahin antwortet `POST /api/v1/api-tokens` mit 409, und Tokens werden nicht angenommen.
 
 ## 1. API-Tokens
 
@@ -28,7 +28,7 @@ curl -X POST https://uptime.example/api/v1/api-tokens \
 - `/auth/*`, `/me`
 - Nutzerverwaltung
 - `/api-tokens`
-- `/status-pages` (siehe [statusseiten.md](statusseiten.md))
+- `/status-pages` (siehe [status-pages.md](status-pages.md))
 - `/admin/*`, Cluster- und Mandantenverwaltung
 
 Das FSM lehnt Token-Befehle an Nutzern, Mandanten und Clusterobjekten zusätzlich ab.

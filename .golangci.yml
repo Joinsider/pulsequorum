@@ -1,4 +1,4 @@
-# golangci-lint v2 configuration (see docs/adr/0009-ci-cd-und-release.md).
+# golangci-lint v2 configuration (see docs/adr/0009-ci-cd-and-release.md).
 # Pinned version: v2.15.0 (Makefile target `golangci`, CI job `go`).
 version: "2"
 

@@ -1,6 +1,6 @@
 # Acceptance scenario AS-01 (automated driver)
 
-Automates scenario AS-01 from `docs/pflichtenheft.md`, section 13.2:
+Automates scenario AS-01 from `docs/requirements.md`, section 13.2:
 
 > Single-Node per Compose starten, Admin einrichten, HTTP-Monitor anlegen, Ziel abschalten
 > → DOWN-Alert über ntfy innerhalb `(retries+1) × Intervall + 30 s`, Incident angelegt, Uptime < 100 %

@@ -12,7 +12,7 @@ Stand: 2026-10-22, Commits `e491cce` (Lasttest) und `2c19703` (AS-10). Messumgeb
 | NFA-PERF-03 | API p95 < 200 ms: Uptime-Abfragen bis 365 d | p95 1,6 ms | erfüllt (Datenbasis nur 15 min, siehe AS-10) |
 | NFA-PERF-04 | Statuswechsel in der UI ≤ 2 s nach Commit | p95 17 ms, max. 71 ms (30 Wechsel über WebSocket) | erfüllt |
 | NFA-PERF-07 | Image < 40 MB, statisch ohne CGO | 31,4 MB | erfüllt |
-| NFA-USE-01 | Single-Node-Inbetriebnahme mit Compose < 5 min | bereit 7 s nach `compose up`, Healthcheck `healthy`; Anleitung `docs/betrieb/compose.md` | erfüllt |
+| NFA-USE-01 | Single-Node-Inbetriebnahme mit Compose < 5 min | bereit 7 s nach `compose up`, Healthcheck `healthy`; Anleitung `docs/operations/compose.md` | erfüllt |
 | AS-01 | DOWN-Alert über ntfy ≤ (retries+1) × Intervall + 30 s, Incident, Uptime < 100 % | Compose-Setup, Intervall 20 s, retries 1: Alert nach 40,9 s (Grenze 70 s), Incident offen und nach Recovery beendet, Uptime 47,6 % | erfüllt |
 | AS-10 | 30 d Daten bei 1.000 Monitoren, ≤ 4 GB je Voter, API p95 < 200 ms | 2,2 GB; Monitorliste p95 96 ms, Uptime p95 2 ms; Retention-Lauf ohne Fehler (nach ADR 0016, AP-1.17) | erfüllt |
 | E2E | Kernabläufe der SPA (Pflichtenheft 13.1) | 6/6 Playwright-Tests gegen das eingebettete Binary, zweimal grün | erfüllt |

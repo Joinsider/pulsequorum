@@ -453,7 +453,7 @@ wie bisher zuerst nach Mandant. Die Retention von 24 h übernimmt ein Leader-Job
           `DATABASE_TLS_REQUIRED`
         - ggf. Verschiebung von Z-S-01/NFA-PORT-03 (offene Frage 1)
     - ADR 0004 und 0025 erhalten einen Hinweis „ergänzt durch 0037“.
-    - Betriebsdoku `docs/betrieb/postgres.md`: HA-Anforderung, PgBouncer, Zugangsdaten je Node, Backup über
+    - Betriebsdoku `docs/operations/postgres.md`: HA-Anforderung, PgBouncer, Zugangsdaten je Node, Backup über
       PostgreSQL-Mittel.
     - Compose-Beispiel `deploy/compose/postgres/`.
     - Systemalerts `database_unreachable` und `partition_missing`; Metriken für Lease-Epoche, Spool-Größe und

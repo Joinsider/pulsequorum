@@ -12,7 +12,7 @@
     "expires": "Läuft ab: {{ when }}",
     "howTo": "Speichere das Token auf dem neuen Node in einer Datei und starte ihn mit leerem Datenverzeichnis und:",
     "anyVoter": "<host:port eines Voters>",
-    "fileHint": "Mit JOIN_TOKEN_FILE steht das Token nicht in der Prozessumgebung. Siehe docs/betrieb/cluster.md.",
+    "fileHint": "Mit JOIN_TOKEN_FILE steht das Token nicht in der Prozessumgebung. Siehe docs/operations/cluster.md.",
     "done": "Fertig",
     "error": {
       "invalid": "Der Server hat die Anfrage abgelehnt."

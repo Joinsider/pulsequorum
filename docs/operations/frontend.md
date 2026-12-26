@@ -1,6 +1,6 @@
 # Externes Frontend und Client-Failover
 
-Dieses Dokument beschreibt, wie die Oberfläche (SPA) getrennt von den Votern ausgeliefert wird und wie der Browser bei Ausfall eines Voters auf einen anderen wechselt. Grundlage sind [ADR 0036](../adr/0036-externes-frontend-und-client-failover.md) (FA-UI-02, FA-UI-03), [ADR 0008](../adr/0008-lokale-authentifizierung.md) (Cookies, Refresh) und [ADR 0027](../adr/0027-oidc-anbindung.md) (OIDC). Die Variablen entsprechen `internal/frontendcfg/frontendcfg.go` und `internal/config/config.go`.
+Dieses Dokument beschreibt, wie die Oberfläche (SPA) getrennt von den Votern ausgeliefert wird und wie der Browser bei Ausfall eines Voters auf einen anderen wechselt. Grundlage sind [ADR 0036](../adr/0036-external-frontend-and-client-failover.md) (FA-UI-02, FA-UI-03), [ADR 0008](../adr/0008-local-authentication.md) (Cookies, Refresh) und [ADR 0027](../adr/0027-oidc-integration.md) (OIDC). Die Variablen entsprechen `internal/frontendcfg/frontendcfg.go` und `internal/config/config.go`.
 
 Verwandte Dokumente: [compose.md](compose.md) (Einzelknoten), [cluster.md](cluster.md) (Voter, Update, Befehlsstufen), [oidc.md](oidc.md) (Anbieter und Redirect-URIs), [release.md](release.md) (Artefakte).
 

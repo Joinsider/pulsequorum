@@ -193,7 +193,7 @@ Next steps:
   1. Start this node as before. Once it leads, it revokes the old members listed above.
   2. For every other survivor: stop it, move its DATA_DIR aside (do not delete it),
      and join it as a new node with a new join token issued by this cluster.
-  3. Follow docs/betrieb/recovery.md for the checks after the recovery.
+  3. Follow docs/operations/recovery.md for the checks after the recovery.
 `)
 	_, err := io.WriteString(w, b.String())
 	return err

@@ -162,7 +162,7 @@ nachbauen, was Raft schon leistet:
 - Folgearbeiten:
   - Hauptagent: Token, Empfang, Rate-Limit, Rechteprüfung, FSM-Befehle.
   - Haiku-Agenten: Checker, Store und Migration, Backup-Datensatz, Angular (Push-URL mit Kopieren und Beispiel, „neues
-    Token“), Doku `docs/betrieb/push-monitore.md`, Pflichtenheft FA-CHK-50 bis FA-CHK-53.
+    Token“), Doku `docs/operations/push-monitors.md`, Pflichtenheft FA-CHK-50 bis FA-CHK-53.
 
 ## Approval
 

@@ -5,7 +5,7 @@
 **Messumgebung:**
 - Apple M4 Pro (Notebook), Podman 6.2 rootless in einer VM mit 4 CPUs und 7,5 GB, Go 1.27.4.
 - **AS-06:** ein Voter (`bin/pulsequorum`, Modus `oidc`, Profil `zitadel`, `OIDC_TENANCY=multi`, `OIDC_AUTO_PROVISION=true`) direkt auf dem Host gegen Zitadel v4.20.3 aus `deploy/oidc-dev/zitadel`. Mandant A ist die Organisation `acme`, Mandant B `globex`; beide melden sich über ihre Maschinenbenutzer `acme-admin-bot` und `globex-admin-bot` (Rolle `tenant-admin`, Client Credentials) an.
-- **AS-07:** die Umgebung `deploy/ssrf-dev` (ein Voter im Podman-Netz, eigener DNS-Server, interner Canary, Netz `203.0.113.0/24` als „Internet“), siehe [docs/betrieb/ssrf.md](../betrieb/ssrf.md).
+- **AS-07:** die Umgebung `deploy/ssrf-dev` (ein Voter im Podman-Netz, eigener DNS-Server, interner Canary, Netz `203.0.113.0/24` als „Internet“), siehe [docs/operations/ssrf.md](../operations/ssrf.md).
 
 **Aufruf:**
 

@@ -119,7 +119,7 @@ schließt sich eine Lücke auch dann schnell, wenn der Push-Pfad noch an einem t
 
 ### C. Persistenz (ergänzt ADR 0004)
 
-Die Ergebnisse des SQLite-Spikes (AP-0.15) werden separat in [ADR 0013](0013-persistenz-ergebnisse-sqlite-spike.md)
+Die Ergebnisse des SQLite-Spikes (AP-0.15) werden separat in [ADR 0013](0013-persistence-sqlite-spike-results.md)
 entschieden, weil dieser ADR vor ihrer Fertigstellung angenommen wurde.
 
 ## Konsequenzen

@@ -1,6 +1,6 @@
 # Acceptance-Szenario AS-06 (automatisierter Treiber)
 
-Automatisiert das Szenario AS-06 aus `docs/pflichtenheft.md`, Abschnitt 13.2:
+Automatisiert das Szenario AS-06 aus `docs/requirements.md`, Abschnitt 13.2:
 
 > Zwei Mandanten über Zitadel. Mandant A versucht, einen Monitor von Mandant B zu
 > lesen oder zu ändern (ID-Manipulation) → 404, kein Datenleck in API und WebSocket.
@@ -28,7 +28,7 @@ Der Treiber `as06` läuft danach gegen die Basis-URL des Knotens.
    ```
 
 3. **Die Mandanten `acme` und `globex` müssen existieren.** Die Umgebungsdatei setzt
-   `OIDC_AUTO_PROVISION` nicht. Zwei Wege (siehe `docs/betrieb/oidc.md`, Abschnitte 5
+   `OIDC_AUTO_PROVISION` nicht. Zwei Wege (siehe `docs/operations/oidc.md`, Abschnitte 5
    und 9):
    - **Automatische Anlage:** `OIDC_AUTO_PROVISION=true` und `OIDC_AUTO_PROVISION_PLAN`
      vor dem Start setzen. Der erste Login jeder Organisation legt dann den Mandanten an.

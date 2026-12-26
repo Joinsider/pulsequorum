@@ -1,6 +1,6 @@
 # Lokale OIDC-Testumgebungen
 
-Lokale Identity-Provider für die manuelle Ende-zu-Ende-Prüfung der OIDC-Anmeldung von Pulsequorum (siehe [docs/betrieb/oidc.md](../../docs/betrieb/oidc.md)).
+Lokale Identity-Provider für die manuelle Ende-zu-Ende-Prüfung der OIDC-Anmeldung von Pulsequorum (siehe [docs/operations/oidc.md](../../docs/operations/oidc.md)).
 
 > **Nur Entwicklung.** Die Instanzen laufen ohne TLS im `start-dev`-Modus, binden nur an `127.0.0.1` und enthalten feste Testrollen. Sie sind nicht für den Produktivbetrieb gedacht.
 

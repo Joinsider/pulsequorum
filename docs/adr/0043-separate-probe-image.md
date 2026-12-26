@@ -107,7 +107,7 @@ Zusätzlich zum unveränderten Haupt-Image wird `cmd/pulsequorum-probe` gebaut u
    `github.com/coreos/go-oidc/v3` und `github.com/getkin/kin-openapi` nicht im Abhängigkeitsgraph landen.
    `internal/cluster`, `hashicorp/raft` und `go.etcd.io/bbolt` stehen bewusst **nicht** auf der Liste (siehe Option B).
 6. **Doku und UI:** `deploy/probe/compose.yaml` (Image und Healthcheck-Pfad `/pulsequorum-probe`),
-   `docs/betrieb/probe.md` und der Quick-Start im `probe-token-dialog` zeigen auf `ghcr.io/joinsider/pulsequorum-probe`.
+   `docs/operations/probe.md` und der Quick-Start im `probe-token-dialog` zeigen auf `ghcr.io/joinsider/pulsequorum-probe`.
    Der Dialog nennt dabei ein Versions-Tag statt `:latest`, weil `latest` nach ADR 0040 erst ab `1.0.0` existiert.
    Der bisherige Text `pulsequorum:latest` ist heute schon falsch.
 
@@ -187,7 +187,7 @@ stehen unter Folgearbeiten und sind vorrangig.
     Kundennetz, insbesondere
     - eine **lokale Zielrichtlinie** auf der Probe (z. B. erlaubte CIDRs, Hosts, Ports), die nur der Kunde über die
       Probe-Konfiguration setzt, die der Dialer durchsetzt und die der Cluster nicht lockern kann;
-    - gehärtete Vorgaben in `deploy/probe/compose.yaml` und `docs/betrieb/probe.md`: `read_only: true` mit `tmpfs`
+    - gehärtete Vorgaben in `deploy/probe/compose.yaml` und `docs/operations/probe.md`: `read_only: true` mit `tmpfs`
       wo nötig, `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, Egress nur zu den Voter-Ports und den
       erlaubten Zielen.
 

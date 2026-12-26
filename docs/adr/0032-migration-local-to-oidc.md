@@ -25,7 +25,7 @@ AP-4.5 verschoben.
   `tryBindPlatformOrg`.
 - **Lokale Konten (`users`):** bleiben im Modus `oidc` liegen und werden ignoriert. Anmeldung, Refresh und
   Nutzerverwaltung antworten 409. Die Konten dienen als Notzugang über die Recovery-CLI (ADR 0019,
-  `docs/betrieb/recovery.md`).
+  `docs/operations/recovery.md`).
 - **Refresh-Sitzungen (`refresh_sessions`):** werden beim Wechsel nicht widerrufen. Sie laufen gleitend bis zu 14 Tage.
   Wird später für einen Notfall auf `local` zurückgeschaltet, gelten Refresh-Cookies aus der Zeit vor der Migration
   wieder. Ein Mensch, dem man im IdP den Zugang entzogen hat, käme so über ein altes Cookie zurück.
@@ -159,8 +159,8 @@ werden sichtbar gemacht statt geändert.
       gebunden, Sitzungen widerrufen, Token gültig, lokaler Access-Token und Refresh-Cookie abgewiesen. Dann zurück auf
       `local`: altes Cookie abgewiesen, Anmeldung mit Passwort möglich.
     - Ende zu Ende gegen `deploy/oidc-dev/zitadel` (`single` und `multi`) und `deploy/oidc-dev/keycloak` (`generic`),
-      Protokoll in `docs/betrieb/oidc.md`.
-4. **Doku:** neuer Abschnitt „Wechsel von `local` zu `oidc`“ in `docs/betrieb/oidc.md` mit Ablauf (Backup, alle Voter
+      Protokoll in `docs/operations/oidc.md`.
+4. **Doku:** neuer Abschnitt „Wechsel von `local` zu `oidc`“ in `docs/operations/oidc.md` mit Ablauf (Backup, alle Voter
    umstellen, Rolling-Restart, Prüfen), den Folgen für Konten, Sitzungen, Tokens und Audit-Log, dem Rückweg und dem
    Fall „`default` fremd gebunden“. Verweis aus `recovery.md`.
 

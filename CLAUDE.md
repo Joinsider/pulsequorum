@@ -7,8 +7,8 @@ Ein Binary/Image für alle Rollen (`NODE_ROLE=voter|probe`).
 
 | Dokument | Zweck |
 |----------|-------|
-| [pulsequorum-konzept.md](pulsequorum-konzept.md) | Ursprüngliches Konzept (v0.3) inkl. Entscheidungslog E1–E21 |
-| [docs/pflichtenheft.md](docs/pflichtenheft.md) | Verbindliche Anforderungen (FA-/NFA-IDs). Bei Widerspruch zum Konzept gilt das Pflichtenheft. |
+| [pulsequorum-concept.md](pulsequorum-concept.md) | Ursprüngliches Konzept (v0.3) inkl. Entscheidungslog E1–E21 |
+| [docs/requirements.md](docs/requirements.md) | Verbindliche Anforderungen (FA-/NFA-IDs). Bei Widerspruch zum Konzept gilt das Pflichtenheft. |
 | [docs/roadmap.md](docs/roadmap.md) | Phasen, Arbeitspakete, Status. **Vor jeder Arbeit lesen, nach jeder Arbeit aktualisieren.** |
 | [docs/adr/](docs/adr/) | Architecture Decision Records. Akzeptierte ADRs sind bindend. |
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 The Pulsequorum Authors
 
-// Command as06 automates acceptance scenario AS-06 (docs/pflichtenheft.md,
+// Command as06 automates acceptance scenario AS-06 (docs/requirements.md,
 // section 13.2) against a running Pulsequorum node that has two tenants
 // signed in through OIDC.
 //

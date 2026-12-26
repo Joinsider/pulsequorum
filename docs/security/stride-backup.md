@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Bezug** | NFA-SEC-08, FA-OBS-03, [ADR 0038](../adr/0038-backup-export-und-restore.md), Runbook [backup.md](../betrieb/backup.md) |
+| **Bezug** | NFA-SEC-08, FA-OBS-03, [ADR 0038](../adr/0038-backup-export-and-restore.md), Runbook [backup.md](../operations/backup.md) |
 | **Stand** | 2026-12-04, Branch `feat/AP5.5a-backup-format` |
 | **Umfang** | Export über API und CLI, Backup-Datei, Restore-RPC, Messdaten-Import |
 

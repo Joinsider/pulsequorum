@@ -7,26 +7,26 @@
 1. [CLAUDE.md](../CLAUDE.md): Regeln für Delegation (Haiku 5.5), ADRs, Git und Sprache.
 2. [docs/roadmap.md](roadmap.md): „Aktueller Stand“, Tabelle „P5 – Reichweite“ mit Stack-Reihenfolge und Befehlsstufen (10–13).
 3. [docs/adr/README.md](adr/README.md): ADRs 0001 bis 0044 sind `Accepted`, 0045 bis 0047 `Proposed`. Nächster freier ADR: **0048**. Für P5 zentral:
-   - [0034](adr/0034-probe-protokoll-und-puffer.md): Probe-Protokoll, Keepalive, Failover, Puffer (AP-5.1, ✅)
-   - [0035](adr/0035-private-probes-und-mandantenbindung.md): Private Probes, Mandantenbindung, Probe-Alerts (AP-5.2, ✅)
-   - [0044](adr/0044-haertung-privater-probes.md): Härtung privater Probes, lokale Zielrichtlinie (AP-5.2c, ✅)
-   - [0043](adr/0043-eigenes-probe-image.md): Eigenes Probe-Binary und -Image (AP-5.2b, ✅ Option A)
-   - [0036](adr/0036-externes-frontend-und-client-failover.md): Externes Frontend & Client-Failover (AP-5.3, ✅)
-   - [0037](adr/0037-postgresql-backend-und-lease-leader.md): PostgreSQL-Vorarbeiten (AP-5.4, ✅ Vorarbeiten; Backend nach 1.0)
-   - [0038](adr/0038-backup-export-und-restore.md): Backup, Export und Restore (AP-5.5a, ✅)
+   - [0034](adr/0034-probe-protocol-and-buffer.md): Probe-Protokoll, Keepalive, Failover, Puffer (AP-5.1, ✅)
+   - [0035](adr/0035-private-probes-and-tenant-binding.md): Private Probes, Mandantenbindung, Probe-Alerts (AP-5.2, ✅)
+   - [0044](adr/0044-hardening-private-probes.md): Härtung privater Probes, lokale Zielrichtlinie (AP-5.2c, ✅)
+   - [0043](adr/0043-separate-probe-image.md): Eigenes Probe-Binary und -Image (AP-5.2b, ✅ Option A)
+   - [0036](adr/0036-external-frontend-and-client-failover.md): Externes Frontend & Client-Failover (AP-5.3, ✅)
+   - [0037](adr/0037-postgresql-backend-and-lease-leader.md): PostgreSQL-Vorarbeiten (AP-5.4, ✅ Vorarbeiten; Backend nach 1.0)
+   - [0038](adr/0038-backup-export-and-restore.md): Backup, Export und Restore (AP-5.5a, ✅)
    - [0039](adr/0039-ca-rotation.md): CA-Rotation (AP-5.5b, 🔄)
-   - [0040](adr/0040-ci-cd-haertung-und-manuelle-releases.md): CI/CD-Härtung und Releases (AP-5.0, 🔄)
-4. [docs/betrieb/probe.md](betrieb/probe.md) und [deploy/probe/compose.yaml](../deploy/probe/compose.yaml): Probe-Betrieb (öffentlich & privat).
-5. [docs/betrieb/backup.md](betrieb/backup.md): Runbook für Backup, Export und Restore (AP-5.5a).
-6. [docs/pflichtenheft.md](pflichtenheft.md): insb. FA-PRB-01..10, FA-UI-02/03, FA-OBS-03 (Backup), Konfiguration (Kap. 9.5) und Risiko PF-30 (Kap. 12.1).
+   - [0040](adr/0040-ci-cd-hardening-and-manual-releases.md): CI/CD-Härtung und Releases (AP-5.0, 🔄)
+4. [docs/operations/probe.md](operations/probe.md) und [deploy/probe/compose.yaml](../deploy/probe/compose.yaml): Probe-Betrieb (öffentlich & privat).
+5. [docs/operations/backup.md](operations/backup.md): Runbook für Backup, Export und Restore (AP-5.5a).
+6. [docs/requirements.md](requirements.md): insb. FA-PRB-01..10, FA-UI-02/03, FA-OBS-03 (Backup), Konfiguration (Kap. 9.5) und Risiko PF-30 (Kap. 12.1).
 
 ## 2. Stand des Projekts
 
 | Phase | Status |
 |-------|--------|
 | P0 Fundament | fertig; AP-0.9/0.10 sind in AP-5.0 aufgegangen |
-| P1 Kern, P2 Cluster, P3 HA-Logik | abgenommen (`docs/abnahme/p1-kern.md`, `p2-cluster.md`, `p3-ha.md`) |
-| P4 Mandanten | abgenommen (`docs/abnahme/p4-mandanten.md`) |
+| P1 Kern, P2 Cluster, P3 HA-Logik | abgenommen (`docs/acceptance/p1-core.md`, `p2-cluster.md`, `p3-ha.md`) |
+| P4 Mandanten | abgenommen (`docs/acceptance/p4-tenants.md`) |
 | P5 Reichweite | AP-5.1 ✅, AP-5.2 ✅, AP-5.2c ✅, AP-5.2b ✅, AP-5.3 ✅; AP-5.5a ✅; **AP-5.5b 🔄 (aktiv)**; AP-5.0 🔄; AP-5.4 ✅ (Vorarbeiten); offen: AP-5.6 |
 | P6 Ausbau | AP-6.5 ✅ (ADR 0042); AP-6.1..6.4 offen |
 
@@ -38,7 +38,7 @@
 - AP-5.2c (ADR 0044): `internal/probepolicy`, Pflicht `PROBE_ALLOW_TARGETS` für private Probes, Typ- und Methodensperre, gehärtetes `deploy/probe/compose.yaml`. Offen: Ende-zu-Ende-Test mit Podman, da keine Container-Laufzeit verfügbar war.
 - AP-5.2b (ADR 0043, Option A): `cmd/pulsequorum-probe` ohne SPA, REST, OIDC und Shoutrrr (21,7 MB, Grenze 25 MB), Architekturtest, Dockerfiles, GoReleaser-Build und Release-Workflow mit Signatur. Offen: Image-Builds und Release-Lauf nur im nächsten CI-Lauf geprüft.
 
-**Was AP-5.3 gebracht hat:** `public_url` hinter Befehlsstufe 11, `GET /api/v1/cluster/nodes`, CORS/CSP aus `internal/publicnodes`, SPA-`NodeSelector` und `failoverInterceptor`, Auslieferung über `pulsequorum frontend` und das Image `pulsequorum-web`, E2E `make web-e2e-failover`, Doku `docs/betrieb/frontend.md`.
+**Was AP-5.3 gebracht hat:** `public_url` hinter Befehlsstufe 11, `GET /api/v1/cluster/nodes`, CORS/CSP aus `internal/publicnodes`, SPA-`NodeSelector` und `failoverInterceptor`, Auslieferung über `pulsequorum frontend` und das Image `pulsequorum-web`, E2E `make web-e2e-failover`, Doku `docs/operations/frontend.md`.
 
 **Was AP-5.5a gebracht hat (Branch `feat/AP5.5a-backup-format`):**
 - **`internal/backup`:** Format `age(gzip(NDJSON))` (Endung `.ucbak`), Export (`Export`, `ExportLocal`), Import/Verify (`Verify`, `Import`) und Restore (`Restorer`, `SQLiteTarget`, `BuildState`). Die Tabellenzuordnung in `tables.go` wird vom Test `TestStateTablesClassified` geprüft.
@@ -46,7 +46,7 @@
 - **Cluster:** RPC `RestoreBackup` (nur mit eigenem Voter-Zertifikat); Befehl `RecordBackup` auf Befehlsstufe 12 (Audit `backup.export` und `backup.restore`); Restore über `Node.RestoreState` (`raft.Restore`).
 - **API & UI:** `POST /api/v1/admin/backups` (nur Plattform-Admin mit Sitzung, ein Export je Node, Audit vor dem ersten Byte) und SPA-Dialog in der Cluster-Ansicht.
 - **Messdaten:** Import auf dem Leader direkt nach dem Restore; weitere Voter per `admin restore-metrics` (idempotent, Marker in `metrics.db`). Anzeige über `metrics_import_pending` in `GetStatus`.
-- **Runbook:** [docs/betrieb/backup.md](betrieb/backup.md).
+- **Runbook:** [docs/operations/backup.md](operations/backup.md).
 
 **Git-Stand & Arbeitshinweise:**
 - `origin/master` liegt auf `55bd6d8`. Der Branch `feat/AP5.5a-backup-format` liegt 30 Commits vor `master`, ist nicht gepusht und war zu Beginn dieses Handoffs sauber bis auf eine fremde Änderung in `web/public/config.json` (nicht anfassen).
@@ -79,7 +79,7 @@
 ## 4. Nächste Schritte
 
 1. **AP-5.5a:** PR #68 mergen, sobald die CI grün ist.
-2. **AP-5.5b (`feat/AP5.5b-ca-rotation`):** `docs/betrieb/ca-rotation.md` gegen einen Compose-Cluster mit drei Votern durchspielen und das Testprotokoll ausfüllen. Das ist die Abnahme laut **FA-PKI-05**. Danach Roadmap auf ✅ setzen.
+2. **AP-5.5b (`feat/AP5.5b-ca-rotation`):** `docs/operations/ca-rotation.md` gegen einen Compose-Cluster mit drei Votern durchspielen und das Testprotokoll ausfüllen. Das ist die Abnahme laut **FA-PKI-05**. Danach Roadmap auf ✅ setzen.
 3. **AP-5.4 – PostgreSQL-Vorarbeiten (ADR 0037):** fertig (`cluster.Coordinator`, `store.Replicated`, `cmd/sqlcparity`); das PostgreSQL-Backend selbst folgt nach 1.0.
 4. **AP-5.0 – Release `v0.0.1`:** Repository öffentlich schalten (ADR 0040 F6, Projektinhaber), dann signierter Tag über `make release`.
 5. **AP-5.6 – Abnahme AS-08 & 24-h-NAT-Langzeittest**, Release-Reife 1.0.

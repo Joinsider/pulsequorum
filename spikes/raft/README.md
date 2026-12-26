@@ -3,7 +3,7 @@
 > **Wegwerf-Prototyp.** Code aus diesem Verzeichnis wird **nie** in den Produktcode übernommen (CLAUDE.md, Regel 2).
 > Eigenes `go.mod`, damit das Hauptmodul keine Abhängigkeiten erbt.
 
-Ziel: die riskantesten Annahmen aus [ADR 0005](../../docs/adr/0005-konsens-raft.md) und [ADR 0006](../../docs/adr/0006-inter-node-kommunikation.md) mit drei Votern in Containern prüfen, bevor die ADRs entschieden werden. Die ADRs selbst wurden **nicht** geändert; die Empfehlungen stehen unten in [Empfehlungen](#empfehlungen-für-die-adrs).
+Ziel: die riskantesten Annahmen aus [ADR 0005](../../docs/adr/0005-consensus-raft.md) und [ADR 0006](../../docs/adr/0006-inter-node-communication.md) mit drei Votern in Containern prüfen, bevor die ADRs entschieden werden. Die ADRs selbst wurden **nicht** geändert; die Empfehlungen stehen unten in [Empfehlungen](#empfehlungen-für-die-adrs).
 
 ## Kurzfazit
 

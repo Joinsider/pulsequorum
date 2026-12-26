@@ -14,7 +14,7 @@ import (
 )
 
 // replicationRound is the anti-entropy period of heartbeats between voters
-// (docs/betrieb/cluster.md). Replicated heartbeats can lag by one round.
+// (docs/operations/cluster.md). Replicated heartbeats can lag by one round.
 const replicationRound = 30 * time.Second
 
 // writeVisibleWithin is the limit for a write through one voter to be seen
@@ -30,7 +30,7 @@ func init() {
 	})
 }
 
-// runAS02 automates AS-02 (docs/pflichtenheft.md, section 13.2): voter 1
+// runAS02 automates AS-02 (docs/requirements.md, section 13.2): voter 1
 // runs five HTTP monitors, voters 2 and 3 join while they keep running, and
 // the cluster must stay uninterrupted and consistent.
 func runAS02(ctx context.Context, env *Env) error {

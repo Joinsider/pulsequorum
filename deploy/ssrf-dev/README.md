@@ -1,6 +1,6 @@
 # SSRF-Testumgebung (AS-07, ADR 0030)
 
-Reproduzierbare, lokale Ende-zu-Ende-Umgebung für die Abnahme des SSRF-Schutzes (Pflichtenheft FA-SEC-SSRF, AS-07; Entscheidung in [ADR 0030](../../docs/adr/0030-ssrf-durchsetzung.md); Betrieb in [docs/betrieb/ssrf.md](../../docs/betrieb/ssrf.md)).
+Reproduzierbare, lokale Ende-zu-Ende-Umgebung für die Abnahme des SSRF-Schutzes (Pflichtenheft FA-SEC-SSRF, AS-07; Entscheidung in [ADR 0030](../../docs/adr/0030-ssrf-enforcement.md); Betrieb in [docs/operations/ssrf.md](../../docs/operations/ssrf.md)).
 
 Ein echter Pulsequorum-Node läuft in einem Podman-Netz. Ohne Internetdienst zeigt er, dass der Schutz interne Ziele blockiert, auch über DNS-Namen, Weiterleitungen und DNS-Rebinding.
 

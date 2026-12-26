@@ -1,6 +1,6 @@
 # Öffentliche Statusseiten
 
-Grundlage ist [ADR 0046](../adr/0046-oeffentliche-statusseiten.md) (FA-STP-01). Eine Statusseite zeigt ohne Anmeldung, wie es ausgewählten Monitoren eines Mandanten geht. Statusseiten gibt es erst, wenn alle Voter Befehlsstufe 16 können und der Cluster diese Stufe erreicht hat.
+Grundlage ist [ADR 0046](../adr/0046-public-status-pages.md) (FA-STP-01). Eine Statusseite zeigt ohne Anmeldung, wie es ausgewählten Monitoren eines Mandanten geht. Statusseiten gibt es erst, wenn alle Voter Befehlsstufe 16 können und der Cluster diese Stufe erreicht hat.
 
 ## 1. Anlegen und veröffentlichen
 

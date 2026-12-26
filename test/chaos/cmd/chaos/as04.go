@@ -54,7 +54,7 @@ func init() {
 	})
 }
 
-// runAS04 automates AS-04 (docs/pflichtenheft.md, NFA-REL-03, NFA-REL-06). A
+// runAS04 automates AS-04 (docs/requirements.md, NFA-REL-03, NFA-REL-06). A
 // follower is isolated (2|1) and the minority is degraded. Then the target of
 // the monitors fails and stays down through the heal. The majority must send
 // exactly one confirmed DOWN per monitor within (retries+1)×interval+30 s, the

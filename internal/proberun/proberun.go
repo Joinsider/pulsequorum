@@ -99,7 +99,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// ADR 0044: a private probe runs in the customer's network and must be
 	// told locally what it may reach there.
 	if isPrivate && cfg.ProbeAllowTargets == nil {
-		return errors.New(`PROBE_ALLOW_TARGETS is required for a private probe: list the networks it may reach, or set "any" on purpose (docs/betrieb/probe.md); the probe has joined and keeps its certificate`)
+		return errors.New(`PROBE_ALLOW_TARGETS is required for a private probe: list the networks it may reach, or set "any" on purpose (docs/operations/probe.md); the probe has joined and keeps its certificate`)
 	}
 	methods := cfg.ProbeAllowMethods
 	if methods == nil && isPrivate {
@@ -234,7 +234,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 func detectProbeCapabilities(ctx context.Context, cfg config.Config, log *slog.Logger) (string, []string) {
 	icmpMode, icmpErr := icmpcheck.DetectMode(ctx, cfg.ICMPMode)
 	if icmpMode == icmpcheck.ModeOff && cfg.ICMPMode != icmpcheck.ModeOff {
-		log.Warn("ICMP checks are unavailable on this probe; see docs/betrieb/icmp.md", "configured", cfg.ICMPMode, "err", icmpErr)
+		log.Warn("ICMP checks are unavailable on this probe; see docs/operations/icmp.md", "configured", cfg.ICMPMode, "err", icmpErr)
 	} else {
 		log.Info("ICMP mode", "mode", icmpMode)
 	}

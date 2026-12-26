@@ -136,7 +136,7 @@ lockern noch umgehen. Die Durchsetzung liegt vollständig in der Probe.
   erlaubt, weil die Prüfung auf der verbundenen IP erfolgt. Der Sonderwert `any` hebt die Zielbeschränkung bewusst auf.
   Ungültige Einträge brechen den Start mit Exit-Code ≠ 0 und einer Meldung zum Eintrag ab.
 - **Pflicht für private Probes:** Ist `PROBE_ALLOW_TARGETS` leer und hat die Probe ein Mandanten-Zertifikat, startet sie
-  nicht (Exit-Code ≠ 0, Meldung mit Verweis auf `docs/betrieb/probe.md`). Öffentliche Probes: leer bedeutet keine
+  nicht (Exit-Code ≠ 0, Meldung mit Verweis auf `docs/operations/probe.md`). Öffentliche Probes: leer bedeutet keine
   zusätzliche Beschränkung (wie bisher). Die Variable darf dort als zusätzliche Grenze gesetzt werden.
 - **Prüfung:** Eine neue `AddressPolicy` prüft in `Dialer.Control` IP **und** Port. Eine Verbindung ist erlaubt, wenn ein
   Eintrag sie abdeckt **und** die vorhandene Richtlinie (`probe.Policy`, `SSRF_PROTECTION`) sie erlaubt. Die Richtlinien
@@ -184,7 +184,7 @@ lockern noch umgehen. Die Durchsetzung liegt vollständig in der Probe.
 - Der Cluster nutzt die Capability **nur zur Anzeige**. Er lockert und verschärft nichts danach. Die Durchsetzung bleibt
   allein lokal.
 
-### 6. Container-Härtung (`deploy/probe/compose.yaml`, `docs/betrieb/probe.md`)
+### 6. Container-Härtung (`deploy/probe/compose.yaml`, `docs/operations/probe.md`)
 
 - `read_only: true`, `tmpfs: [/tmp]`, Daten nur im Volume `/data`.
 - `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, `pids_limit`, vorhandenes `mem_limit`.

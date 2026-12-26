@@ -177,7 +177,7 @@ von Votern aus und unterliegen immer deren Richtlinie (FA-ALR-12).
   Ergebnissen (die Anzeige macht es sichtbar, verhindert es nicht). Die Ablehnung nicht-kanonischer Schreibweisen gilt
   auch ohne Schutz und kann einen exotischen, bisher gespeicherten Monitor beim nächsten Speichern ablehnen.
 - Folgearbeiten: Pflichtenheft FA-SEC-SSRF präzisieren („konfigurierbar“ = `SSRF_PROTECTION`); Doku
-  `docs/betrieb/ssrf.md` (gesperrte Bereiche, Fehlerbilder, Absicherung von Diensten mit IP-Allowlist, Egress-Filter);
+  `docs/operations/ssrf.md` (gesperrte Bereiche, Fehlerbilder, Absicherung von Diensten mit IP-Allowlist, Egress-Filter);
   Eintrag in `compose.md`; UI-Hinweis bei `ssrf_blocked`; Ausnahme für private Probes in AP-5.2; ggf. Systemalert bei
   abweichender Einstellung; ggf. `SSRF_DENY_CIDRS` als Erweiterung.
 

@@ -253,7 +253,7 @@ Reihenfolge: **sperren → löschen → aufräumen.**
     - Isolationstest mit zwei Mandanten als Vorbereitung für AS-06.
     - Betriebsdoku: Sperren, Löschen mit seinen Grenzen, Auto-Provisionierung, Konfiguration.
     - Konfiguration `OIDC_AUTO_PROVISION`, `OIDC_AUTO_PROVISION_PLAN` und `OIDC_AUTO_PROVISION_MAX` in
-      `docs/betrieb/oidc.md` beschreiben (die OIDC-Variablen stehen dort, nicht in der Konfigurationstabelle des
+      `docs/operations/oidc.md` beschreiben (die OIDC-Variablen stehen dort, nicht in der Konfigurationstabelle des
       Pflichtenhefts).
 
 ## Approval
