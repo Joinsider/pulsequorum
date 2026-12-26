@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/pki"
 )
 
@@ -83,5 +84,34 @@ func TestNodeFollowsTheAlgorithmOfTheActiveCA(t *testing.T) {
 		if err := e.verify(t, again.Leaf()); err != nil {
 			t.Errorf("%s leaf: %v", alg, err)
 		}
+	}
+}
+
+func TestAlgorithmProtoMapping(t *testing.T) {
+	for _, tc := range []struct {
+		alg   pki.Algorithm
+		proto pb.CAAlgorithm
+	}{
+		{pki.MLDSA65, pb.CAAlgorithm_CA_ALGORITHM_ML_DSA_65},
+		{pki.ECDSAP256, pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256},
+		{"", pb.CAAlgorithm_CA_ALGORITHM_UNSPECIFIED},
+	} {
+		if got := AlgorithmToProto(tc.alg); got != tc.proto {
+			t.Errorf("AlgorithmToProto(%q) = %v, want %v", tc.alg, got, tc.proto)
+		}
+		if got, err := AlgorithmFromProto(tc.proto); err != nil || got != tc.alg {
+			t.Errorf("AlgorithmFromProto(%v) = %q, %v, want %q", tc.proto, got, err, tc.alg)
+		}
+	}
+	// A value of a newer version must not pass as "unspecified": the node
+	// would then keep a key type the active CA does not certify.
+	if got, err := AlgorithmFromProto(pb.CAAlgorithm(99)); err == nil {
+		t.Errorf("AlgorithmFromProto(99) = %q, want an error", got)
+	}
+}
+
+func TestIssuerAlgorithmWithoutCertificate(t *testing.T) {
+	if alg, err := new(NodeCert).IssuerAlgorithm(t.Context()); err == nil {
+		t.Errorf("IssuerAlgorithm() = %q, want an error without a certificate", alg)
 	}
 }
