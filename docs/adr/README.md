@@ -53,3 +53,4 @@ Nur der Projektinhaber setzt einen ADR auf **Accepted**.
 | [0045](0045-push-monitore.md) | Push-Monitore (Heartbeat-Monitore) | Proposed | 2026-12-26 |
 | [0046](0046-oeffentliche-statusseiten.md) | Öffentliche Statusseiten pro Mandant | Proposed | 2026-12-26 |
 | [0047](0047-weitere-monitortypen.md) | Weitere Monitortypen in Stufen | Proposed | 2026-12-26 |
+| [0048](0048-post-quanten-kryptografie-im-cluster.md) | Post-Quanten-Kryptografie für die Inter-Node-Verbindungen | Proposed | 2026-12-26 |

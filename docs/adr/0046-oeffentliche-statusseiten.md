@@ -64,6 +64,29 @@ die nicht nach außen gehören. Außerdem steigt die Last genau dann, wenn etwas
 
 Vorgeschlagen: **1B, 2B, 3A**, danach 3C als zweite Stufe.
 
+**Was bringt 2B?** Der wichtigste Vorteil zeigt sich bei einer Störung: Viele Besucher rufen die Seite gleichzeitig auf,
+oft mobil und mit schlechter Verbindung. 2B liefert dann eine einzige fertige, kurz zwischenspeicherbare Antwort. 2A
+liefert erst die Hülle der Anwendung, danach Skripte, danach die Daten. Fällt einer der Schritte aus, bleibt die Seite
+leer. Dazu kommt die Sicherheit: Die einzige Seite ohne Anmeldung führt keine Skripte aus und teilt keinen Code mit der
+Verwaltungsoberfläche. Der Preis ist eine zweite, kleine Vorlage mit eigenen Übersetzungen.
+
+**Wie machen es andere?** Geprüft am 2026-12-26 am ausgelieferten HTML je einer öffentlichen Seite, ohne JavaScript
+auszuführen:
+
+| Produkt | Zustand schon im HTML? |
+|---------|------------------------|
+| Atlassian Statuspage (githubstatus.com) | ja |
+| Better Stack | ja |
+| Instatus | ja |
+| cState | ja |
+| Uptime Kuma | nein, leere Seite; die Daten liegen als Skript bei und werden im Browser gerendert |
+| Gatus | nein, „Enable JavaScript to view this page“ |
+
+Alle sechs laden zusätzlich Skripte für Bedienelemente. Die auf Statusseiten spezialisierten Dienste liefern den Inhalt
+also fertig aus, die selbst gehosteten Monitore mit eingebauter Statusseite nutzen ihre Browser-Anwendung mit. 2B folgt
+der ersten Gruppe. Ganz ohne Skripte ist strenger als alle geprüften Seiten. Reicht das später nicht, kann ein kleines
+Skript dazukommen, ohne die Entscheidung umzuwerfen.
+
 1. **Modell.** Eine Statusseite gehört einem Mandanten und hat Slug, Titel, Beschreibung, Sprache (`de`, `en`),
    Veröffentlicht ja/nein und geordnete Gruppen. Jede Gruppe enthält Einträge mit Monitor-ID und öffentlichem Namen.
 2. **Slug** ist clusterweit eindeutig, 3 bis 63 Zeichen aus `a-z`, `0-9` und `-`. Eine unveröffentlichte, unbekannte oder
