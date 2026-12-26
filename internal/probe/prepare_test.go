@@ -54,11 +54,11 @@ func (s *stubJoinClusterServer) Join(_ context.Context, req *pb.JoinRequest) (*p
 func startStubJoinServer(t *testing.T, voters []string) (string, string, *pki.CA) {
 	t.Helper()
 	now := time.Now()
-	ca, err := pki.NewCA("cluster-1", now)
+	ca, err := pki.NewCA("cluster-1", pki.DefaultAlgorithm, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvKey, err := pki.NewKey()
+	srvKey, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}

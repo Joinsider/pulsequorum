@@ -31,7 +31,7 @@ func (e *env) apply(t *testing.T, cmd *pb.Command) {
 
 func (e *env) raiseLevel(t *testing.T) {
 	t.Helper()
-	e.apply(t, cluster.NewSetFeatureLevel(uuid.NewString(), cluster.CARotationCommandLevel))
+	e.apply(t, cluster.NewSetFeatureLevel(uuid.NewString(), cluster.CommandVersion))
 }
 
 // currentCA returns the signing CA with its key, as an attacker who stole it has it.
@@ -46,7 +46,7 @@ func (e *env) currentCA(t *testing.T) *pki.CA {
 
 func (e *env) addCA(t *testing.T, emergency bool) *pki.CA {
 	t.Helper()
-	ca, err := pki.NewCA(e.currentCA(t).ClusterID(), e.clock)
+	ca, err := pki.NewCA(e.currentCA(t).ClusterID(), pki.DefaultAlgorithm, e.clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -242,10 +242,10 @@ func TestReissueReplacesACertificateThatIsNotDue(t *testing.T) {
 	e.raiseLevel(t)
 	e.addCA(t, false)
 	issue := func(ctx context.Context, der []byte) (Issued, error) { return e.auth.IssueSelf(ctx, nc.NodeID, der) }
-	if err := nc.Renew(e.ctx, e.clock, issue); err != nil || pki.SerialString(nc.Leaf()) != first {
+	if err := nc.Renew(e.ctx, e.clock, e.auth.Algorithm, issue); err != nil || pki.SerialString(nc.Leaf()) != first {
 		t.Fatalf("Renew replaced a certificate that is not due (err %v)", err)
 	}
-	if err := nc.Reissue(e.ctx, issue); err != nil || pki.SerialString(nc.Leaf()) == first {
+	if err := nc.Reissue(e.ctx, e.auth.Algorithm, issue); err != nil || pki.SerialString(nc.Leaf()) == first {
 		t.Fatalf("Reissue kept the certificate (err %v)", err)
 	}
 	if len(nc.BundleFingerprints()) != 2 {

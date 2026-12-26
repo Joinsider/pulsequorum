@@ -59,11 +59,11 @@ func (c *rotClient) RotateCA(ctx context.Context, req *pb.RotateCARequest, _ ...
 // rotLeaf issues a voter certificate of the test cluster for nodeID.
 func rotLeaf(t *testing.T, nodeID string) *x509.Certificate {
 	t.Helper()
-	ca, err := pki.NewCA(caTestClusterID, time.Now())
+	ca, err := pki.NewCA(caTestClusterID, pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}

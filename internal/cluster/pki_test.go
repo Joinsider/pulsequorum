@@ -26,7 +26,7 @@ import (
 // testCA creates a real cluster CA and returns it with its encrypted key.
 func testCA(t *testing.T, clusterID string) (*pki.CA, string) {
 	t.Helper()
-	ca, err := pki.NewCA(clusterID, time.Now())
+	ca, err := pki.NewCA(clusterID, pki.ECDSAP256, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func encryptedKey(t *testing.T, plaintext []byte) string {
 // selfSigned returns a certificate that is not issued by the cluster CA.
 func selfSigned(t *testing.T, isCA bool) *x509.Certificate {
 	t.Helper()
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func selfSigned(t *testing.T, isCA bool) *x509.Certificate {
 		BasicConstraintsValid: true,
 		IsCA:                  isCA,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -30,7 +30,7 @@ func rotationCluster(ctx context.Context, t *testing.T) []*testNode {
 	eventually(t, "command level of the CA rotation", 30*time.Second, func() bool {
 		for _, v := range voters {
 			level, err := v.host.Node.CommandLevel(ctx)
-			if err != nil || level < cluster.CARotationCommandLevel {
+			if err != nil || level < cluster.MLDSACommandLevel {
 				return false
 			}
 		}
@@ -220,6 +220,72 @@ func TestCARotation(t *testing.T) {
 	eventually(t, "new voter", 30*time.Second, func() bool { return isVoter(leader, joined.id) })
 }
 
+// ADR 0048, 3: a cluster starts with ML-DSA-65, changes to ECDSA P-256 and back.
+// Voters and a connected probe follow, and a node that joins in between uses the
+// algorithm of the active CA.
+func TestCARotationChangesTheAlgorithm(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	defer cancel()
+	nodes := rotationCluster(ctx, t)
+	leader := findLeader(nodes)
+	probe := startTestProbe(ctx, t, leader, testProbeOptions{name: "p", sessionTimeout: 30 * time.Second})
+	eventually(t, "probe session", 20*time.Second, func() bool {
+		_, ok := leader.host.ProbeSessions()[probe.id]
+		return ok
+	})
+	requireAlgorithm := func(want pki.Algorithm) {
+		t.Helper()
+		leaves := map[string]*x509.Certificate{"probe": probe.cert.Leaf()}
+		for _, n := range nodes {
+			leaves[n.id] = n.host.Cert.Leaf()
+		}
+		for name, leaf := range leaves {
+			if got, err := pki.AlgorithmOf(leaf.PublicKey); err != nil || got != want {
+				t.Errorf("%s: certificate with %q (%v), want %s", name, got, err, want)
+			}
+		}
+	}
+	requireAlgorithm(pki.MLDSA65)
+	for _, step := range []struct {
+		request pb.CAAlgorithm
+		want    pki.Algorithm
+	}{
+		{pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256, pki.ECDSAP256},
+		{pb.CAAlgorithm_CA_ALGORITHM_UNSPECIFIED, pki.MLDSA65},
+	} {
+		// Through a follower, which has to forward the algorithm.
+		via := nodes[0]
+		if via == leader {
+			via = nodes[1]
+		}
+		before := clusterCAs(ctx, t, leader)[0].Fingerprint
+		mustRotateCA(ctx, t, via, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Algorithm: step.request})
+		var active string
+		eventually(t, "activation", caPhaseTimeout, func() bool {
+			active = clusterCAs(ctx, t, leader)[0].Fingerprint
+			return active != before
+		})
+		waitOnlyCA(ctx, t, nodes, active)
+		eventually(t, "probe certificate", caPhaseTimeout, func() bool { return probe.cert.IssuerFingerprint() == active })
+		requireAlgorithm(step.want)
+
+		if step.want == pki.ECDSAP256 {
+			token, _, err := leader.host.Authority.CreateJoinToken(ctx, pki.RoleVoter, "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			joined, err := startNode(ctx, t, []string{leader.addr}, token)
+			if err != nil {
+				t.Fatalf("join a cluster with %s: %v", step.want, err)
+			}
+			eventually(t, "new voter", 30*time.Second, func() bool { return isVoter(leader, joined.id) })
+			nodes = append(nodes, joined)
+			requireAlgorithm(step.want)
+		}
+	}
+}
+
 // FA-PKI-05: abort before the activation removes the new CA at once; abort
 // afterwards returns every node to the old CA first.
 func TestCARotationAbort(t *testing.T) {
@@ -229,7 +295,8 @@ func TestCARotationAbort(t *testing.T) {
 	voters := rotationCluster(ctx, t)
 	leader := findLeader(voters)
 	oldCA := clusterCAs(ctx, t, leader)[0].Fingerprint
-	rotate := &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Manual: true}
+	// The rollback also covers nodes that already changed the algorithm (ADR 0048).
+	rotate := &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Manual: true, Algorithm: pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256}
 
 	started := time.Now()
 	mustRotateCA(ctx, t, leader, rotate)
@@ -322,7 +389,7 @@ func TestCARotationEmergency(t *testing.T) {
 
 func newCSR(t *testing.T) []byte {
 	t.Helper()
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +403,7 @@ func newCSR(t *testing.T) []byte {
 // forgeVoter signs a voter certificate outside of the cluster.
 func forgeVoter(t *testing.T, ca *pki.CA, clusterID, nodeID string) (*pki.Holder, *x509.Certificate) {
 	t.Helper()
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}

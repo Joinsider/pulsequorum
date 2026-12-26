@@ -20,8 +20,10 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/joinsider/pulsequorum/internal/clusternet"
+	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	"github.com/joinsider/pulsequorum/internal/config"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/pki"
 	"github.com/joinsider/pulsequorum/internal/store/sqlite"
 )
 
@@ -32,7 +34,8 @@ const caUsage = `usage: pulsequorum admin ca <action> [flags]
 
 actions:
   status   [--json]                       show the CAs, the phase and what blocks the next one
-  rotate   [--manual | --emergency] --yes introduce a new CA; without --yes only the preview
+  rotate   [--manual | --emergency] [--algorithm ml-dsa-65|ecdsa-p256] --yes
+                                          introduce a new CA; without --yes only the preview
   activate [--force]                      let the new CA sign (manual rotation)
   finish   [--force]                      end the trust in the CA that no longer signs
   abort                                   return to the old CA
@@ -60,6 +63,7 @@ func parseCAArgs(args []string, stderr io.Writer) (caRequest, error) {
 	fs := flag.NewFlagSet("ca "+args[0], flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { _, _ = io.WriteString(stderr, caUsage) }
+	algorithm := string(pki.DefaultAlgorithm)
 	switch args[0] {
 	case "status":
 		r.req.Action = pb.RotateCARequest_ACTION_STATUS
@@ -68,6 +72,7 @@ func parseCAArgs(args []string, stderr io.Writer) (caRequest, error) {
 		r.req.Action = pb.RotateCARequest_ACTION_ROTATE
 		fs.BoolVar(&r.req.Manual, "manual", false, "wait for activate and finish")
 		fs.BoolVar(&r.req.Emergency, "emergency", false, "the key of the current CA is compromised")
+		fs.StringVar(&algorithm, "algorithm", algorithm, "signature algorithm of the new CA and all node certificates")
 		fs.BoolVar(&r.yes, "yes", false, "start the rotation")
 	case "activate":
 		r.req.Action = pb.RotateCARequest_ACTION_ACTIVATE
@@ -92,6 +97,13 @@ func parseCAArgs(args []string, stderr io.Writer) (caRequest, error) {
 	}
 	if r.req.GetManual() && r.req.GetEmergency() {
 		return caRequest{}, usageError("--manual and --emergency exclude each other")
+	}
+	if r.req.GetAction() == pb.RotateCARequest_ACTION_ROTATE {
+		alg, err := pki.ParseAlgorithm(algorithm)
+		if err != nil {
+			return caRequest{}, usageError("--algorithm: %v", err)
+		}
+		r.req.Algorithm = clusterpki.AlgorithmToProto(alg)
 	}
 	return r, nil
 }
@@ -189,6 +201,7 @@ func printRotatePreview(out io.Writer, req *pb.RotateCARequest, st *pb.RotateCAR
 		text = "\npreview: EMERGENCY rotation. The new CA replaces the old one within about a minute.\n" +
 			"There is no way back, and probes that do not follow in time must join again.\n"
 	}
+	text += "The new CA and all node certificates use " + caAlgorithmText(req.GetAlgorithm()) + ".\n"
 	offline := 0
 	for _, n := range st.GetNodes() {
 		if !n.GetReachable() {
@@ -229,9 +242,9 @@ func caTime(ms int64) string { return time.UnixMilli(ms).UTC().Format(time.RFC33
 
 func printCAStatus(out io.Writer, st *pb.RotateCAResponse) error {
 	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintf(w, "phase: %s\n\nCA\tSTATE\tEXPIRES\n", caPhaseText(st))
+	_, _ = fmt.Fprintf(w, "phase: %s\n\nCA\tSTATE\tALGORITHM\tEXPIRES\n", caPhaseText(st))
 	for _, ca := range st.GetCas() {
-		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\n", ca.GetFingerprint(), ca.GetState(), caTime(ca.GetNotAfterMs()))
+		_, _ = fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", ca.GetFingerprint(), ca.GetState(), caAlgorithmText(ca.GetAlgorithm()), caTime(ca.GetNotAfterMs()))
 	}
 	_, _ = fmt.Fprint(w, "\nNODE\tNAME\tROLE\tREACHABLE\tTRUSTS NEW CA\tCERTIFICATE FROM\n")
 	for _, n := range st.GetNodes() {
@@ -253,6 +266,13 @@ func printCAStatus(out io.Writer, st *pb.RotateCAResponse) error {
 		}
 	}
 	return w.Flush()
+}
+
+func caAlgorithmText(alg pb.CAAlgorithm) string {
+	if a, err := clusterpki.AlgorithmFromProto(alg); err == nil && a != "" {
+		return string(a)
+	}
+	return "unknown"
 }
 
 func yesNo(b bool) string {

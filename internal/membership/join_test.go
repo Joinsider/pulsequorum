@@ -91,11 +91,11 @@ func (s *fakeJoinServer) Join(_ context.Context, req *pb.JoinRequest) (*pb.JoinR
 
 func startFakeJoinServer(t *testing.T, onJoin func(call int32, req *pb.JoinRequest) (*pb.JoinResponse, error)) (string, string, *pki.CA) {
 	t.Helper()
-	ca, err := pki.NewCA("c1", time.Now())
+	ca, err := pki.NewCA("c1", pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	srvKey, _ := pki.NewKey()
+	srvKey, _ := pki.NewKey(pki.DefaultAlgorithm)
 	srvCSR, _ := pki.NewCSR(srvKey)
 	srvLeaf, err := ca.Issue(srvCSR, pki.Identity{ClusterID: "c1", NodeID: uuid.NewString(), Role: pki.RoleVoter}, time.Now())
 	if err != nil {
@@ -187,14 +187,14 @@ func TestJoinFlowAndErrors(t *testing.T) {
 	}
 
 	// install validation errors: incomplete chain, wrong CA, wrong role.
-	key, _, err := probeCert.NewCSR()
+	key, _, err := probeCert.NewCSR(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := install(JoinOptions{NodeID: probeID, Cert: probeCert}, pki.RoleProbe, key, &pb.JoinResponse{}, nil); err == nil {
 		t.Fatal("expected error for incomplete certificate chain")
 	}
-	otherCA, _ := pki.NewCA("c1", time.Now())
+	otherCA, _ := pki.NewCA("c1", pki.DefaultAlgorithm, time.Now())
 	if err := install(JoinOptions{NodeID: probeID, Cert: probeCert}, pki.RoleProbe, key, &pb.JoinResponse{
 		CertificateChainDer: [][]byte{otherCA.Cert.Raw, otherCA.Cert.Raw},
 	}, probeCert.Leaf()); err == nil {

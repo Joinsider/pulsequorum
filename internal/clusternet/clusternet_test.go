@@ -31,7 +31,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	ca, err := pki.NewCA("c1", time.Now())
+	ca, err := pki.NewCA("c1", pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func newFixture(t *testing.T) *fixture {
 
 func (f *fixture) holder(t *testing.T, id string, role pki.Role) *pki.Holder {
 	t.Helper()
-	key, _ := pki.NewKey()
+	key, _ := pki.NewKey(pki.DefaultAlgorithm)
 	csr, _ := pki.NewCSR(key)
 	cert, err := f.ca.Issue(csr, pki.Identity{ClusterID: "c1", NodeID: id, Role: role}, time.Now())
 	if err != nil {

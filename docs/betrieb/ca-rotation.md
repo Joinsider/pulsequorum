@@ -8,6 +8,7 @@ Dieses Runbook beschreibt, wie die Cluster-CA ohne Neustart gegen eine neue CA g
 | `admin ca rotate` | Nur Vorschau. Mit `--yes` startet die Rotation (Phase 1). |
 | `admin ca rotate --manual --yes` | Startet die Rotation; die Schritte `activate` und `finish` macht der Betreiber. |
 | `admin ca rotate --emergency --yes` | Notfallrotation bei abgeflossenem CA-Schlüssel. |
+| `admin ca rotate --algorithm ml-dsa-65\|ecdsa-p256` | Verfahren der neuen CA und aller Node-Zertifikate, Standard `ml-dsa-65`. Mit jeder Art der Rotation kombinierbar (Abschnitt 1). |
 | `admin ca activate [--force]` | Phase 2: die neue CA signiert. Im Standardmodus nicht nötig. |
 | `admin ca finish [--force]` | Phase 3: die alte CA wird entfernt. Im Standardmodus nicht nötig. |
 | `admin ca abort` | Bricht ab und kehrt zur alten CA zurück. Keine Rückfrage. |
@@ -18,6 +19,10 @@ Dieses Runbook beschreibt, wie die Cluster-CA ohne Neustart gegen eine neue CA g
 
 - **Regulär:** Die Cluster-CA ist 10 Jahre gültig. Der Systemalert zur CA-Ablaufzeit meldet 30, 7 und 1 Tag vor dem Ablauf. Die Rotation braucht Vorlauf. Sie sollte nicht erst bei der letzten Warnung beginnen.
 - **Notfall:** Der CA-Schlüssel ist abgeflossen, etwa mit einer Kopie von `DATA_DIR` (Volume-Snapshot) samt Master-Key. Dann muss die alte CA sofort das Vertrauen verlieren. Dafür gibt es `--emergency` (Abschnitt 7).
+
+- **Verfahren wechseln:** Neue Cluster nutzen ML-DSA-65, das auch Quantencomputern standhält (ADR 0048). Ein Cluster mit ECDSA P-256 wechselt mit einer normalen Rotation. Zurück geht es mit `--algorithm ecdsa-p256`, etwa wenn in ML-DSA oder seiner Implementierung eine Schwäche bekannt wird.
+
+**Achtung:** `rotate` ohne `--algorithm` erzeugt immer eine CA mit ML-DSA-65, auch wenn die aktive CA ECDSA nutzt. Die Vorschau und `admin ca status` nennen das Verfahren. Ältere OpenSSL-Versionen können ML-DSA-Zertifikate nicht anzeigen; `admin ca status` zeigt alles Nötige.
 
 Die Zertifikate der Nodes (90 Tage) erneuern sich automatisch. Eine CA-Rotation ist dafür nicht nötig.
 
@@ -39,7 +44,7 @@ Die Rotation läuft über den Raft-Zustand und wird vom Leader gesteuert. Kein N
 
 Vor jeder Rotation prüfen:
 
-1. **Alle Voter auf Befehlsstufe 13.** Sonst lehnt der Befehl ab: `the cluster is being updated: a CA rotation needs all voters on the new version`. Die Befehlsstufe steht nach dem Rolling Update im Cluster (siehe [cluster.md](cluster.md#cluster-aktualisieren-rolling-update)). `status` funktioniert auch vorher.
+1. **Alle Voter auf Befehlsstufe 13.** Sonst lehnt der Befehl ab: `the cluster is being updated: a CA rotation needs all voters on the new version`. Die Befehlsstufe steht nach dem Rolling Update im Cluster (siehe [cluster.md](cluster.md#cluster-aktualisieren-rolling-update)). `status` funktioniert auch vorher. Eine CA mit ML-DSA-65 braucht Befehlsstufe 15; bis dahin geht nur `--algorithm ecdsa-p256`.
 2. **Alle Voter erreichbar und ein Leader vorhanden.** `status` zeigt je Voter `REACHABLE`.
 3. **Keine Rotation läuft.** `status` zeigt `no rotation`.
 4. **Aktuelles Backup** außerhalb des Clusters, siehe [backup.md](backup.md). Das Backup ist vor jeder Rotation Pflicht.
@@ -102,7 +107,7 @@ pulsequorum admin ca status --json
 Die Ausgabe enthält:
 
 - **phase:** der Zustand der Rotation, mit Modus (`emergency`, `manual`) und Beginn der Phase.
-- **CA-Tabelle:** Fingerprint, Zustand (`active`, `next`, `previous`) und Ablaufdatum je CA.
+- **CA-Tabelle:** Fingerprint, Zustand (`active`, `next`, `previous`), Verfahren und Ablaufdatum je CA.
 - **Node-Tabelle:** Node-ID, Name, Rolle, `REACHABLE`, `TRUSTS NEW CA` und `CERTIFICATE FROM` (der Aussteller des Zertifikats des Nodes).
 - **waiting for:** alle offenen Bedingungen, eine Zeile je Grund.
 

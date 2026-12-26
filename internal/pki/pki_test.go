@@ -5,7 +5,7 @@ package pki
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
@@ -25,13 +25,13 @@ import (
 var now = time.Date(2026, 10, 22, 12, 0, 0, 0, time.UTC)
 
 type node struct {
-	key  *ecdsa.PrivateKey
+	key  crypto.Signer
 	cert *x509.Certificate
 }
 
 func newCA(t *testing.T, cluster string) *CA {
 	t.Helper()
-	ca, err := NewCA(cluster, now)
+	ca, err := NewCA(cluster, DefaultAlgorithm, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func newCA(t *testing.T, cluster string) *CA {
 
 func issue(t *testing.T, ca *CA, id Identity, at time.Time) node {
 	t.Helper()
-	key, err := NewKey()
+	key, err := NewKey(DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +96,7 @@ func TestCARoundTripAndIssue(t *testing.T) {
 
 func TestIssueRejects(t *testing.T) {
 	ca := newCA(t, "c1")
-	key, _ := NewKey()
+	key, _ := NewKey(DefaultAlgorithm)
 	csr, _ := NewCSR(key)
 
 	// The CSR's own subject and SANs never become the identity.
@@ -133,11 +133,11 @@ func TestIssueRejects(t *testing.T) {
 	}
 }
 
-// handshake runs a TLS connection over an in-memory pipe and returns the
+// handshake runs a TLS connection over loopback and returns the
 // errors of both sides and the identity the server saw.
 func handshake(t *testing.T, server, client *tls.Config) (srvErr, cliErr error) {
 	t.Helper()
-	a, b := net.Pipe()
+	a, b := tcpPair(t)
 	defer func() { _ = a.Close() }()
 	defer func() { _ = b.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -392,12 +392,12 @@ func TestJoinToken(t *testing.T) {
 
 func TestIdentityOfRejectsMalformedURIs(t *testing.T) {
 	ca := newCA(t, "c1")
-	key, _ := NewKey()
+	key, _ := NewKey(DefaultAlgorithm)
 	for _, uri := range []string{"https://c1/voter/n1", "uc://c1/voter", "uc://c1/admin/n1", "uc://c1/voter/n1?tenant=t", "uc://c1/probe/n1?tenant=t&x=1", "uc://u@c1/voter/n1"} {
 		tmpl := &x509.Certificate{SerialNumber: ca.Cert.SerialNumber, NotBefore: now, NotAfter: now.Add(time.Hour)}
 		u, _ := ca.Cert.URIs[0].Parse(uri)
 		tmpl.URIs = append(tmpl.URIs, u)
-		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, &key.PublicKey, ca.Key)
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, key.Public(), ca.Key)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -406,4 +406,25 @@ func TestIdentityOfRejectsMalformedURIs(t *testing.T) {
 			t.Errorf("%s accepted as %+v", uri, id)
 		}
 	}
+}
+
+// tcpPair returns both ends of a loopback connection. net.Pipe would deadlock:
+// it has no buffer, and a peer that rejects a certificate sends its alert while
+// the other side is still writing a flight of several records.
+func tcpPair(t *testing.T) (server, client net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	client, err = net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err = ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, client
 }

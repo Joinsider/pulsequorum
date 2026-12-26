@@ -30,7 +30,7 @@ func TestStoreBundle(t *testing.T) {
 	nc := &NodeCert{DataDir: dir, NodeID: node}
 	path := filepath.Join(dir, tlsDir, bundleFile)
 
-	other, err := pki.NewCA(e.currentCA(t).ClusterID(), e.clock)
+	other, err := pki.NewCA(e.currentCA(t).ClusterID(), pki.DefaultAlgorithm, e.clock)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestStoreBundle(t *testing.T) {
 		}
 	})
 
-	key, csr, err := nc.NewCSR()
+	key, csr, err := nc.NewCSR(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestStoreBundle(t *testing.T) {
 func TestStoreBundleWithoutLeaf(t *testing.T) {
 	t.Parallel()
 	nc := &NodeCert{DataDir: t.TempDir(), NodeID: uuid.NewString()}
-	ca, err := pki.NewCA(uuid.NewString(), time.Now())
+	ca, err := pki.NewCA(uuid.NewString(), pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -137,7 +137,7 @@ func TestAddNext(t *testing.T) {
 	e.raiseLevel(t)
 	active := e.currentCA(t)
 
-	fp, err := e.auth.AddNext(e.ctx, testActor, false, true)
+	fp, err := e.auth.AddNext(e.ctx, testActor, pki.DefaultAlgorithm, false, true)
 	if err != nil {
 		t.Fatalf("AddNext: %v", err)
 	}
@@ -174,7 +174,7 @@ func TestAddNext(t *testing.T) {
 		t.Error("the key decrypts with the AAD of another CA")
 	}
 
-	_, err = e.auth.AddNext(e.ctx, testActor, false, false)
+	_, err = e.auth.AddNext(e.ctx, testActor, pki.DefaultAlgorithm, false, false)
 	var cmdErr *cluster.CommandError
 	if !errors.As(err, &cmdErr) || cmdErr.Code != cluster.CodeConflict {
 		t.Errorf("second AddNext: %v, want a conflict", err)

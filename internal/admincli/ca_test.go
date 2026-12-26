@@ -31,9 +31,10 @@ func TestParseCAArgs(t *testing.T) {
 		manual  bool
 		emerg   bool
 		force   bool
-		usage   bool // a usage error
-		help    bool // flag.ErrHelp
-		wantAny bool // error expected, class not checked
+		usage   bool           // a usage error
+		help    bool           // flag.ErrHelp
+		wantAny bool           // error expected, class not checked
+		alg     pb.CAAlgorithm // of rotate; unset means ML-DSA-65
 	}{
 		{name: "no action", args: nil, usage: true},
 		{name: "help", args: []string{"help"}, help: true},
@@ -43,6 +44,9 @@ func TestParseCAArgs(t *testing.T) {
 		{name: "status as JSON", args: []string{"status", "--json"}, action: pb.RotateCARequest_ACTION_STATUS, json: true},
 		{name: "rotate is only a preview without --yes", args: []string{"rotate"}, action: pb.RotateCARequest_ACTION_ROTATE},
 		{name: "rotate with --yes", args: []string{"rotate", "--yes"}, action: pb.RotateCARequest_ACTION_ROTATE, yes: true},
+		{name: "rotate to ECDSA", args: []string{"rotate", "--algorithm", "ecdsa-p256"}, action: pb.RotateCARequest_ACTION_ROTATE, alg: pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256},
+		{name: "unknown algorithm", args: []string{"rotate", "--algorithm", "rsa"}, usage: true},
+		{name: "algorithm is only an option of rotate", args: []string{"activate", "--algorithm", "ecdsa-p256"}, wantAny: true},
 		{name: "manual rotation", args: []string{"rotate", "--manual", "--yes"}, action: pb.RotateCARequest_ACTION_ROTATE, manual: true, yes: true},
 		{name: "emergency rotation", args: []string{"rotate", "--emergency", "--yes"}, action: pb.RotateCARequest_ACTION_ROTATE, emerg: true, yes: true},
 		{name: "manual and emergency exclude each other", args: []string{"rotate", "--manual", "--emergency", "--yes"}, usage: true},
@@ -84,6 +88,13 @@ func TestParseCAArgs(t *testing.T) {
 			}
 			if r.req.GetAction() != tt.action {
 				t.Errorf("action = %v, want %v", r.req.GetAction(), tt.action)
+			}
+			wantAlg := tt.alg
+			if tt.action == pb.RotateCARequest_ACTION_ROTATE && wantAlg == 0 {
+				wantAlg = pb.CAAlgorithm_CA_ALGORITHM_ML_DSA_65
+			}
+			if r.req.GetAlgorithm() != wantAlg {
+				t.Errorf("algorithm = %v, want %v", r.req.GetAlgorithm(), wantAlg)
 			}
 			if r.json != tt.json || r.yes != tt.yes {
 				t.Errorf("json=%v yes=%v, want %v %v", r.json, r.yes, tt.json, tt.yes)

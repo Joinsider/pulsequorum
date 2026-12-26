@@ -461,7 +461,7 @@ func (h *Host) Run(ctx context.Context) {
 	wg.Go(func() { h.Revocations.Run(ctx, h.Authority.State, h.revocationReload, h.log) })
 	wg.Go(func() { h.watchCA(ctx) })
 	wg.Go(func() { h.CARotator.Run(ctx) })
-	wg.Go(func() { h.Cert.RunRenewal(ctx, h.issuer, renewalCheck, h.log) })
+	wg.Go(func() { h.Cert.RunRenewal(ctx, h.Authority.Algorithm, h.issuer, renewalCheck, h.log) })
 	wg.Go(func() { h.Manager.Run(ctx, leaderWatch) })
 	wg.Go(func() { h.announceAddress(ctx) })
 	wg.Go(func() { h.Replication.Run(ctx) })

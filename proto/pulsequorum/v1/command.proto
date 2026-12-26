@@ -98,6 +98,14 @@ message Actor {
 }
 
 // Kinds of tenant-scoped configuration objects stored as JSON documents.
+// CAAlgorithm is the signature algorithm of a cluster CA and its node
+// certificates (ADR 0048).
+enum CAAlgorithm {
+  CA_ALGORITHM_UNSPECIFIED = 0;
+  CA_ALGORITHM_ML_DSA_65 = 1;
+  CA_ALGORITHM_ECDSA_P256 = 2;
+}
+
 enum EntityKind {
   ENTITY_KIND_UNSPECIFIED = 0;
   ENTITY_KIND_MONITOR = 1;

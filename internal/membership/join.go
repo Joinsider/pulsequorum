@@ -5,7 +5,7 @@ package membership
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -81,26 +81,40 @@ func Join(ctx context.Context, opts JoinOptions) (Joined, error) {
 	if err != nil {
 		return Joined{}, fmt.Errorf("%w: %w", ErrJoinRejected, err)
 	}
-	key, csr, err := opts.Cert.NewCSR()
-	if err != nil {
-		return Joined{}, err
-	}
 	maxVersion := opts.MaxCommandVersion
 	if maxVersion == 0 {
 		maxVersion = cluster.CommandVersion
 	}
 	req := &pb.JoinRequest{
-		TokenId: tok.ID, TokenSecret: tok.Secret, CsrDer: csr,
+		TokenId: tok.ID, TokenSecret: tok.Secret,
 		Node: &pb.NodeInfo{
 			Id: opts.NodeID, Name: opts.Name, Role: pbRole, AdvertiseAddr: opts.Address,
 			Region: opts.Region, Labels: opts.Labels, Capabilities: opts.Capabilities,
 			Version: opts.Version, Incarnation: opts.Incarnation, MaxCommandVersion: maxVersion,
 		},
 	}
+	// The key follows the algorithm of the CA pinned in the token (ADR 0048, 2).
+	// The fingerprint fixes the CA key, so one node key serves all attempts.
+	var key crypto.Signer
+	addCSR := func(ca *x509.Certificate) error {
+		if key != nil {
+			return nil
+		}
+		alg, err := pki.AlgorithmOf(ca.PublicKey)
+		if err != nil {
+			return fmt.Errorf("%w: cluster CA: %w", ErrJoinRejected, err)
+		}
+		k, csr, err := opts.Cert.NewCSR(alg)
+		if err != nil {
+			return err
+		}
+		key, req.CsrDer = k, csr
+		return nil
+	}
 	backoff := time.Second
 	for attempt := 0; ; attempt++ {
 		seed := opts.Seeds[attempt%len(opts.Seeds)]
-		resp, pinned, err := joinOnce(ctx, seed, tok.Fingerprint, req)
+		resp, pinned, err := joinOnce(ctx, seed, tok.Fingerprint, req, addCSR)
 		if err == nil {
 			if err := install(opts, wantRole, key, resp, pinned); err != nil {
 				return Joined{}, err
@@ -117,6 +131,9 @@ func Join(ctx context.Context, opts JoinOptions) (Joined, error) {
 				KEKFingerprint: resp.GetKekFingerprint(),
 				Voters:         voters,
 			}, nil
+		}
+		if errors.Is(err, ErrJoinRejected) {
+			return Joined{}, err
 		}
 		if permanentJoinError(err) {
 			return Joined{}, fmt.Errorf("%w by %s: %s", ErrJoinRejected, seed, status.Convert(err).Message())
@@ -145,7 +162,9 @@ func permanentJoinError(err error) bool {
 	return false
 }
 
-func joinOnce(ctx context.Context, seed, fingerprint string, req *pb.JoinRequest) (*pb.JoinResponse, *x509.Certificate, error) {
+// joinOnce asks one seed. addCSR completes req once the handshake has shown the
+// pinned cluster CA.
+func joinOnce(ctx context.Context, seed, fingerprint string, req *pb.JoinRequest, addCSR func(ca *x509.Certificate) error) (*pb.JoinResponse, *x509.Certificate, error) {
 	var pinned atomic.Pointer[x509.Certificate]
 	conn, err := grpc.NewClient(seed, grpc.WithTransportCredentials(credentials.NewTLS(pki.JoinClientConfig(fingerprint, &pinned))))
 	if err != nil {
@@ -154,7 +173,18 @@ func joinOnce(ctx context.Context, seed, fingerprint string, req *pb.JoinRequest
 	defer func() { _ = conn.Close() }()
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	resp, err := pb.NewClusterServiceClient(conn).Join(callCtx, req)
+	client := pb.NewClusterServiceClient(conn)
+	// This call exists for its handshake, which reveals the CA. Nodes without a
+	// certificate get no status, so the error matters only without a handshake.
+	_, err = client.GetStatus(callCtx, &pb.GetStatusRequest{})
+	ca := pinned.Load()
+	if ca == nil {
+		return nil, nil, fmt.Errorf("connect to the seed: %w", err)
+	}
+	if err := addCSR(ca); err != nil {
+		return nil, nil, err
+	}
+	resp, err := client.Join(callCtx, req)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -163,7 +193,7 @@ func joinOnce(ctx context.Context, seed, fingerprint string, req *pb.JoinRequest
 
 // install checks what the cluster sent before storing it: the chain must end
 // in the pinned CA and carry this node's identity and expected role.
-func install(opts JoinOptions, wantRole pki.Role, key *ecdsa.PrivateKey, resp *pb.JoinResponse, pinned *x509.Certificate) error {
+func install(opts JoinOptions, wantRole pki.Role, key crypto.Signer, resp *pb.JoinResponse, pinned *x509.Certificate) error {
 	if pinned == nil || len(resp.GetCertificateChainDer()) < 2 {
 		return errors.New("join: incomplete certificate from the cluster")
 	}
