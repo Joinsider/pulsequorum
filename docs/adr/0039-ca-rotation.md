@@ -387,6 +387,8 @@ Präzisierungen aus der Umsetzung, die Entscheidung bleibt gleich:
   Verbindungen selbst schließt.
 - **Wartezeit vor `finish`:** Seit wann alle Nodes erneuert sind, steht nicht im Raft-Zustand. Nach einem Leaderwechsel
   beginnt die Wartezeit neu. Das verlängert nur die Überlappung.
+- **Dauer der Wartezeit:** gRPC streut `MaxConnectionAge` um bis zu 10 % und lässt laufende Aufrufe danach 30 s
+  auslaufen. Die Wartezeit beträgt deshalb 66 min + 30 s statt 1 h + 30 s.
 - **Backups:** Anders als in Abschnitt 7 angenommen, exportiert das Backup nach ADR 0038 die Cluster-Identität nicht, also
   auch nicht CA, Rotationszustand und `issued_certs`. Ein Restore ändert das Vertrauen nicht. Die Warnung gilt für Kopien
   von `DATA_DIR`.
