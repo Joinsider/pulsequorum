@@ -163,6 +163,13 @@ func TestCARotation(t *testing.T) {
 			cmd, err := cluster.NewPutTenant(uuid.NewString(), id, cluster.TenantDocument{Name: id, Plan: "default"})
 			if err == nil {
 				_, err = follower.host.Node.Apply(ctx, cmd)
+				// The test shortens the wait in which gRPC replaces old
+				// connections in an orderly way, so removing the CA can cut off
+				// a running call. Its outcome is then unknown and the caller
+				// repeats the same command, which the cluster deduplicates.
+				if errors.Is(err, cluster.ErrUnknownOutcome) {
+					_, err = follower.host.Node.Apply(ctx, cmd)
+				}
 			}
 			if err != nil {
 				writes <- err
