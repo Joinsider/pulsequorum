@@ -137,3 +137,34 @@ func TestNewLogger(t *testing.T) {
 		})
 	}
 }
+
+// TestLoggerEscapesLineBreaks proves that a logged value from a request cannot
+// forge a log record of its own: both handlers write one line per record.
+func TestLoggerEscapesLineBreaks(t *testing.T) {
+	const forged = "x\n{\"level\":\"ERROR\",\"msg\":\"forged\"}\r\nlevel=ERROR msg=forged\u2028"
+	for _, format := range []string{"text", "json"} {
+		t.Run(format, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = r.Close() }()
+			stderr := os.Stderr
+			os.Stderr = w
+			log := NewLogger(config.Config{LogFormat: format})
+			os.Stderr = stderr
+			log.Info(forged, "value", forged, forged, "key")
+			_ = w.Close()
+			out, err := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if n := strings.Count(string(out), "\n"); n != 1 || !strings.HasSuffix(string(out), "\n") {
+				t.Errorf("one record was written as %d lines: %q", n, out)
+			}
+			if strings.ContainsAny(string(out), "\r\u2028") {
+				t.Errorf("record holds a raw line break: %q", out)
+			}
+		})
+	}
+}
