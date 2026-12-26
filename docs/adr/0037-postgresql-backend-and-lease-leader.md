@@ -1,484 +1,469 @@
-# ADR 0037: PostgreSQL-Backend und Lease-basierte Leaderwahl
+# ADR 0037: PostgreSQL Backend and Lease-Based Leader Election
 
 |                 |                                                                                                                                                                                                                                                              |
 |-----------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status** | Accepted |
-| **Datum**       | 2026-11-19                                                                                                                                                                                                                                                   |
-| **Entscheider** | Projektinhaber                                                                                                                                                                                                                                                     |
-| **Bezug**       | Z-S-01, Z-S-04, NFA-PORT-03, NFA-MNT-04, NFA-REL-02, FA-CLU-05/06/07, FA-NODE-04, FA-REP-01..05, FA-ALR-03/10, FA-UPT-03..07, FA-PRB-03, PF-04, PF-35, R-03 · Konzept 3, 6.3, E8, E10 · ADR 0004, 0005, 0012, 0013, 0016, 0017, 0018, 0021, 0024, 0025, 0033 |
+| **Date**       | 2026-11-19                                                                                                                                                                                                                                                   |
+| **Decider** | Project owner                                                                                                                                                                                                                                                     |
+| **References**       | Z-S-01, Z-S-04, NFA-PORT-03, NFA-MNT-04, NFA-REL-02, FA-CLU-05/06/07, FA-NODE-04, FA-REP-01..05, FA-ALR-03/10, FA-UPT-03..07, FA-PRB-03, PF-04, PF-35, R-03 · Concept 3, 6.3, E8, E10 · ADR 0004, 0005, 0012, 0013, 0016, 0017, 0018, 0021, 0024, 0025, 0033 |
 
-## Kontext
+## Context
 
-E10 sieht neben dem Standard (SQLite + Raft je Voter) ein optionales PostgreSQL-Backend vor. Konzept 6.3 beschreibt es
-so: gemeinsame Tabellen in PostgreSQL, Heartbeats direkt in PostgreSQL, Leaderwahl über eine Lease in PostgreSQL,
-Hochverfügbarkeit der Daten durch die Datenbank (Patroni, Managed DB). Zielgruppe sind kommerzielles Hosting, sehr viele
-Monitore und vorhandene DB-Infrastruktur. ADR 0004 hat dafür einen eigenen ADR „inkl. Partitionierung und
-Lease-basierter Leaderwahl“ angekündigt. Das Pflichtenheft verlangt eine Repository-Schnittstelle mit den Backends
-`embedded` und `postgres` und eine gemeinsame Integrations-Testsuite (NFA-PORT-03, PF-35). Konfiguriert wird über
-`STORAGE_BACKEND=embedded|postgres` und `DATABASE_URL`; unterstützt wird PostgreSQL ≥ 16.
+E10 provides, in addition to the standard (SQLite + Raft per voter), an optional PostgreSQL backend. Concept 6.3 describes it
+as follows: shared tables in PostgreSQL, heartbeats written directly to PostgreSQL, leader election via a lease in PostgreSQL,
+high availability of the data provided by the database (Patroni, managed DB). The target audience is commercial hosting, very many
+monitors, and existing DB infrastructure. ADR 0004 announced its own ADR "incl. partitioning and lease-based
+leader election" for this. The requirements specification calls for a repository interface with the backends
+`embedded` and `postgres` and a shared integration test suite (NFA-PORT-03, PF-35). It is configured via
+`STORAGE_BACKEND=embedded|postgres` and `DATABASE_URL`; PostgreSQL ≥ 16 is supported.
 
-**Was der Code heute voraussetzt** (Stand nach P4):
+**What the code currently assumes** (status after P4):
 
-- `store.State` (rund 100 Methoden) und `store.Metrics` (rund 30 Methoden) sind sauber getrennt. Die gemeinsame Suite
-  `internal/store/storetest` (rund 3.500 Zeilen, inkl. Mandanten-Isolation) läuft aber nur gegen
-  `internal/store/sqlite`. sqlc erzeugt `statedb` und `metricsdb` aus rund 930 Zeilen SQLite-SQL. goose migriert beide
-  Dateien (18 + 6 Migrationen).
-- Klasse-A-Schreibzugriffe laufen **nur** über `cluster.Node.Apply` → Raft-Log → `FSM.Apply` → `State.Update(tx)`. Die
-  Logik steckt in `applyPayload(ctx, tx, cmd)` und hängt nur an `store.StateTx`, nicht an Raft. Dedup, `applied_index`,
-  `command_level`, `last_issued_at` und Audit schreibt die FSM in derselben Transaktion.
-- Leader-Aufgaben sind über eine Funktion `IsLeader func() bool` verdrahtet: Aggregator, Dispatcher, Flapping, Wartung,
-  Systemalerts, Gap-Job, Abgleich aus dem Degraded-Modus, Selbstgesundheit, Schlüssel, Audit-Prune,
-  Konfigurations-Migration. Raft-spezifisch sind dagegen `clusterhost` und `membership` (Join, Promotion, `Members`),
-  die Node-Gesundheit aus Raft-Heartbeats (`OnHeartbeat`), `OnPeerResumed` → Anti-Entropie, Snapshots, der
-  Prüfpunkt-Fingerprint (ADR 0025) und die Recovery-CLI (ADR 0019).
-- Klasse B liegt je Voter in `metrics.db` und wird repliziert (ADR 0006, AP-2.4). Rollups, Verdichtung, Retention und
-  Purge laufen **auf jedem** Voter über dessen lokale Daten.
-- `StateEvent`s (Statuswechsel, Incidents) und das Signal `FSM.Changes()` entstehen auf jedem Node beim Anwenden des
-  Logs. Der WebSocket-Hub und `scheduler.Reconcile` hängen daran.
+- `store.State` (about 100 methods) and `store.Metrics` (about 30 methods) are cleanly separated. The shared suite
+  `internal/store/storetest` (about 3,500 lines, incl. tenant isolation), however, only runs against
+  `internal/store/sqlite`. sqlc generates `statedb` and `metricsdb` from about 930 lines of SQLite SQL. goose migrates both
+  files (18 + 6 migrations).
+- Class A write access runs **only** via `cluster.Node.Apply` → Raft log → `FSM.Apply` → `State.Update(tx)`. The logic is in
+  `applyPayload(ctx, tx, cmd)` and depends only on `store.StateTx`, not on Raft. The FSM writes deduplication, `applied_index`,
+  `command_level`, `last_issued_at` and the audit in the same transaction.
+- Leader tasks are wired via a function `IsLeader func() bool`: aggregator, dispatcher, flapping, maintenance, system alerts,
+  gap job, reconciliation from degraded mode, self-health, keys, audit prune,
+  configuration migration. Raft-specific, by contrast, are `clusterhost` and `membership` (join, promotion, `Members`),
+  node health from Raft heartbeats (`OnHeartbeat`), `OnPeerResumed` → anti-entropy, snapshots, the checkpoint fingerprint (ADR 0025), and the recovery CLI (ADR 0019).
+- Class B lives in `metrics.db` on each voter and is replicated (ADR 0006, AP-2.4). Rollups, compaction, retention and
+  purge run **on every** voter over its local data.
+- `StateEvent`s (status changes, incidents) and the signal `FSM.Changes()` arise on every node when the log is applied. The WebSocket
+  hub and `scheduler.Reconcile` depend on them.
 
-**Recherchierte Fallstricke:**
+**Researched pitfalls:**
 
-- **Session-Advisory-Locks** (`pg_advisory_lock`) gehören zu einer Verbindung. Bei PgBouncer im Transaction-Pooling
-  funktionieren sie laut PgBouncer-Doku nicht: Sperren bleiben hängen oder landen bei fremden Clients. Eine halb offene
-  TCP-Verbindung hält die Sperre, bis der Server sie erkennt; das dauert ohne `tcp_keepalives_*` bzw.
-  `idle_session_timeout` bis zu Stunden. Der Halter merkt einen Verlust erst bei der nächsten Abfrage. Ein Fencing-Token
-  gibt es nicht. `pg_advisory_xact_lock` ist dagegen transaktionsgebunden und funktioniert mit jedem Pooling.
-- **Lease ohne Fencing** ist unsicher: Ein Prozess, der pausiert (GC, VM-Stall), schreibt nach Ablauf seiner Lease
-  weiter. Abhilfe ist ein monoton steigender Token (Epoche), den jede geschützte Schreiboperation in derselben
-  Transaktion prüft (Kleppmann, „How to do distributed locking“).
-- **Uhren:** Läuft eine Lease nach den Uhren der Nodes ab, ist sie bei Uhrversatz unsicher (ADR 0020). Die Ablaufzeit
-  muss deshalb von **einer** Uhr kommen, der Datenbankuhr (`clock_timestamp()`). Der Halter misst seine Frist mit der
-  eigenen monotonen Uhr ab dem *Beginn* der letzten erfolgreichen Verlängerung.
-- **goose:** Mehrere Voter starten gleichzeitig gegen dieselbe Datenbank. Der Session-Locker von goose braucht
-  Session-Affinität. Seit v3.26 gibt es `lock.NewPostgresTableLocker` (Lease-Tabelle mit Heartbeat, ohne
-  Session-Affinität); im Projekt ist v3.30.1 im Einsatz.
-- **sqlc:** Engines lassen sich nicht in einer Query-Datei mischen (`?` gegen `$1`, `sqlc.slice` gegen
-  `= ANY($1::text[])`, `MAX(a, b)` gegen `GREATEST`). Je Engine entstehen eigene Pakete und Typen (PF-35). Mit
-  `sql_package: pgx/v5` werden Nullable-Spalten zu `pgtype.*` statt `sql.Null*`.
-- **Portabilität:** `LIKE` ist in SQLite für ASCII case-insensitiv, in PostgreSQL nicht (→ `ILIKE` mit Escaping).
-  `ORDER BY` auf Text sortiert in PostgreSQL nach der Locale der Datenbank. Keyset-Paging über Text-IDs braucht deshalb
-  `COLLATE "C"`, sonst weicht die Reihenfolge von SQLite ab. `BLOB` wird `BYTEA`. Zeitstempel als `BIGINT` ms und
-  Booleans als `INTEGER 0/1` bleiben portabel (Pflichtenheft 7.2); `timestamptz` und `boolean` würden den gemeinsamen
-  Mapping-Code teilen. Partitionierte Tabellen brauchen den Partitionsschlüssel im Primärschlüssel.
-- **pgx v5** (MIT) ist der Standardtreiber; `pgxpool` bringt `CopyFrom` für Batch-Inserts, und `pgx/v5/stdlib` liefert
-  ein `*sql.DB` für goose.
-- **Testumgebung:** `testcontainers-go` (MIT) braucht Docker bzw. einen Podman-Socket. `fergusstrange/embedded-postgres`
-  (MIT) lädt PostgreSQL-Binaries (zonky, Apache-2.0) zur Testzeit aus Maven herunter. Beides ist eine zusätzliche
-  Abhängigkeit. GitHub Actions bietet Service-Container ohne neue Go-Abhängigkeit.
+- **Session advisory locks** (`pg_advisory_lock`) belong to one connection. With PgBouncer in transaction pooling mode
+  they do not work according to the PgBouncer documentation: locks remain stuck or end up with foreign clients. A half-open
+  TCP connection holds the lock until the server detects it; without `tcp_keepalives_*` or `idle_session_timeout` this
+  can take hours. The holder only notices a loss at its next query. There is no fencing token.
+  `pg_advisory_xact_lock`, by contrast, is bound to the transaction and works with any pooling.
+- **Lease without fencing** is unsafe: a process that pauses (GC, VM stall) keeps writing after its lease has expired.
+  The remedy is a monotonically increasing token (epoch) that every protected write operation checks in the same
+  transaction (Kleppmann, "How to do distributed locking").
+- **Clocks:** If a lease expires according to the nodes' clocks, it is unsafe under clock skew (ADR 0020). The expiry time
+  must therefore come from **one** clock, the database clock (`clock_timestamp()`). The holder measures its deadline with
+  its own monotonic clock, starting from the *beginning* of the last successful renewal.
+- **goose:** Several voters start simultaneously against the same database. goose's session locker requires
+  session affinity. Since v3.26 there is `lock.NewPostgresTableLocker` (lease table with heartbeat, without
+  session affinity); the project uses v3.30.1.
+- **sqlc:** Engines cannot be mixed in one query file (`?` vs. `$1`, `sqlc.slice` vs.
+  `= ANY($1::text[])`, `MAX(a, b)` vs. `GREATEST`). Each engine gets its own packages and types (PF-35). With
+  `sql_package: pgx/v5`, nullable columns become `pgtype.*` instead of `sql.Null*`.
+- **Portability:** `LIKE` is case-insensitive for ASCII in SQLite, but not in PostgreSQL (→ `ILIKE` with escaping).
+  `ORDER BY` on text sorts in PostgreSQL according to the database's locale. Keyset paging over text IDs therefore needs
+  `COLLATE "C"`, otherwise the order deviates from SQLite. `BLOB` becomes `BYTEA`. Timestamps as `BIGINT` ms and
+  booleans as `INTEGER 0/1` remain portable (requirements specification 7.2); `timestamptz` and `boolean` would share the
+  common mapping code. Partitioned tables need the partition key in the primary key.
+- **pgx v5** (MIT) is the standard driver; `pgxpool` provides `CopyFrom` for batch inserts, and `pgx/v5/stdlib` supplies
+  a `*sql.DB` for goose.
+- **Test environment:** `testcontainers-go` (MIT) requires Docker or a Podman socket. `fergusstrange/embedded-postgres`
+  (MIT) downloads PostgreSQL binaries (zonky, Apache-2.0) from Maven at test time. Both are an additional dependency. GitHub Actions offers service containers without a new Go dependency.
 
-## Optionen
+## Options
 
-### Frage 1 – Betriebsmodell
+### Question 1 – Operating model
 
-#### Option 1A: Raft bleibt für Konsens, PostgreSQL ist nur Speicher
+#### Option 1A: Raft remains for consensus, PostgreSQL is only storage
 
-Alle Voter betreiben weiter Raft. Die FSM schreibt nicht in SQLite, sondern in die gemeinsame Datenbank, und nur der
-jeweils erste Node, der einen Index anwendet, schreibt wirklich
+All voters continue to run Raft. The FSM writes not to SQLite but to the shared database, and only the
+first node that applies an index actually writes
 (`UPDATE fsm_meta SET applied_index … WHERE applied_index < $1`).
 
-- Vorteile: Leaderwahl, Membership, Feature-Gates und Degraded-Modus bleiben unverändert.
-- Nachteile: Zwei Verfügbarkeitsbedingungen (Raft-Quorum **und** Datenbank) statt einer. Die HA der Datenbank bringt
-  nichts, weil das Quorum weiterhin 3 Voter verlangt. Snapshots, Restore und Fingerprint ergeben bei einer gemeinsamen
-  Kopie keinen Sinn. Das widerspricht Konzept 6.3.
+- Pros: Leader election, membership, feature gates and degraded mode remain unchanged.
+- Cons: Two availability conditions (Raft quorum **and** database) instead of one. The HA of the database brings
+  nothing, because the quorum still requires 3 voters. Snapshots, restore and fingerprint make no sense with a shared
+  copy. This contradicts Concept 6.3.
 
-#### Option 1B: Hybrid – Raft + SQLite für Klasse A, PostgreSQL nur für Klasse B
+#### Option 1B: Hybrid – Raft + SQLite for class A, PostgreSQL only for class B
 
-Konfiguration und Zustand bleiben wie heute. Nur Heartbeats, Minuten und Rollups liegen gemeinsam in PostgreSQL; die
-Heartbeat-Replikation entfällt.
+Configuration and state remain as today. Only heartbeats, minutes and rollups lie together in PostgreSQL; heartbeat
+replication is dropped.
 
-- Vorteile: Kleinster Umfang. FSM, Determinismus, Membership, PKI und Recovery bleiben unberührt, und das eigentliche
-  Mengenproblem (Konzept 17: „ab mehreren Tausend Monitoren“) ist gelöst.
-- Nachteile: Voter bleiben zustandsbehaftet (Volumes für `raft/` und `state.db`), und das Raft-Quorum bleibt nötig. Das
-  ist nicht das Modell aus Konzept 6.3, und Betreiber mit Managed DB gewinnen keine einfachere HA. Ein dritter
-  Betriebsmodus entsteht, der getestet werden muss.
+- Pros: Smallest scope. FSM, determinism, membership, PKI and recovery remain untouched, and the actual volume problem
+  (Concept 17: "from several thousand monitors") is solved.
+- Cons: Voters remain stateful (volumes for `raft/` and `state.db`), and the Raft quorum remains necessary. This is
+  not the model from Concept 6.3, and operators with a managed DB do not gain simpler HA. A third operating mode
+  emerges that must be tested.
 
-#### Option 1C: PostgreSQL ersetzt Raft (Lease-Leader, gemeinsamer Zustand)
+#### Option 1C: PostgreSQL replaces Raft (lease leader, shared state)
 
-Im Modus `postgres` läuft kein Raft. Klasse A und B liegen in PostgreSQL, die Leaderwahl läuft über eine Lease in der
-Datenbank. Die Voter sind bis auf einen kleinen lokalen Puffer zustandslos.
+In `postgres` mode no Raft runs. Classes A and B lie in PostgreSQL, and leader election runs via a lease in the
+database. The voters are stateless apart from a small local buffer.
 
-- Vorteile: Entspricht Konzept 6.3 und E10. Die Datenbank ist die einzige Verfügbarkeitsbedingung: Ein einzelner Voter
-  bleibt voll funktionsfähig, solange er die Datenbank erreicht (kein Mehrheitsquorum der Voter nötig). Keine
-  Replikation, keine Snapshots, kein Fingerprint-Abgleich. Voter können als Kubernetes-Deployment ohne PVC laufen.
-- Nachteile: Größter Umfang (siehe Konsequenzen). Die Schicht „Koordination“ muss hinter einer Schnittstelle
-  austauschbar werden. Ein zweiter Schreibpfad für Klasse A entsteht, der Degraded-Modus muss neu gedacht werden, und
-  die Datenbank wird zum Single Point of Failure, wenn sie selbst nicht hochverfügbar betrieben wird.
+- Pros: Corresponds to Concept 6.3 and E10. The database is the only availability condition: a single voter
+  remains fully functional as long as it can reach the database (no majority quorum of voters required). No
+  replication, no snapshots, no fingerprint comparison. Voters can run as a Kubernetes deployment without a PVC.
+- Cons: Largest scope (see consequences). The "coordination" layer must become replaceable behind an interface. A second
+  write path for class A emerges, the degraded mode must be redesigned, and the database becomes a single point of failure if it is not itself operated highly available.
 
-### Frage 2 – Leaderwahl (nur bei 1C)
+### Question 2 – Leader election (only for 1C)
 
-#### Option 2A: Session-Advisory-Lock (`pg_try_advisory_lock`) auf einer eigenen Verbindung
+#### Option 2A: Session advisory lock (`pg_try_advisory_lock`) on its own connection
 
-- Vorteile: Wenig Code, Freigabe beim Verbindungsabbruch automatisch.
-- Nachteile: Funktioniert nicht hinter PgBouncer im Transaction-Pooling. Ein Verlust wird erst spät erkannt (halb offene
-  Verbindungen, TCP-Keepalive). Kein Fencing-Token, also kein Schutz gegen einen pausierten Alt-Leader. Die
-  Failover-Zeit hängt von Servereinstellungen ab, die wir nicht kontrollieren (NFA-REL-02).
+- Pros: Little code, release automatically on connection loss.
+- Cons: Does not work behind PgBouncer in transaction pooling mode. A loss is detected late (half-open
+  connections, TCP keepalive). No fencing token, so no protection against a paused former leader. The
+  failover time depends on server settings that we do not control (NFA-REL-02).
 
-#### Option 2B: Lease-Tabelle mit Epoche als Fencing-Token und Ablauf nach Datenbankuhr
+#### Option 2B: Lease table with epoch as fencing token and expiry according to the database clock
 
-Eine Zeile `leader_lease(id=1, holder, epoch, expires_at)`. Erwerb und Verlängerung erfolgen mit einem einzigen
-bedingten `UPDATE … WHERE expires_at < clock_timestamp() OR holder = $me`; beim Wechsel des Halters steigt `epoch`.
-Leader-Schreibzugriffe prüfen die Epoche in ihrer Transaktion.
+A row `leader_lease(id=1, holder, epoch, expires_at)`. Acquisition and renewal occur with a single
+conditional `UPDATE … WHERE expires_at < clock_timestamp() OR holder = $me`; when the holder changes, `epoch` increases.
+Leader write access checks the epoch in its transaction.
 
-- Vorteile: Unabhängig vom Pooling-Modus. Fencing in der Datenbank selbst, Ablauf nur nach einer Uhr, Failover-Zeit über
-  TTL steuerbar und testbar. Die Lease ist in der Admin-API sichtbar.
-- Nachteile: Etwas mehr eigener Code. Eine Schreiblast von einer Zeile je Sekunde. Seiteneffekte außerhalb der Datenbank
-  (Alert-Versand) sind nicht gefenct, nur deren Buchung.
+- Pros: Independent of the pooling mode. Fencing in the database itself, expiry only according to one clock, failover time
+  controllable and testable via TTL. The lease is visible in the admin API.
+- Cons: Somewhat more custom code. A write load of one row per second. Side effects outside the database
+  (alert dispatch) are not fenced, only their booking.
 
-#### Option 2C: Externer Koordinator (etcd, Kubernetes-Lease)
+#### Option 2C: External coordinator (etcd, Kubernetes lease)
 
-- Nachteile: Eine weitere Abhängigkeit, die Z8 widerspricht. Kubernetes nur für einen Teil der Betreiber.
+- Cons: Another dependency, which contradicts Z8. Kubernetes only for some of the operators.
 
-### Frage 3 – Schreibpfad für Klasse A (nur bei 1C)
+### Question 3 – Write path for class A (only for 1C)
 
-#### Option 3A: Nur der Leader schreibt, Follower leiten weiter (wie heute)
+#### Option 3A: Only the leader writes, followers forward (as today)
 
-- Vorteile: Gleiche Semantik wie im Raft-Modus, `issued_at_ms` von einer Uhr.
-- Nachteile: Inter-Node-Forwarding bleibt Pflicht. Schreiben fällt aus, solange kein Leader feststeht (bis TTL), obwohl
-  die Datenbank erreichbar ist.
+- Pros: Same semantics as in Raft mode, `issued_at_ms` from one clock.
+- Cons: Inter-node forwarding remains mandatory. Writing fails as long as no leader is established (until TTL), even though
+  the database is reachable.
 
-#### Option 3B: Jeder Voter wendet Befehle selbst an, serialisiert über eine Transaktionssperre
+#### Option 3B: Every voter applies commands itself, serialized via a transaction lock
 
-`BEGIN; SELECT pg_advisory_xact_lock(<Konstante>); … applyPayload(tx, cmd) …; COMMIT`. Derselbe `pb.Command`, dieselbe
-Funktion `applyPayload`, dieselbe Dedup-Tabelle. `applied_index` wird ein lückenloser Zähler, der unter der Sperre
-hochgezählt wird. `issued_at_ms` setzt die Transaktion aus der Datenbankuhr, bevor `applyPayload` läuft. Leader-Befehle
-tragen zusätzlich die Epoche und werden nur angewandt, wenn sie noch gültig ist.
+`BEGIN; SELECT pg_advisory_xact_lock(<constant>); … applyPayload(tx, cmd) …; COMMIT`. The same `pb.Command`, the same
+function `applyPayload`, the same deduplication table. `applied_index` becomes a gapless counter that is incremented under the lock.
+The transaction sets `issued_at_ms` from the database clock before `applyPayload` runs. Leader commands
+additionally carry the epoch and are only applied if it is still valid.
 
-- Vorteile: Die gesamte FSM-Logik wird wiederverwendet. Die Serialisierung entspricht dem heutigen Single-Writer, sodass
-  Revisionsprüfungen, Planlimits und Zählungen unverändert korrekt bleiben. Funktioniert mit PgBouncer. Kein Forwarding
-  nötig, und API-Schreibzugriffe gehen auch ohne Leader.
-- Nachteile: Alle Klasse-A-Schreibzugriffe laufen seriell (unkritisch: Klasse A ist selten, Heartbeats nehmen die Sperre
-  nicht). Ergebnis „unbekannt“ bei Verbindungsabbruch während `COMMIT` (wie PF-04, gelöst durch Request-ID).
+- Pros: The entire FSM logic is reused. The serialization corresponds to today's single writer, so revision checks, plan limits and counts remain correct unchanged. Works with PgBouncer. No forwarding
+  necessary, and API write access also works without a leader.
+- Cons: All class A write accesses run serially (uncritical: class A is rare, heartbeats do not take the lock).
+  Result "unknown" on connection loss during `COMMIT` (as with PF-04, solved by request ID).
 
-#### Option 3C: `SERIALIZABLE` ohne globale Sperre
+#### Option 3C: `SERIALIZABLE` without a global lock
 
-- Vorteile: Parallelität.
-- Nachteile: Jeder Befehl braucht Retry-Logik bei Serialisierungsfehlern. Die FSM-Funktionen wurden für einen einzelnen
-  Schreiber geschrieben; subtile Unterschiede ließen sich nur schwer testen.
+- Pros: Parallelism.
+- Cons: Every command needs retry logic for serialization errors. The FSM functions were written for a single
+  writer; subtle differences would be hard to test.
 
-### Frage 4 – Änderungsfeed für andere Nodes (nur bei 1C)
+### Question 4 – Change feed for other nodes (only for 1C)
 
 #### Option 4A: `LISTEN/NOTIFY`
 
-- Nachteile: Braucht eine Session (nicht hinter Transaction-Pooling), Benachrichtigungen gehen bei Verbindungsabbruch
-  verloren.
+- Cons: Requires a session (not behind transaction pooling); notifications are lost on connection loss.
 
-#### Option 4B: Tabelle `state_events` im selben Commit, Polling des Index
+#### Option 4B: Table `state_events` in the same commit, polling the index
 
-Die beim Anwenden gesammelten `StateEvent`s werden als JSON mit dem `applied_index` gespeichert. Jeder Node fragt jede
-Sekunde `fsm_meta.applied_index` ab und liest neue Einträge in Indexreihenfolge. Daraus entstehen `Changes()` und
-`OnStateChange` wie bisher.
+The `StateEvent`s collected during application are stored as JSON with the `applied_index`. Every node queries
+`fsm_meta.applied_index` every second and reads new entries in index order. From this, `Changes()` and
+`OnStateChange` arise as before.
 
-- Vorteile: Verlustfrei, geordnet, poolingfest, testbar. `NOTIFY` kann später als reiner Weckruf dazukommen.
-- Nachteile: Bis zu 1 s Verzögerung für Änderungen anderer Nodes; Retention-Job nötig (24 h).
+- Pros: Lossless, ordered, pooling-proof, testable. `NOTIFY` can be added later as a pure wake-up call.
+- Cons: Up to 1 s delay for changes from other nodes; a retention job is needed (24 h).
 
-### Frage 5 – Heartbeats und Ausfall der Datenbank (nur bei 1C)
+### Question 5 – Heartbeats and database outage (only for 1C)
 
-#### Option 5A: Direkt in PostgreSQL schreiben, bei Fehler verwerfen
+#### Option 5A: Write directly to PostgreSQL, discard on error
 
-- Nachteile: Jede Störung der Datenbank reißt Lücken in die Messdaten.
+- Cons: Every disruption of the database tears gaps into the measurement data.
 
-#### Option 5B: Lokaler Spool (SQLite-Datei `spool.db`) mit Nachlieferung
+#### Option 5B: Local spool (SQLite file `spool.db`) with later delivery
 
-Der Scheduler schreibt wie heute lokal. Ein Shipper überträgt die Daten in Batches (`CopyFrom` in eine Staging-Tabelle
-bzw. `INSERT … ON CONFLICT DO NOTHING`) und löscht sie danach. Begrenzt auf 24 h bzw. 100 MB wie der Probe-Puffer
-(FA-PRB-03). Schlüssel und Inkarnation bleiben `(node_id, incarnation, seq)`.
+The scheduler writes locally as today. A shipper transfers the data in batches (`CopyFrom` into a staging table
+or `INSERT … ON CONFLICT DO NOTHING`) and deletes it afterwards. Limited to 24 h or 100 MB like the probe buffer
+(FA-PRB-03). Key and incarnation remain `(node_id, incarnation, seq)`.
 
-- Vorteile: Keine Lücken bei kurzen DB-Ausfällen oder Failover (Patroni). Wiederverwendung von `store/sqlite` und des
-  Probe-Puffers aus AP-5.1.
-- Nachteile: Doppelter Schreibweg; Rollups müssen auf die Nachlieferung warten (wie heute auf die Replikation).
+- Pros: No gaps during short DB outages or failover (Patroni). Reuse of `store/sqlite` and the
+  probe buffer from AP-5.1.
+- Cons: Double write path; rollups must wait for the later delivery (as today they wait for replication).
 
-### Frage 6 – Degraded-Modus (E8, FA-ALR-10) im Modus `postgres`
+### Question 6 – Degraded mode (E8, FA-ALR-10) in `postgres` mode
 
-#### Option 6A: Kein Versand ohne Datenbank, nur Erkennung
+#### Option 6A: No dispatch without database, only detection
 
-Ohne erreichbare Datenbank gibt es keinen bestätigten Zustand und keine Kanäle mit entschlüsselbaren Zielen. Der Node
-misst weiter, puffert lokal, meldet `degraded` in `/health` und in Prometheus. Nach der Rückkehr bewertet der Leader die
-Lücke nach (ADR 0024 Punkt 7).
+Without a reachable database there is no confirmed state and no channels with decryptable targets. The node
+continues to measure, buffers locally, reports `degraded` in `/health` and in Prometheus. After the return, the leader
+re-evaluates the gap (ADR 0024 point 7).
 
-- Vorteile: Einfach; keine Klartext-Geheimnisse im Speicher, keine zweite Konfigurationskopie.
-- Nachteile: Bei einem DB-Totalausfall gehen keine Monitor-Alerts raus. Das weicht von E8 ab; im Modus `postgres`
-  übernimmt die HA der Datenbank die Rolle des Quorums.
+- Pros: Simple; no cleartext secrets in memory, no second configuration copy.
+- Cons: In the event of a total DB outage, no monitor alerts are sent. This deviates from E8; in `postgres` mode
+  the database's HA takes over the role of the quorum.
 
-#### Option 6B: Lokale Schattenkopie von Klasse A und Degraded-Versand wie ADR 0024
+#### Option 6B: Local shadow copy of class A and degraded dispatch as in ADR 0024
 
-Jeder Node hält eine periodische Kopie der Konfiguration in einer lokalen SQLite-Datei. Absender ist der kleinste
-erreichbare Node ohne Datenbankzugang; bewertet werden nur eigene Heartbeats.
+Every node keeps a periodic copy of the configuration in a local SQLite file. The sender is the smallest
+reachable node without database access; only its own heartbeats are evaluated.
 
-- Vorteile: E8 gilt auch hier.
-- Nachteile: Zweite Kopie aller Klasse-A-Daten inkl. verschlüsselter Geheimnisse auf jedem Node; Export-Logik,
-  Konsistenzfragen; nennenswerter zusätzlicher Umfang.
+- Pros: E8 also applies here.
+- Cons: Second copy of all class A data incl. encrypted secrets on every node; export logic, consistency
+  questions; considerable additional scope.
 
-### Frage 7 – Testumgebung für die gemeinsame Suite
+### Question 7 – Test environment for the shared suite
 
 #### Option 7A: testcontainers-go
 
-- Vorteile: Selbstständige Tests, bekannte Bibliothek.
-- Nachteile: Neue Abhängigkeit mit großem Abhängigkeitsbaum; braucht Docker- bzw. Podman-Socket, auch lokal.
+- Pros: Self-contained tests, well-known library.
+- Cons: New dependency with a large dependency tree; requires a Docker or Podman socket, including locally.
 
 #### Option 7B: embedded-postgres
 
-- Nachteile: Lädt Binaries zur Testzeit aus dem Internet; arm64/macOS-Varianten wechselnd gepflegt.
+- Cons: Downloads binaries from the internet at test time; arm64/macOS variants maintained inconsistently.
 
-#### Option 7C: Externe Datenbank über Umgebungsvariable
+#### Option 7C: External database via environment variable
 
-`UC_TEST_POSTGRES_URL`; in CI ein Service-Container `postgres:16` und `postgres:18`; lokal `make test-postgres` startet
-einen Podman- bzw. Docker-Container. Jeder Test legt ein eigenes Schema an und löscht es danach.
+`UC_TEST_POSTGRES_URL`; in CI a service container `postgres:16` and `postgres:18`; locally `make test-postgres` starts
+a Podman or Docker container. Each test creates its own schema and deletes it afterwards.
 
-- Vorteile: Keine neue Go-Abhängigkeit, schnell, parallel, mehrere PG-Versionen in der Matrix.
-- Nachteile: Ohne Variable werden die Postgres-Tests übersprungen; CI muss sie deshalb erzwingen (Fehlschlag statt Skip,
-  wenn `CI=true`).
+- Pros: No new Go dependency, fast, parallel, several PG versions in the matrix.
+- Cons: Without the variable the Postgres tests are skipped; CI must therefore enforce them (failure instead of skip
+  when `CI=true`).
 
-## Entscheidung
+## Decision
 
-Entscheidung: **1C + 2B + 3B + 4B + 5B + 6A + 7A.** Umgesetzt wird in zwei Stufen; für Stufe 1 ist die Aufnahme in
-Release 1.0 offen (siehe offene Frage 1).
+Decision: **1C + 2B + 3B + 4B + 5B + 6A + 7A.** Implementation takes place in two stages; for stage 1 the inclusion in
+Release 1.0 is open (see open question 1).
 
-**1. Betriebsmodell (1C).**
+**1. Operating model (1C).**
 
-- `STORAGE_BACKEND=postgres` ersetzt Raft vollständig. Klasse A und Klasse B liegen in **einer** PostgreSQL-Datenbank je
-  Cluster, in einem eigenen Schema (`DATABASE_SCHEMA`, Standard `pulsequorum`). Die Datenbank *ist* der Cluster.
-- **Mischbetrieb ist verboten.**
-    - Ein Node mit `postgres` startet nicht, wenn sein Datenverzeichnis Raft-Zustand enthält (`raft/`, `state.db`), und
-      umgekehrt.
-    - Die Datenbank trägt in `cluster_meta` `backend = postgres` und eine `cluster_id`. Ein Node mit fremder
-      `cluster_id` im Datenverzeichnis bzw. Zertifikat startet nicht.
-    - `RegisterNode` und `GetStatus` melden das Backend; ein Join zwischen Backends wird abgelehnt
+- `STORAGE_BACKEND=postgres` replaces Raft completely. Classes A and B lie in **one** PostgreSQL database per cluster,
+  in its own schema (`DATABASE_SCHEMA`, default `pulsequorum`). The database *is* the cluster.
+- **Mixed operation is prohibited.**
+    - A node with `postgres` does not start if its data directory contains Raft state (`raft/`, `state.db`), and vice versa.
+    - The database records `backend = postgres` and a `cluster_id` in `cluster_meta`. A node with a foreign
+      `cluster_id` in its data directory or certificate does not start.
+    - `RegisterNode` and `GetStatus` report the backend; a join between backends is rejected
       (`FAILED_PRECONDITION`).
-- Der Modus `embedded` bleibt Standard und unverändert (Z-M-08).
+- The `embedded` mode remains the default and unchanged (Z-M-08).
 
-**2. Koordinationsschicht.**
+**2. Coordination layer.**
 
-- Neue Schnittstelle `cluster.Coordinator` mit `IsLeader`, `Leader`, `Apply`, `ApplyAsLeader`, `Changes`,
+- New interface `cluster.Coordinator` with `IsLeader`, `Leader`, `Apply`, `ApplyAsLeader`, `Changes`,
   `OnStateChange`, `Status`, `Members`, `AppliedIndex`, `CommandLevel`, `Shutdown`.
-- `cluster.Node` (Raft) implementiert sie unverändert; `ApplyAsLeader` entspricht dort `ApplyLocal`.
-- Neues Paket `internal/pgcoord` implementiert sie für PostgreSQL.
-- `main` und `clusterhost` verdrahten nur noch die Schnittstelle. Raft-spezifische Teile (Membership-Join/Promotion,
-  Snapshots, Fingerprint-Prüfpunkt, Recovery-CLI, Heartbeat-Replikation, Anti-Entropie, `raft_stale`-Alert) laufen nur
-  im Modus `embedded`. Die Recovery-CLI lehnt den Modus `postgres` mit einer klaren Meldung ab.
+- `cluster.Node` (Raft) implements it unchanged; `ApplyAsLeader` corresponds there to `ApplyLocal`.
+- New package `internal/pgcoord` implements it for PostgreSQL.
+- `main` and `clusterhost` only wire the interface now. Raft-specific parts (membership join/promotion,
+  snapshots, fingerprint checkpoint, recovery CLI, heartbeat replication, anti-entropy, `raft_stale` alert) run
+  only in `embedded` mode. The recovery CLI rejects the `postgres` mode with a clear message.
 
 **3. Lease (2B).**
 
-- Tabelle
+- Table
   `leader_lease(id SMALLINT PRIMARY KEY CHECK (id = 1), holder TEXT, epoch BIGINT, acquired_at, expires_at TIMESTAMPTZ)`.
-  `TIMESTAMPTZ` ist hier zulässig, weil die Tabelle engine-spezifisch ist und nie über `store` gelesen wird.
-- Erwerb und Verlängerung in einer Anweisung:
+  `TIMESTAMPTZ` is permitted here because the table is engine-specific and is never read via `store`.
+- Acquisition and renewal in one statement:
   `UPDATE … SET holder = $me, epoch = CASE WHEN holder = $me THEN epoch ELSE epoch + 1 END, expires_at = clock_timestamp() + $ttl WHERE id = 1 AND (holder = $me OR expires_at < clock_timestamp()) RETURNING epoch`.
-- Standardwerte: `LEASE_TTL` 6 s, Verlängerung jede Sekunde, Bewerbung der anderen Nodes jede Sekunde.
-- **Selbstabsetzung:** Der Halter gilt nur so lange als Leader, bis TTL − 1 s seit dem *Start* der letzten erfolgreichen
-  Verlängerung vergangen sind (monotone Uhr). Damit endet seine Führung lokal vor dem Ablauf in der Datenbank; schlägt
-  eine Verlängerung fehl, setzt er sich spätestens dann ab.
-- Failover nach hartem Ausfall ≤ TTL + 1 s ≈ 7 s (NFA-REL-02 < 10 s).
-- Beim Shutdown setzt der Leader `expires_at = clock_timestamp()`, sodass ein anderer Node innerhalb von ≤ 1 s übernimmt
-  (FA-NODE-04).
-- **Fencing:** `ApplyAsLeader` übergibt die Epoche. Die Apply-Transaktion prüft
+- Default values: `LEASE_TTL` 6 s, renewal every second, candidacy of the other nodes every second.
+- **Self-demotion:** The holder only counts as leader until TTL − 1 s have passed since the *start* of the last successful
+  renewal (monotonic clock). Its leadership thus ends locally before expiry in the database; if a renewal fails,
+  it steps down at the latest at that point.
+- Failover after a hard failure ≤ TTL + 1 s ≈ 7 s (NFA-REL-02 < 10 s).
+- On shutdown the leader sets `expires_at = clock_timestamp()`, so that another node takes over within ≤ 1 s (FA-NODE-04).
+- **Fencing:** `ApplyAsLeader` passes the epoch. The apply transaction checks
   `SELECT 1 FROM leader_lease WHERE id = 1 AND holder = $me AND epoch = $e AND expires_at > clock_timestamp() FOR SHARE`;
-  ohne Treffer wird der Befehl mit `ErrNotApplied` (nicht Leader) abgelehnt. Alle Leader-Jobs (Aggregator, Dispatcher,
-  Systemalerts, Node-Gesundheit, Gap-Job, Abgleich, Rollups) schreiben ausschließlich über `ApplyAsLeader` bzw.
-  epochengeprüfte Metrics-Transaktionen.
-- Der Alert-Versand selbst ist ein Seiteneffekt außerhalb der Datenbank. Ein pausierter Alt-Leader kann einen Versand
-  doppelt auslösen; das bleibt innerhalb von *at least once* (FA-ALR-03) und entspricht dem heutigen Verhalten bei
+  without a match the command is rejected with `ErrNotApplied` (not leader). All leader jobs (aggregator, dispatcher,
+  system alerts, node health, gap job, reconciliation, rollups) write exclusively via `ApplyAsLeader` or
+  epoch-checked metrics transactions.
+- The alert dispatch itself is a side effect outside the database. A paused former leader can trigger a dispatch
+  twice; this stays within *at least once* (FA-ALR-03) and corresponds to today's behavior on
   `ErrLeadershipLost`.
-- Nach einem Leaderwechsel gelten die Karenzen aus ADR 0017 und 0021 (10 s) unverändert.
-- **Node-Gesundheit** (ADR 0017): Jeder Node schreibt jede Sekunde
-  `node_presence(node_id, seen_at = clock_timestamp())`. Der Leader setzt `SetNodeHealth` mit denselben Schwellen (10 s)
-  nach der Datenbankuhr. `OnHeartbeat` aus Raft entfällt in diesem Modus.
+- After a leader change, the grace periods from ADR 0017 and 0021 (10 s) apply unchanged.
+- **Node health** (ADR 0017): Every node writes
+  `node_presence(node_id, seen_at = clock_timestamp())` every second. The leader sets `SetNodeHealth` with the same thresholds (10 s)
+  according to the database clock. `OnHeartbeat` from Raft is dropped in this mode.
 
-**4. Schreibpfad Klasse A (3B).**
+**4. Write path for class A (3B).**
 
-- `pgcoord.Apply` führt in einer Transaktion aus:
-    1. `pg_advisory_xact_lock(<Konstante>)`
-    2. Dedup über `request_id`
-    3. `issued_at_ms` aus `clock_timestamp()` setzen
-    4. Feature-Gate prüfen (`command_level`, ADR 0018)
-    5. `applyPayload(tx, cmd)`, Audit, `last_issued_at`
+- `pgcoord.Apply` executes in one transaction:
+    1. `pg_advisory_xact_lock(<constant>)`
+    2. Deduplication via `request_id`
+    3. Set `issued_at_ms` from `clock_timestamp()`
+    4. Check the feature gate (`command_level`, ADR 0018)
+    5. `applyPayload(tx, cmd)`, audit, `last_issued_at`
     6. `applied_index + 1`
-    7. `state_events` schreiben
+    7. Write `state_events`
     8. `COMMIT`
-- `applyPayload` und die Hilfsfunktionen werden dafür aus `FSM.Apply` herausgelöst und von beiden Backends genutzt. Es
-  gibt **keine** zweite Fachlogik.
-- Fehlerabbildung wie ADR 0012 A8: Abbruch vor `COMMIT` → `ErrNotApplied`; Verbindungsverlust während `COMMIT` →
-  `ErrUnknownOutcome`; Wiederholung mit gleicher Request-ID ist idempotent (FA-CLU-06, PF-04).
-- **Determinismus** (FA-CLU-07) ist im Modus `postgres` nicht mehr Voraussetzung, weil nur eine Kopie existiert;
-  `applyPayload` bleibt trotzdem deterministisch, weil es geteilt wird.
-- Snapshot, Restore und Fingerprint-Abgleich (ADR 0025 `fingerprint_mismatch`) entfallen. `Fingerprint` bleibt als
-  Methode für Export- und Migrationsprüfungen.
-- **Feature-Gates** (ADR 0018) gelten weiter: `command_level` liegt in der gemeinsamen `fsm_meta`. Der Leader hebt ihn
-  an, sobald alle registrierten, nicht gesperrten Voter mit Präsenz in den letzten 10 min ihn unterstützen.
+- `applyPayload` and the helper functions are extracted from `FSM.Apply` for this purpose and used by both backends. There
+  are **no** second domain logic.
+- Error mapping as in ADR 0012 A8: abort before `COMMIT` → `ErrNotApplied`; connection loss during `COMMIT` →
+  `ErrUnknownOutcome`; retry with the same request ID is idempotent (FA-CLU-06, PF-04).
+- **Determinism** (FA-CLU-07) is no longer a prerequisite in `postgres` mode, because only one copy exists;
+  `applyPayload` nevertheless remains deterministic, because it is shared.
+- Snapshot, restore and fingerprint comparison (ADR 0025 `fingerprint_mismatch`) are dropped. `Fingerprint` remains as a
+  method for export and migration checks.
+- **Feature gates** (ADR 0018) continue to apply: `command_level` lies in the shared `fsm_meta`. The leader raises it
+  as soon as all registered, non-blocked voters with presence in the last 10 min support it.
 
-**5. Änderungsfeed (4B).** Tabelle `state_events(applied_index BIGINT PRIMARY KEY, events JSONB)`. Jeder Node pollt jede
-Sekunde (konfigurierbar) und liefert Ereignisse geordnet an `OnStateChange`, das Signal an `Changes()`. Der Hub filtert
-wie bisher zuerst nach Mandant. Die Retention von 24 h übernimmt ein Leader-Job.
+**5. Change feed (4B).** Table `state_events(applied_index BIGINT PRIMARY KEY, events JSONB)`. Every node polls every
+second (configurable) and delivers events in order to `OnStateChange`; the signal goes to `Changes()`. The hub filters
+first by tenant, as before. The 24 h retention is handled by a leader job.
 
-**6. Klasse B.**
+**6. Class B.**
 
-- Heartbeats, Serien, Latenz-Minuten, Rollups, Watermarks und Purge-Marken liegen gemeinsam in PostgreSQL. Replikation
-  und Anti-Entropie entfallen.
-- `heartbeats` ist **von Anfang an** nach `ts_ms` tageweise partitioniert (deklarativ, ohne `pg_partman`). Eine spätere
-  Umstellung erfordert sonst ein Umkopieren der größten Tabelle.
-    - Primärschlüssel `(node_id, incarnation, seq, ts_ms)`. Ein Heartbeat trägt immer denselben `ts_ms`, daher bleibt
-      `ON CONFLICT DO NOTHING` idempotent.
-    - Ein Leader-Job legt Partitionen 3 Tage im Voraus an. Die Retention entfernt ganze Partitionen jenseits der
-      Rohdaten-Aufbewahrung und löscht nur in der Randpartition zeilenweise.
-    - `latency_minutes` und `uptime_rollups` bleiben unpartitioniert (kompaktes Schema aus ADR 0016, `series_id BIGINT`,
-      jetzt clusterweit statt knotenlokal).
-- Rollups, Verdichtung, Retention und Purge laufen **nur auf dem Leader** und schreiben epochengeprüft. FA-UPT-03
-  (gleiche Uptime auf allen Votern) ist damit trivial erfüllt.
-- Die Wartebedingung aus AP-2.4 („erst nach vollständiger Replikation, höchstens 1 h“) wird zu: erst, wenn alle Nodes
-  mit Präsenz ihren Spool bis zum Bucket-Ende geleert haben (`node_presence.flushed_until_ms`), höchstens 1 h.
-- Lokal bleibt nur `spool.db` (5B), eine SQLite-Datei mit dem vorhandenen `store/sqlite`-Code. `degraded_alerts` wird
-  bei 6A nicht gebraucht; bei 6B käme es in dieselbe Datei.
-- Die Speicherschnittstelle `store.Metrics` wird dafür aufgeteilt: Replikationsmethoden (`StreamPositions`,
-  `AdvanceStreamPosition`, `HeartbeatsAfter`, `LastSeq`) in eine eigene Schnittstelle `store.Replicated`, die nur
-  `embedded` erfüllt.
+- Heartbeats, series, latency minutes, rollups, watermarks and purge markers lie together in PostgreSQL. Replication
+  and anti-entropy are dropped.
+- `heartbeats` is partitioned **from the start** by `ts_ms` by day (declarative, without `pg_partman`). A later
+  conversion would otherwise require copying the largest table.
+    - Primary key `(node_id, incarnation, seq, ts_ms)`. A heartbeat always carries the same `ts_ms`, so
+      `ON CONFLICT DO NOTHING` remains idempotent.
+    - A leader job creates partitions 3 days in advance. Retention removes entire partitions beyond the raw-data retention and
+      deletes row by row only in the edge partition.
+    - `latency_minutes` and `uptime_rollups` remain unpartitioned (compact schema from ADR 0016, `series_id BIGINT`,
+      now cluster-wide instead of node-local).
+- Rollups, compaction, retention and purge run **only on the leader** and write with epoch checks. FA-UPT-03
+  (same uptime on all voters) is thereby trivially fulfilled.
+- The waiting condition from AP-2.4 ("only after full replication, at most 1 h") becomes: only once all nodes
+  with presence have emptied their spool up to the end of the bucket (`node_presence.flushed_until_ms`), at most 1 h.
+- Only `spool.db` (5B) remains locally, an SQLite file with the existing `store/sqlite` code. `degraded_alerts` is
+  not needed with 6A; with 6B it would go into the same file.
+- The storage interface `store.Metrics` is split for this: replication methods (`StreamPositions`,
+  `AdvanceStreamPosition`, `HeartbeatsAfter`, `LastSeq`) move into a separate interface `store.Replicated`, which only
+  `embedded` fulfills.
 
-**7. Degraded-Modus (6A) – offene Frage 2.**
+**7. Degraded mode (6A) – open question 2.**
 
-- Im Modus `postgres` gilt ein Node als degraded, wenn er seit `DEGRADED_AFTER` weder eine gültige Lease lesen noch die
-  Datenbank erreichen kann.
-- Er misst weiter, puffert im Spool, meldet `degraded` in `/health`, Prometheus und Cluster-Ansicht und versendet
-  **keine** Monitor-Alerts.
-- Nach der Rückkehr greift die Nachbewertung der Lücke (ADR 0024 Punkt 7, ADR 0033) unverändert, weil sie nur
-  `last_issued_at` und die Heartbeats braucht.
-- Die Dokumentation stellt klar: Im Modus `postgres` ersetzt die HA der Datenbank das Voter-Quorum. Ein einzelner
-  Datenbankserver ist ein Single Point of Failure.
+- In `postgres` mode a node counts as degraded if, since `DEGRADED_AFTER`, it can neither read a valid lease nor reach
+  the database.
+- It continues to measure, buffers in the spool, reports `degraded` in `/health`, Prometheus and the cluster view, and sends
+  **no** monitor alerts.
+- After the return, the re-evaluation of the gap (ADR 0024 point 7, ADR 0033) applies unchanged, because it only needs
+  `last_issued_at` and the heartbeats.
+- The documentation makes clear: in `postgres` mode the database's HA replaces the voter quorum. A single
+  database server is a single point of failure.
 
-**8. Abfrageschicht und Migrationen.**
+**8. Query layer and migrations.**
 
-- `internal/store/postgres` mit eigenem `queries/state.sql` und `queries/metrics.sql` und sqlc `engine: postgresql`,
-  `sql_package: pgx/v5` in derselben `sqlc.yaml`.
-- Eine eigene Migrationsreihe je Engine, für Postgres in **einer** Reihe (`migrations/postgres/`), weil es nur eine
-  Datenbank gibt. Die Basis-Migration bildet den Stand der 18 + 6 SQLite-Migrationen in einem Schritt ab; ab dann gilt
-  Expand/Contract (NFA-MNT-04).
-- **Gegen Auseinanderlaufen (PF-35):** Ein Prüfskript in `make generate-check` vergleicht die `-- name:`-Liste beider
-  Engines; jede Query braucht ihr Gegenstück oder eine Begründung in einer Ausnahmeliste.
-- **Portabilitätsregeln** (ergänzen ADR 0004):
-    - Text-Schlüssel mit `COLLATE "C"`
-    - Suche mit `ILIKE` und Escaping von `%`/`_`
-    - `GREATEST` statt `MAX(a, b)`
-    - `= ANY($n::text[])` statt `sqlc.slice`
-    - `BYTEA` statt `BLOB`
-    - Zeitstempel `BIGINT` ms, Booleans `INTEGER` mit `CHECK (x IN (0, 1))`
-    - JSON in gemeinsamen Pfaden als `TEXT`
-- goose mit `goose.DialectPostgres` über `pgx/v5/stdlib` und `lock.NewPostgresTableLocker`, damit parallel startende
-  Voter nur einmal migrieren, auch hinter PgBouncer.
-- Ein älteres Binary muss gegen ein neueres, nur erweitertes Schema starten (Rolling Update, NFA-PORT-04); das wird
-  getestet. Ein Binary verweigert den Start, wenn das Schema eine Contract-Migration enthält, die es nicht kennt
-  (Markierung in `cluster_meta.min_binary_version`).
+- `internal/store/postgres` with its own `queries/state.sql` and `queries/metrics.sql` and sqlc `engine: postgresql`,
+  `sql_package: pgx/v5` in the same `sqlc.yaml`.
+- A separate migration series per engine; for Postgres in **one** series (`migrations/postgres/`), because there is only one
+  database. The base migration maps the state of the 18 + 6 SQLite migrations in one step; from then on
+  expand/contract applies (NFA-MNT-04).
+- **Against divergence (PF-35):** A check script in `make generate-check` compares the `-- name:` list of both
+  engines; every query needs its counterpart or a justification in an exception list.
+- **Portability rules** (supplement ADR 0004):
+    - Text keys with `COLLATE "C"`
+    - Search with `ILIKE` and escaping of `%`/`_`
+    - `GREATEST` instead of `MAX(a, b)`
+    - `= ANY($n::text[])` instead of `sqlc.slice`
+    - `BYTEA` instead of `BLOB`
+    - Timestamps `BIGINT` ms, booleans `INTEGER` with `CHECK (x IN (0, 1))`
+    - JSON in shared paths as `TEXT`
+- goose with `goose.DialectPostgres` via `pgx/v5/stdlib` and `lock.NewPostgresTableLocker`, so that voters starting in parallel
+  migrate only once, also behind PgBouncer.
+- An older binary must start against a newer, only extended schema (rolling update, NFA-PORT-04); this is
+  tested. A binary refuses to start if the schema contains a contract migration it does not know
+  (marker in `cluster_meta.min_binary_version`).
 
-**9. Treiber und Pool.**
+**9. Driver and pool.**
 
-- `github.com/jackc/pgx/v5` (MIT), aktuelle v5-Version beim Einbau; `pgxpool` für die Anwendung, `stdlib` nur für goose.
-- Poolgröße konfigurierbar (`DATABASE_MAX_CONNS`, Standard 10).
-- Alle Anweisungen sind mit PgBouncer im Transaction-Pooling verträglich: keine Session-Sperren, keine `SET` ohne
-  `LOCAL`, keine serverseitigen Prepared Statements über Transaktionen hinweg (`default_query_exec_mode` konfigurierbar,
-  Standard `cache_describe`).
+- `github.com/jackc/pgx/v5` (MIT), current v5 version at the time of integration; `pgxpool` for the application, `stdlib` only for goose.
+- Pool size configurable (`DATABASE_MAX_CONNS`, default 10).
+- All statements are compatible with PgBouncer in transaction pooling mode: no session locks, no `SET` without
+  `LOCAL`, no server-side prepared statements across transactions (`default_query_exec_mode` configurable,
+  default `cache_describe`).
 
-**10. Sicherheit** (vom Hauptagenten umzusetzen).
+**10. Security** (to be implemented by the main agent).
 
-- `DATABASE_URL` ist ein Geheimnis:
-    - `DATABASE_URL_FILE` wird unterstützt.
-    - Das Passwort wird in Logs, Fehlermeldungen, `/health` und Admin-API maskiert.
-    - Bei `sslmode` < `verify-full` zu einem Nicht-Loopback-Host gibt es beim Start eine Warnung;
-      `DATABASE_TLS_REQUIRED=true` macht daraus einen Abbruch.
-- Geheimnisse in der Datenbank bleiben wie in SQLite verschlüsselt bzw. gehasht (ADR 0011, 0015). Wer Datenbankzugriff
-  hat, sieht keine Klartext-Geheimnisse, solange er den Master-Key nicht hat. Der Master-Key bleibt außerhalb der
-  Datenbank.
-- **Mandantentrennung:** Jede Query trägt die Tenant-ID wie in SQLite. `storetest` mit allen Isolationstests läuft gegen
-  beide Engines und ist Merge-Bedingung. Row-Level-Security ist **nicht** Teil dieses ADR (offene Frage 4).
-- **Node-Identität:** Join-Token, CSR und mTLS bleiben (Probes, `GetStatus`, Uhrvergleich). Ein gesperrter Node verliert
-  damit sein Zertifikat, **nicht** aber den Datenbankzugang. Die Betriebsdoku verlangt deshalb Datenbank-Zugangsdaten je
-  Node bzw. deren Rotation beim Sperren.
+- `DATABASE_URL` is a secret:
+    - `DATABASE_URL_FILE` is supported.
+    - The password is masked in logs, error messages, `/health` and the admin API.
+    - With `sslmode` below `verify-full` to a non-loopback host there is a warning at startup;
+      `DATABASE_TLS_REQUIRED=true` turns this into an abort.
+- Secrets in the database remain encrypted or hashed as in SQLite (ADR 0011, 0015). Whoever has database access
+  sees no cleartext secrets as long as they do not have the master key. The master key remains outside the database.
+- **Tenant separation:** Every query carries the tenant ID as in SQLite. `storetest` with all isolation tests runs against
+  both engines and is a merge condition. Row-level security is **not** part of this ADR (open question 4).
+- **Node identity:** Join token, CSR and mTLS remain (probes, `GetStatus`, clock comparison). A blocked node thereby loses
+  its certificate, but **not** its database access. The operating documentation therefore requires database credentials per
+  node, or their rotation when blocking.
 
-**11. Wechsel des Backends.**
+**11. Change of backend.**
 
-- Nur offline, über Export/Import aus AP-5.5 (Z-S-04).
-- `embedded → postgres`: Cluster stoppen, Export vom Leader (Klasse A vollständig, Klasse B optional),
-  `admin import --target postgres` in eine **leere** Datenbank, Fingerprint-Vergleich von Klasse A, neue Voter mit
-  `postgres` starten. `postgres → embedded` geht analog.
-- Ein Live-Wechsel und ein Mischbetrieb während des Wechsels sind ausgeschlossen. Ohne AP-5.5 ist der Modus `postgres`
-  nur für Neuinstallationen nutzbar.
+- Only offline, via export/import from AP-5.5 (Z-S-04).
+- `embedded → postgres`: stop the cluster, export from the leader (class A complete, class B optional),
+  `admin import --target postgres` into an **empty** database, fingerprint comparison of class A, start new voters with
+  `postgres`. `postgres → embedded` works analogously.
+- A live change and mixed operation during the change are excluded. Without AP-5.5 the `postgres` mode
+  is usable only for new installations.
 
 **12. Tests (7A, testcontainers-go).**
 
-- `github.com/testcontainers/testcontainers-go` (MIT) mit dem Modul `modules/postgres`, nur in Testcode, nie im
-  Produkt-Binary; die Lizenzprüfung (ADR 0010) deckt den Abhängigkeitsbaum ab.
-- Ein Container je Testpaket (`TestMain`), ein eigenes Schema je Test; Images `postgres:16` und `postgres:18`, per
-  Digest gepinnt, als Matrix.
-- Ohne Docker- bzw. Podman-Socket werden die Tests lokal übersprungen; bei `CI=true` schlagen sie fehl, statt zu
-  überspringen.
-- `storetest.RunState`/`RunMetrics` laufen gegen beide Engines.
-- Zusätzlich:
-    - Lease-Tests: Erwerb, Verlängerung, Ablauf, Selbstabsetzung, Fencing eines pausierten Halters, Shutdown-Übergabe
-    - Clustertest mit 3 Votern über eine Datenbank: Leader hart beenden → neuer Leader < 10 s, genau ein Alert je
-      Übergang (AS-03 sinngemäß)
-    - DB-Neustart während Last: kein Heartbeat verloren (Spool)
-    - Test mit PgBouncer im Transaction-Pooling (Compose unter `deploy/postgres-dev/`)
+- `github.com/testcontainers/testcontainers-go` (MIT) with the module `modules/postgres`, only in test code, never in the
+  product binary; the license check (ADR 0010) covers the dependency tree.
+- One container per test package (`TestMain`), one schema per test; images `postgres:16` and `postgres:18`, pinned by
+  digest, as a matrix.
+- Without a Docker or Podman socket the tests are skipped locally; with `CI=true` they fail instead of
+  being skipped.
+- `storetest.RunState`/`RunMetrics` run against both engines.
+- In addition:
+    - Lease tests: acquisition, renewal, expiry, self-demotion, fencing of a paused holder, shutdown handover
+    - Cluster test with 3 voters over one database: kill the leader hard → new leader < 10 s, exactly one alert per
+      transition (AS-03 analogously)
+    - DB restart during load: no heartbeat lost (spool)
+    - Test with PgBouncer in transaction pooling mode (Compose under `deploy/postgres-dev/`)
 
-**Stufen.**
+**Stages.**
 
-- **Stufe 1** (AP-5.4): Punkte 1–6 und 8–10, Spool, 6A, Tests, Compose-Beispiel, Betriebsdoku.
-- **Stufe 2** (nach AP-5.5): Import/Export-Wechsel (11).
-- Spätere Erweiterungen, jeweils mit eigenem ADR, falls gewünscht: Option 6B, `NOTIFY` als Weckruf, RLS.
+- **Stage 1** (AP-5.4): Points 1–6 and 8–10, spool, 6A, tests, Compose example, operating documentation.
+- **Stage 2** (after AP-5.5): Import/export change (11).
+- Later extensions, each with its own ADR if desired: Option 6B, `NOTIFY` as wake-up call, RLS.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Konzept 6.3 wird umgesetzt, ohne die Fachlogik zu duplizieren: `applyPayload` und die Leader-Jobs bleiben eine
-      Implementierung.
-    - Voter im Modus `postgres` sind nahezu zustandslos; ein Voter allein reicht für volle Funktion, solange die
-      Datenbank erreichbar ist.
-    - Lease und Fencing hängen nicht von Node-Uhren und Pooling-Modus ab; das Failover ist über die TTL steuerbar.
-    - Die gemeinsame Suite deckt beide Engines ab; das Prüfskript macht fehlende Gegenstücke sichtbar.
-    - Rollups und Uptime sind im Modus `postgres` clusterweit identisch, und große Installationen bekommen
-      Partitionierung und eine Datenbank, die der Betreiber skaliert.
-- **Negativ / Risiken:**
-    - **Umfang:** Etwa 930 Zeilen SQL portieren, eine zweite Implementierung mit rund 130 Methoden, eine neue
-      Koordinationsschicht mit Umbau von `main` und `clusterhost`, Lease, Feed, Spool, Partitionen, CI-Job. Das
-      entspricht grob dem Umfang von P2 (Schätzung im Umsetzungsplan: 20–28 Arbeitstage). R-03 (doppelte Backends binden
-      Kapazität) tritt ein.
-    - Zwei Klasse-A-Schreibpfade (Raft-FSM und `pgcoord`) müssen dieselben Seiteneffekte erzeugen (Audit, Dedup,
-      Ereignisse). Abhilfe ist ein gemeinsamer Tabellentest „Befehl → Zustand“ gegen beide Pfade.
-    - Im Modus `postgres` gibt es bei einem DB-Ausfall keine Monitor-Alerts (6A); das ist eine bewusste Abweichung von
-      E8 und muss im Pflichtenheft vermerkt werden.
-    - Die globale Transaktionssperre begrenzt den Klasse-A-Durchsatz; bei sehr vielen Statuswechseln je Sekunde wäre das
-      neu zu bewerten (Messung im Lasttest).
-    - Ein gesperrter Node behält seinen Datenbankzugang, bis der Betreiber die Zugangsdaten wechselt.
-    - Partitionsverwaltung ist eigener Code; ein Fehler dort kann Inserts blockieren. Abhilfe: Default-Partition plus
-      Systemalert `partition_missing`.
-    - Der Modus `postgres` verdoppelt die Testmatrix (Unit, Integration, Cluster) dauerhaft.
-- **Folgearbeiten:**
-    - Pflichtenheft:
-        - FA-ALR-10 und FA-UPT-03 mit Vermerk zum Modus `postgres`
-        - neue Konfiguration `LEASE_TTL`, `DATABASE_URL_FILE`, `DATABASE_SCHEMA`, `DATABASE_MAX_CONNS`,
+- **Positive:**
+    - Concept 6.3 is implemented without duplicating the domain logic: `applyPayload` and the leader jobs remain one implementation.
+    - Voters in `postgres` mode are nearly stateless; a single voter is enough for full functionality as long as the
+      database is reachable.
+    - Lease and fencing do not depend on node clocks or pooling mode; failover is controllable via the TTL.
+    - The shared suite covers both engines; the check script makes missing counterparts visible.
+    - Rollups and uptime are cluster-wide identical in `postgres` mode, and large installations get
+      partitioning and a database that the operator scales.
+- **Negative / risks:**
+    - **Scope:** Porting about 930 lines of SQL, a second implementation with about 130 methods, a new coordination layer with rework of `main` and `clusterhost`, lease, feed, spool, partitions, CI job. This roughly corresponds to the scope of P2 (estimate in the implementation plan: 20–28 working days). R-03 (duplicate backends tie up capacity) occurs.
+    - Two class A write paths (Raft FSM and `pgcoord`) must produce the same side effects (audit, deduplication,
+      events). The remedy is a shared table test "command → state" against both paths.
+    - In `postgres` mode there are no monitor alerts during a DB outage (6A); this is a deliberate deviation from
+      E8 and must be noted in the requirements specification.
+    - The global transaction lock limits class A throughput; with very many status changes per second this would
+      need to be reassessed (measurement in the load test).
+    - A blocked node keeps its database access until the operator changes the credentials.
+    - Partition management is custom code; an error there can block inserts. Remedy: default partition plus
+      system alert `partition_missing`.
+    - The `postgres` mode permanently doubles the test matrix (unit, integration, cluster).
+- **Follow-up work:**
+    - Requirements specification:
+        - FA-ALR-10 and FA-UPT-03 with a note on the `postgres` mode
+        - new configuration `LEASE_TTL`, `DATABASE_URL_FILE`, `DATABASE_SCHEMA`, `DATABASE_MAX_CONNS`,
           `DATABASE_TLS_REQUIRED`
-        - ggf. Verschiebung von Z-S-01/NFA-PORT-03 (offene Frage 1)
-    - ADR 0004 und 0025 erhalten einen Hinweis „ergänzt durch 0037“.
-    - Betriebsdoku `docs/operations/postgres.md`: HA-Anforderung, PgBouncer, Zugangsdaten je Node, Backup über
-      PostgreSQL-Mittel.
-    - Compose-Beispiel `deploy/compose/postgres/`.
-    - Systemalerts `database_unreachable` und `partition_missing`; Metriken für Lease-Epoche, Spool-Größe und
-      Feed-Rückstand.
+        - possibly postponement of Z-S-01/NFA-PORT-03 (open question 1)
+    - ADR 0004 and 0025 receive a note "supplemented by 0037".
+    - Operating documentation `docs/operations/postgres.md`: HA requirement, PgBouncer, credentials per node, backup via PostgreSQL tools.
+    - Compose example `deploy/compose/postgres/`.
+    - System alerts `database_unreachable` and `partition_missing`; metrics for lease epoch, spool size and
+      feed backlog.
 
-**Offene Fragen an Projektinhaber:**
+**Open questions for the project owner:**
 
-1. **Umfang/Release:** Z-S-01 ist ein *Soll*-Kriterium, NFA-PORT-03 verlangt Postgres aber als *Muss* in P5. Soll Stufe
-   1 in Release 1.0 (P5 wird dann deutlich länger), oder wird das PostgreSQL-Backend auf 1.1 verschoben und NFA-PORT-03
-   für 1.0 auf „Schnittstelle + Suite vorbereitet“ geändert? Empfehlung im Umsetzungsplan: verschieben, in P5 nur die
-   Vorarbeiten (Koordinations-Schnittstelle, Aufteilung `store.Replicated`, Prüfskript).
-2. **Degraded im Modus `postgres`:** Ist 6A (kein Versand bei DB-Ausfall, nur Erkennung und Nachbewertung) akzeptabel,
-   oder muss E8 auch hier gelten (6B, deutlich mehr Umfang)?
-3. **Option 1B (Hybrid)** als kleinerer Zwischenschritt für Installationen, die nur das Mengenproblem haben – gewünscht
-   oder bewusst nicht?
-4. **Row-Level-Security** als zweite Verteidigungslinie der Mandantentrennung: später als eigener ADR, oder schon in
-   Stufe 1?
-5. **Unterstützte Versionen:** PostgreSQL 16 bis 18 in der CI-Matrix, PgBouncer im Transaction-Pooling offiziell
-   unterstützt – einverstanden?
-6. **Backend-Wechsel:** Reicht der Offline-Wechsel über Export/Import (mit Ausfallzeit), und soll der Rückweg
-   `postgres → embedded` ebenfalls unterstützt und getestet werden?
+1. **Scope/release:** Z-S-01 is a *should* criterion, but NFA-PORT-03 requires Postgres as a *must* in P5. Should stage
+   1 go into Release 1.0 (P5 then becomes significantly longer), or is the PostgreSQL backend postponed to 1.1 and NFA-PORT-03
+   changed for 1.0 to "interface + suite prepared"? Recommendation in the implementation plan: postpone, in P5 only the
+   preparatory work (coordination interface, split of `store.Replicated`, check script).
+2. **Degraded in `postgres` mode:** Is 6A (no dispatch on DB outage, only detection and re-evaluation) acceptable,
+   or must E8 apply here too (6B, considerably more scope)?
+3. **Option 1B (hybrid)** as a smaller intermediate step for installations that only have the volume problem – wanted or deliberately not?
+4. **Row-level security** as a second line of defense for tenant separation: as a separate ADR later, or already in
+   stage 1?
+5. **Supported versions:** PostgreSQL 16 to 18 in the CI matrix, PgBouncer in transaction pooling officially
+   supported – agreed?
+6. **Backend change:** Is the offline change via export/import (with downtime) sufficient, and should the return path `postgres → embedded` also be supported and tested?
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date      | Status   | By  | Note |
 |------------|----------|--------|-----------|
 | 2026-11-19 | Proposed | Claude |           |
-| 2026-11-20 | Accepted | Projektinhaber | im Chat; Tests auf 7A (testcontainers-go) geändert; offene Fragen wie vorgeschlagen (Stufe 1 nach Release 1.0) |
+| 2026-11-20 | Accepted | Project owner | in chat; tests changed to 7A (testcontainers-go); open questions adopted as proposed (stage 1 after Release 1.0) |

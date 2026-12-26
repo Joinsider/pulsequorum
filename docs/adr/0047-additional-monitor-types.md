@@ -1,125 +1,122 @@
-# ADR 0047: Weitere Monitortypen in Stufen
+# ADR 0047: Additional Monitor Types in Stages
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
 | **Status**      | Accepted                                                    |
-| **Datum**       | 2026-12-26                                                  |
-| **Entscheider** | Projektinhaber                                              |
-| **Bezug**       | Z-K-02, FA-CHK-01/03/04/14, AP-6.3, ADR 0017, ADR 0030, ADR 0042, ADR 0044 |
+| **Date**        | 2026-12-26                                                  |
+| **Decider**     | Project owner                                               |
+| **References**  | Z-K-02, FA-CHK-01/03/04/14, AP-6.3, ADR 0017, ADR 0030, ADR 0042, ADR 0044 |
 
-## Kontext
+## Context
 
-AP-6.3 nennt Zertifikats- und Domain-Ablauf, gRPC-Health, SMTP/IMAP, Datenbanken und MQTT. Die Typen unterscheiden
-sich stark in Nutzen, Aufwand und Risiko. Ein gemeinsames Arbeitspaket wäre zu groß, um es sinnvoll zu prüfen.
+AP-6.3 names certificate and domain expiry, gRPC health, SMTP/IMAP, databases, and MQTT. The types differ
+strongly in benefit, effort, and risk. A single work package would be too large to review sensibly.
 
-Vorhanden sind: HTTP warnt vor ablaufenden Zertifikaten (DEGRADED). TCP mit TLS zeigt das Ablaufdatum an, warnt aber
-nicht. Jede Verbindung läuft über den zentralen Dialer mit SSRF-Schutz (FA-CHK-04).
+Available today: HTTP warns about expiring certificates (DEGRADED). TCP with TLS shows the expiry date but does not warn.
+Every connection runs through the central dialer with SSRF protection (FA-CHK-04).
 
-Ergebnisse der Recherche vom 2026-12-26:
+Research results of 2026-12-26:
 
-- **RDAP** ist der maschinenlesbare Nachfolger von WHOIS. Im Verzeichnis der IANA fehlen `.de`, `.eu`, `.at`, `.ch` und
-  `.io`. Für diese Endungen bleibt WHOIS mit Freitext je Registry.
-- `google.golang.org/grpc` ist direkt eingebunden und enthält das Health-Protokoll.
-- Bibliotheken: `pgx` (MIT), `go-sql-driver/mysql` (MPL-2.0), `go-redis` (BSD-2-Clause), `go-imap` (MIT).
-  Bei `paho.golang` (MQTT, heute indirekt eingebunden) erkennt GitHub keine eindeutige Lizenz.
+- **RDAP** is the machine-readable successor of WHOIS. The IANA directory lacks `.de`, `.eu`, `.at`, `.ch`, and
+  `.io`. For these TLDs, WHOIS remains with free text per registry.
+- `google.golang.org/grpc` is directly included and contains the health protocol.
+- Libraries: `pgx` (MIT), `go-sql-driver/mysql` (MPL-2.0), `go-redis` (BSD-2-Clause), `go-imap` (MIT).
+  For `paho.golang` (MQTT, currently included indirectly), GitHub detects no unambiguous license.
 
-## Optionen
+## Options
 
-### Frage 1: Zuschnitt
+### Question 1: Scope
 
-**1A Alle Typen in einem Arbeitspaket**
+**1A All types in one work package**
 
-- Vorteile: Eine Freigabe.
-- Nachteile: Viele neue Abhängigkeiten auf einmal; der einfache Teil wartet auf den schwierigen.
+- Pros: One approval.
+- Cons: Many new dependencies at once; the simple part waits for the difficult one.
 
-**1B Stufen nach Nutzen und Risiko**
+**1B Stages by benefit and risk**
 
-- Vorteile: Stufe 1 kommt ohne neue Abhängigkeit aus.
-- Nachteile: AP-6.3 bleibt länger offen.
+- Pros: Stage 1 needs no new dependency.
+- Cons: AP-6.3 remains open longer.
 
-### Frage 2: Zertifikatsablauf
+### Question 2: Certificate expiry
 
-**2A TCP-Typ um eine Ablaufwarnung erweitern**
+**2A Extend the TCP type with an expiry warning**
 
-- Vorteile: Kein neuer Typ; gleiche Regel wie bei HTTP.
-- Nachteile: Dienste mit STARTTLS (SMTP, IMAP) sind nicht erreichbar.
+- Pros: No new type; same rule as for HTTP.
+- Cons: Services with STARTTLS (SMTP, IMAP) are not reachable.
 
-**2B Eigener Typ `certificate`**
+**2B Dedicated type `certificate`**
 
-- Vorteile: Leicht zu finden.
-- Nachteile: Macht fast dasselbe wie TCP mit TLS.
+- Pros: Easy to find.
+- Cons: Does almost the same as TCP with TLS.
 
-### Frage 3: Mailserver
+### Question 3: Mail server
 
-**3A Nur Begrüßung und STARTTLS, ohne Anmeldung**
+**3A Only greeting and STARTTLS, without login**
 
-- Vorteile: Keine Zugangsdaten, mit der Standardbibliothek machbar.
-- Nachteile: Eine defekte Anmeldung bleibt unbemerkt.
+- Pros: No credentials, feasible with the standard library.
+- Cons: A broken login goes unnoticed.
 
-**3B Mit Anmeldung**
+**3B With login**
 
-- Vorteile: Prüft mehr.
-- Nachteile: Echte Postfach-Zugangsdaten auf jedem prüfenden Node; Sperren durch häufige Anmeldungen.
+- Pros: Checks more.
+- Cons: Real mailbox credentials on every checking node; lockouts caused by frequent logins.
 
-### Frage 4: Domain-Ablauf
+### Question 4: Domain expiry
 
-**4A Nur RDAP**
+**4A RDAP only**
 
-- Vorteile: Klares Format.
-- Nachteile: Deckt `.de` und weitere europäische Endungen nicht ab.
+- Pros: Clear format.
+- Cons: Does not cover `.de` and other European TLDs.
 
-**4B RDAP und WHOIS**
+**4B RDAP and WHOIS**
 
-- Vorteile: Mehr Endungen.
-- Nachteile: Ein Parser je Registry, der jederzeit brechen kann. Nicht jede Registry nennt ein Ablaufdatum.
+- Pros: More TLDs.
+- Cons: One parser per registry that can break at any time. Not every registry publishes an expiry date.
 
-**4C Zurückstellen**
+**4C Defer**
 
-- Vorteile: Kein halb nutzbarer Typ.
-- Nachteile: Der Wunsch aus Z-K-02 bleibt offen.
+- Pros: No half-usable type.
+- Cons: The wish from Z-K-02 remains open.
 
-## Entscheidung
+## Decision
 
-Vorgeschlagen: **1B, 2A, 3A, 4C**.
+Proposed: **1B, 2A, 3A, 4C**.
 
-| Stufe | Inhalt | Neue Abhängigkeit |
+| Stage | Content | New dependency |
 |-------|--------|-------------------|
-| 1 | TCP: `tlsExpiryWarningDays`; neuer Typ `grpc`; neuer Typ `mail` | keine |
-| 2 | Datenbanken: PostgreSQL, MySQL/MariaDB, Redis; MQTT | je Typ, mit Nachtrag in diesem ADR |
-| offen | Domain-Ablauf | – |
+| 1 | TCP: `tlsExpiryWarningDays`; new type `grpc`; new type `mail` | none |
+| 2 | Databases: PostgreSQL, MySQL/MariaDB, Redis; MQTT | per type, with addendum in this ADR |
+| open | Domain expiry | – |
 
-1. **TCP.** `tlsExpiryWarningDays` wie bei HTTP. Ohne Angabe gibt es keine Warnung, damit bestehende Monitore durch das
-   Update nicht auf DEGRADED wechseln. Bei neuen Monitoren schlägt der Editor 14 Tage vor.
-2. **`grpc`.** Ruft `grpc.health.v1.Health/Check` auf, optional mit Dienstname. `SERVING` ist UP; jeder andere Zustand
-   ist DOWN mit der Klasse `assertion`. TLS ist Standard. Je Prüfung entsteht eine frische Verbindung über den zentralen
-   Dialer. Proxy-Variablen und Service-Config per DNS sind abgeschaltet.
-3. **`mail`.** Protokoll `smtp` oder `imap`, Verschlüsselung `none`, `starttls` oder `tls`. Geprüft werden Begrüßung,
-   STARTTLS und Zertifikat samt Ablaufwarnung. Es wird weder angemeldet noch eine Nachricht verschickt.
-4. **Eingelesene Daten sind begrenzt** (Antwortzeile, Zeilenzahl, Nachrichtengröße). Antworttexte des Ziels werden vor
-   der Übernahme in die Meldung gekürzt und von Steuerzeichen befreit.
-5. **Gemischte Versionen.** Neue Typen und das neue TCP-Feld sind je an eine Node-Capability gebunden, wie in ADR 0042.
-   Ältere Voter und Probes erhalten solche Monitore nicht.
-6. **Stufe 2** prüft nur Verbindung, Anmeldung und einen Ping. Eigene SQL-Abfragen sind ausgeschlossen, weil sie Daten
-   ändern oder auslesen könnten. Zugangsdaten sind `writeOnly` und damit verschlüsselt und maskiert.
+1. **TCP.** `tlsExpiryWarningDays` as with HTTP. Without a value there is no warning, so that existing monitors do not switch to DEGRADED through the update. For new monitors, the editor suggests 14 days.
+2. **`grpc`.** Calls `grpc.health.v1.Health/Check`, optionally with a service name. `SERVING` is UP; any other state
+   is DOWN with class `assertion`. TLS is the default. Each check creates a fresh connection via the central
+   dialer. Proxy variables and service config via DNS are disabled.
+3. **`mail`.** Protocol `smtp` or `imap`, encryption `none`, `starttls`, or `tls`. Checked are the greeting,
+   STARTTLS, and certificate including expiry warning. Neither logs in nor sends a message.
+4. **Read data is limited** (response line, line count, message size). Response texts from the target are shortened and freed from control characters before being included in the message.
+5. **Mixed versions.** New types and the new TCP field are each bound to a node capability, as in ADR 0042.
+   Older voters and probes do not receive such monitors.
+6. **Stage 2** checks only connection, login, and a ping. Custom SQL queries are excluded, because they could change or read out data. Credentials are `writeOnly` and therefore encrypted and masked.
 
-### Offene Fragen an den Projektinhaber
+### Open Questions for the Project Owner
 
-- **F1:** Ist die Reihenfolge richtig, oder sind Datenbanken wichtiger als gRPC und Mail?
-- **F2:** Domain-Ablauf zurückstellen (Vorschlag) oder nur mit RDAP anbieten, also ohne `.de`?
-- **F3:** Reicht der Mail-Check ohne Anmeldung (Vorschlag)?
+- **F1:** Is the order right, or are databases more important than gRPC and mail?
+- **F2:** Defer domain expiry (proposal), or offer it only with RDAP, i.e., without `.de`?
+- **F3:** Is the mail check without login sufficient (proposal)?
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Stufe 1 deckt Zertifikate auf beliebigen Ports, gRPC und Mailserver ohne neue Abhängigkeit ab. Schema,
-  Befehle und Backup-Format bleiben unverändert, weil die Konfiguration als JSON gespeichert wird.
-- Negativ / Risiken: Drei Stellen für TLS-Prüfung (HTTP, TCP, Mail). Die Zertifikatsprüfung wird deshalb zuerst in eine
-  gemeinsame Hilfsfunktion gezogen. Mailserver mit Greylisting oder Verbindungslimits können häufige Prüfungen abweisen.
-- Folgearbeiten: Hauptagent: gemeinsame TLS-Prüfung, Dialer-Anbindung von gRPC, Schutz vor Umgehung des SSRF-Schutzes.
-  Haiku-Agenten: Checker, Tests, Übersetzungen, Doku.
+- Positive: Stage 1 covers certificates on arbitrary ports, gRPC, and mail servers without a new dependency. Schema,
+  commands, and backup format remain unchanged, because the configuration is stored as JSON.
+- Negative / risks: Three places for TLS checks (HTTP, TCP, mail). The certificate check is therefore first moved into a
+  shared helper function. Mail servers with greylisting or connection limits may reject frequent checks.
+- Follow-up work: Main agent: shared TLS check, dialer binding for gRPC, protection against bypassing the SSRF protection.
+  Haiku agents: checkers, tests, translations, docs.
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date       | Status   | By     | Note |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
-| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |
+| 2026-12-26 | Accepted | Project owner | in chat; open questions as proposed |

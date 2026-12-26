@@ -1,72 +1,71 @@
-# ADR 0008: Lokale Authentifizierung und Token-Handling in der SPA
+# ADR 0008: Local authentication and token handling in the SPA
 
 |                 |                                                                                  |
 |-----------------|----------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                         |
-| **Datum**       | 2026-10-19                                                                       |
-| **Entscheider** | Projektinhaber                                                                         |
-| **Bezug**       | FA-AUTH-01..04, FA-AUTH-09, FA-AUTH-11, NFA-SEC-03/04, PF-32..34, O-04, E13, E15 |
+| **Date**        | 2026-10-19                                                                       |
+| **Decider**     | Project owner                                                                         |
+| **References**  | FA-AUTH-01..04, FA-AUTH-09, FA-AUTH-11, NFA-SEC-03/04, PF-32..34, O-04, E13, E15 |
 
-## Kontext
+## Context
 
-Im Modus `local` stellt der Cluster selbst Tokens aus. Die SPA spricht beliebige Voter an und wechselt bei Fehlern
-(Client-Failover). Cookies sind an Hosts gebunden und überleben einen Wechsel des Voters nur bei gemeinsamer
-Parent-Domain; Tokens in `localStorage` sind XSS-anfällig. WebSockets erlauben im Browser keinen `Authorization`-Header.
+In mode `local`, the cluster itself issues tokens. The SPA contacts any voter and switches on errors
+(client failover). Cookies are bound to hosts and survive a change of voter only with a shared
+parent domain; tokens in `localStorage` are vulnerable to XSS. WebSockets do not allow an `Authorization` header in the browser.
 
-## Optionen (Refresh-Strategie)
+## Options (refresh strategy)
 
-### Option A: Access-Token im Speicher, Refresh-Token als HttpOnly-Cookie mit konfigurierbarer Cookie-Domain
+### Option A: Access token in memory, refresh token as HttpOnly cookie with configurable cookie domain
 
-- Access-Token (Bearer) funktioniert gegenüber allen Votern. Refresh-Cookie
-  (`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`) gilt für die konfigurierte Domain (z.B. `example.com` bei
-  `mon1/mon2/mon3.example.com`) – damit kann jeder Voter refreshen. Ohne gemeinsame Domain: Host-Cookie, nach Failover
-  ist ein Refresh nur beim ursprünglichen Voter möglich, sonst neuer Login nach Ablauf des Access-Tokens.
-- Vorteile: Kein Token in JavaScript-zugänglichem Speicher außer dem kurzlebigen Access-Token; Reload ohne Neu-Login.
-- Nachteile: Externes Hosting auf fremder Domain (Cloudflare Pages) wäre Cross-Site → Third-Party-Cookies, in Browsern
-  zunehmend blockiert. Lösung dort: SPA unter eigener Subdomain derselben Site (z.B. `status.example.com`).
+- Access token (bearer) works against all voters. Refresh cookie
+  (`HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`) applies to the configured domain (e.g. `example.com` for
+  `mon1/mon2/mon3.example.com`) – so every voter can refresh. Without a shared domain: host cookie; after failover a
+  refresh is only possible at the original voter, otherwise a new login is required after the access token expires.
+- Pros: No token in JavaScript-accessible storage except the short-lived access token; reload without re-login.
+- Cons: External hosting on a foreign domain (Cloudflare Pages) would be cross-site → third-party cookies, which
+  browsers increasingly block. Solution there: SPA under its own subdomain of the same site (e.g. `status.example.com`).
 
-### Option B: Refresh-Token in `sessionStorage`
+### Option B: Refresh token in `sessionStorage`
 
-- Vorteile: Failover überall möglich.
-- Nachteile: XSS kann Refresh-Token stehlen (OWASP rät ab).
+- Pros: Failover possible everywhere.
+- Cons: XSS can steal the refresh token (OWASP advises against it).
 
-### Option C: Nur Access-Token im Speicher, kein Refresh
+### Option C: Access token in memory only, no refresh
 
-- Nachteile: Neu-Login bei jedem Reload – schlechte Bedienbarkeit.
+- Cons: Re-login on every reload – poor usability.
 
-## Entscheidung
+## Decision
 
 **Option A.**
 
-- **Passwörter:** Argon2id (`golang.org/x/crypto/argon2`), m=19 MiB, t=2, p=1, 16-Byte-Salt, Parameter im Hash-String
-  gespeichert (PHC-Format) für spätere Anhebung.
-- **Access-Token:** JWT, EdDSA (Ed25519), `kid`, Laufzeit 15 min, Claims `sub`, `tid` (Tenant), `roles`, `iss` =
-  Cluster-ID, `aud` = `pulsequorum`.
-- **Signaturschlüssel:** im Raft-Zustand, privater Teil verschlüsselt (ADR 0011); Rotation alle 30 Tage, alter Schlüssel
-  bleibt 1 Tag zur Verifikation gültig.
-- **Refresh-Token:** opak, 256 Bit, nur Hash gespeichert (Raft), Laufzeit 14 Tage gleitend, Rotation bei jeder Nutzung,
-  Wiederverwendung → Widerruf der Familie (FA-AUTH-03). Refresh-Endpunkt verlangt zusätzlich den Header
-  `X-Requested-With: pulsequorum` (CSRF-Schutz zusätzlich zu `SameSite=Strict`).
-- **Konfiguration:** `AUTH_COOKIE_DOMAIN` (leer = Host-Cookie).
-- **Erst-Einrichtung:** Ohne Nutzer erzeugt der Leader einen einmaligen Setup-Token (Log-Ausgabe, 1 h gültig);
-  `POST /api/v1/auth/setup` legt den ersten `platform-admin` an.
-- **Drosselung:** pro Konto (5 Fehlversuche → progressive Verzögerung bis 15 min) und pro IP; einheitliche
-  Fehlermeldung.
-- **WebSocket:** `POST /api/v1/stream/ticket` liefert ein einmaliges Ticket (30 s), Übergabe als Query-Parameter
-  `ticket`; Verbindung wird bei Ablauf des zugrunde liegenden Access-Tokens nicht sofort getrennt, aber nach Ablauf der
-  Sitzung (Refresh-Familie) geschlossen.
-- Zitadel-Modus (P4) erhält einen eigenen ADR; die SPA-Schnittstelle `AuthService` wird so geschnitten, dass beide Modi
-  dahinter liegen.
+- **Passwords:** Argon2id (`golang.org/x/crypto/argon2`), m=19 MiB, t=2, p=1, 16-byte salt, parameters stored in the hash
+  string (PHC format) for later increases.
+- **Access token:** JWT, EdDSA (Ed25519), `kid`, lifetime 15 min, claims `sub`, `tid` (tenant), `roles`, `iss` =
+  cluster ID, `aud` = `pulsequorum`.
+- **Signing key:** in the Raft state, private part encrypted (ADR 0011); rotation every 30 days, the old key remains
+  valid for verification for 1 day.
+- **Refresh token:** opaque, 256 bits, only the hash is stored (Raft), lifetime 14 days sliding, rotation on every use,
+  reuse → revocation of the family (FA-AUTH-03). The refresh endpoint additionally requires the header
+  `X-Requested-With: pulsequorum` (CSRF protection in addition to `SameSite=Strict`).
+- **Configuration:** `AUTH_COOKIE_DOMAIN` (empty = host cookie).
+- **Initial setup:** without users, the leader creates a one-time setup token (log output, valid for 1 h);
+  `POST /api/v1/auth/setup` creates the first `platform-admin`.
+- **Throttling:** per account (5 failed attempts → progressive delay up to 15 min) and per IP; uniform
+  error message.
+- **WebSocket:** `POST /api/v1/stream/ticket` returns a one-time ticket (30 s), passed as the query parameter
+  `ticket`; the connection is not terminated immediately when the underlying access token expires, but is closed after
+  the session (refresh family) expires.
+- Zitadel mode (P4) gets its own ADR; the SPA interface `AuthService` is designed so that both modes sit behind it.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: OWASP-konform, Failover für den empfohlenen Aufbau (gemeinsame Domain) ohne Neu-Login.
-- Negativ: Externes Hosting nur sinnvoll auf derselben Site; dokumentationspflichtig.
-- Folgearbeiten: Doku „Domains und Cookies“ (P5), Berechtigungsmatrix-Tests (P1).
+- Positive: OWASP-compliant, failover for the recommended setup (shared domain) without re-login.
+- Negative: External hosting only makes sense on the same site; requires documentation.
+- Follow-up work: Documentation "Domains and cookies" (P5), permission matrix tests (P1).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                 |
+| Date       | Status   | By       | Note                                      |
 |------------|----------|----------|-------------------------------------------|
 | 2026-10-19 | Proposed | Claude   |                                           |
-| 2026-10-19 | Accepted | Projektinhaber | im Chat für alle ADRs 0001–0011 bestätigt |
+| 2026-10-19 | Accepted | Project owner | confirmed in chat for all ADRs 0001–0011 |

@@ -1,295 +1,290 @@
-# ADR 0035: Private Probes, Mandantenbindung und Probe-Alerts
+# ADR 0035: Private Probes, Tenant Binding and Probe Alerts
 
 |                 |                                                                                                                                                                                                                                                                                                                                                                     |
-|-----------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+|-----------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status** | Accepted |
-| **Datum**       | 2026-11-19                                                                                                                                                                                                                                                                                                                                                          |
-| **Entscheider** | Projektinhaber                                                                                                                                                                                                                                                                                                                                                            |
-| **Bezug**       | FA-PRB-05, FA-PRB-06, FA-PKI-02/04, FA-TEN-04, FA-SEC-SSRF, FA-OBS-01, FA-UI-04/05, AS-06, PF-10; Konzept 7.1 (Private Probes), E11, E21; ADR 0006, ADR 0015, ADR 0017, ADR 0018, ADR 0023 (`channel_failed`), ADR 0025 (Systemalerts), ADR 0029 (Limits, Löschen), ADR 0030 Abschnitt 5 (Vorgabe für private Probes), ADR 0031 (Audit), ADR 0034 (Probe-Protokoll) |
+| **Date**        | 2026-11-19                                                                                                                                                                                                                                                                                                                                                          |
+| **Decider**     | Project owner                                                                                                                                                                                                                                                                                                                                                            |
+| **References**  | FA-PRB-05, FA-PRB-06, FA-PKI-02/04, FA-TEN-04, FA-SEC-SSRF, FA-OBS-01, FA-UI-04/05, AS-06, PF-10; concept 7.1 (private probes), E11, E21; ADR 0006, ADR 0015, ADR 0017, ADR 0018, ADR 0023 (`channel_failed`), ADR 0025 (system alerts), ADR 0029 (limits, deletion), ADR 0030 Section 5 (requirement for private probes), ADR 0031 (audit), ADR 0034 (probe protocol) |
 
-## Kontext
+## Context
 
-Ein Mandant soll eigene Probes in seinem Netz betreiben können, um interne Dienste zu prüfen (Konzept 7.1). Diese
-**privaten Probes** (`owner_tenant_id`) dürfen nur Monitore ihres Mandanten sehen und nur für diese Heartbeats liefern
-(FA-PRB-05). Registriert werden sie durch den `tenant-admin` über ein Join-Token mit Mandantenbindung. Fällt eine Probe
-aus, meldet die Plattform das: als Systemalert bei öffentlichen Probes, als Mandanten-Alert bei privaten (FA-PRB-06).
+A tenant should be able to operate its own probes in its network to check internal services (concept 7.1). These
+**private probes** (`owner_tenant_id`) may only see the monitors of their tenant and may only deliver heartbeats for them
+(FA-PRB-05). They are registered by the `tenant-admin` via a join token with tenant binding. If a probe fails, the platform
+reports it: as a system alert for public probes, as a tenant alert for private ones (FA-PRB-06).
 
-Private Probes verschieben die Vertrauensgrenze. Sie laufen in Netzen und auf Hosts, die der Kunde kontrolliert, unter
-Umständen mit verändertem Binary. Ein privater Probe ist deshalb als **nicht vertrauenswürdiger Client** zu behandeln,
-der ein gültiges Zertifikat besitzt. Er darf weder Daten anderer Mandanten erhalten noch fremde Ströme, Monitore oder
-Mandanten beschreiben.
+Private probes shift the trust boundary. They run in networks and on hosts that the customer controls, possibly with a modified
+binary. A private probe must therefore be treated as an **untrusted client** that holds a valid certificate.
+It may neither receive data of other tenants nor write to foreign streams, monitors or
+tenants.
 
-**Vorhanden**
+**Existing**
 
-- `pki.Identity.TenantID`: Die URI-SAN `uc://<cluster>/probe/<id>?tenant=<t>` erlaubt den Mandanten nur für die Rolle
+- `pki.Identity.TenantID`: The URI SAN `uc://<cluster>/probe/<id>?tenant=<t>` allows the tenant only for the role
   `probe`.
-- `clusterpki.Authority.CreateJoinToken(role, tenantID, ttl)` und `Redeem`: Die Identität kommt aus dem gespeicherten
-  Token, nicht aus CSR oder Anfrage.
-- FSM `PutJoinToken`: prüft, dass der Mandant existiert, und erlaubt `tenant` nur bei `probe`.
-- API `POST /api/v1/admin/join-tokens` mit optionalem `tenantId` (nur `platform-admin`).
-- Limit `maxPrivateProbes` ist im Plan gespeichert, aber nicht durchgesetzt (ADR 0029).
-- ADR 0030 Abschnitt 5 gibt vor: Ein privater Probe gehört genau einem Mandanten, prüft nur dessen Monitore und nutzt
-  eine eigene, lokale SSRF-Richtlinie (Standard aus). Voter und öffentliche Probes lockern nie für Mandantenziele.
-  Benachrichtigungen gehen immer von Votern aus.
+- `clusterpki.Authority.CreateJoinToken(role, tenantID, ttl)` and `Redeem`: The identity comes from the stored
+  token, not from the CSR or the request.
+- FSM `PutJoinToken`: checks that the tenant exists, and allows `tenant` only for `probe`.
+- API `POST /api/v1/admin/join-tokens` with optional `tenantId` (only `platform-admin`).
+- Limit `maxPrivateProbes` is stored in the plan, but not enforced (ADR 0029).
+- ADR 0030 Section 5 requires: A private probe belongs to exactly one tenant, checks only that tenant's monitors and uses
+  its own local SSRF policy (default off). Voters and public probes never relax for tenant targets.
+  Notifications always originate from voters.
 
-**Fehlend**
+**Missing**
 
-- Register ohne `owner_tenant_id` (ADR 0034 ergänzt die Spalte und `RegisterProbe`).
-- Kein Mandanten-Endpunkt für Probes.
-- Keine Prüfungen im (noch nicht vorhandenen) Probe-Gateway.
-- Keine Probe-Alerts.
+- Registry without `owner_tenant_id` (ADR 0034 adds the column and `RegisterProbe`).
+- No tenant endpoint for probes.
+- No checks in the (not yet existing) probe gateway.
+- No probe alerts.
 
-## Optionen
+## Options
 
-### Frage 1: Wo ist die Mandantenbindung verankert?
+### Question 1: Where is the tenant binding anchored?
 
-**1A Nur im Zertifikat (URI-SAN)**
+**1A Only in the certificate (URI SAN)**
 
-- Vorteile: Gibt es schon. Jede Prüfung hat die Bindung ohne Zustandszugriff. Sie lässt sich nicht nachträglich ändern.
-- Nachteile: Löschen oder Sperren eines Mandanten wirkt erst über die Sperrliste. Admin-UI und Zuweisung brauchen die
-  Bindung trotzdem im Register.
+- Pros: Already exists. Every check has the binding without a state access. It cannot be changed afterward.
+- Cons: Deleting or blocking a tenant only takes effect via the revocation list. The admin UI and assignment still need the
+  binding in the registry.
 
-**1B Nur im Register (`nodes.owner_tenant_id`)**
+**1B Only in the registry (`nodes.owner_tenant_id`)**
 
-- Vorteile: Änderbar, sofort clusterweit sichtbar.
-- Nachteile: Jede Prüfung im Gateway braucht einen Zustandszugriff. Ein Fehler beim Registrieren könnte eine Probe
-  öffentlich machen. Das Zertifikat sagt dann nichts über die Berechtigung.
+- Pros: Changeable, immediately visible cluster-wide.
+- Cons: Every check in the gateway needs a state access. An error when registering could make a probe
+  public. The certificate then says nothing about authorization.
 
-**1C Zertifikat ist maßgeblich, das Register spiegelt es; der Gateway verlangt Übereinstimmung**
+**1C The certificate is authoritative, the registry mirrors it; the gateway requires a match**
 
-- Vorteile: Doppelte Sicherung. Das Register wird nur aus dem Zertifikat befüllt und kann nicht abweichen, ohne dass der
-  Gateway die Sitzung ablehnt. Löschen und Sperren wirken sofort über das Register und dauerhaft über die Sperrliste.
-- Nachteile: Etwas mehr Prüfcode. Eine Bindung lässt sich nicht umhängen (gewollt: neue Bindung = neue Probe).
+- Pros: Double safeguard. The registry is populated only from the certificate and cannot deviate without
+  the gateway rejecting the session. Deletion and blocking take effect immediately via the registry and permanently via the revocation list.
+- Cons: Somewhat more check code. A binding cannot be reattached (intended: new binding = new probe).
 
-### Frage 2: Wer erzeugt Probe-Tokens mit Mandantenbindung?
+### Question 2: Who creates probe tokens with tenant binding?
 
-**2A Nur `platform-admin` (heute)**
+**2A Only `platform-admin` (today)**
 
-- Nachteile: Verfehlt FA-PRB-05 („Registrierung durch `tenant-admin`“).
+- Cons: Misses FA-PRB-05 ("registration by `tenant-admin`").
 
-**2B Zusätzlich `tenant-admin` über einen Mandanten-Endpunkt; Mandant immer aus dem Principal**
+**2B Additionally `tenant-admin` via a tenant endpoint; tenant always from the principal**
 
-- Vorteile: Erfüllt FA-PRB-05. Der Mandant kann nicht manipuliert werden, weil er nie aus dem Body kommt. Das Limit wird
-  im FSM durchgesetzt.
-- Nachteile: Neue Endpunkte und ein neuer Schreibpfad für Tokens außerhalb der Admin-API.
+- Pros: Fulfills FA-PRB-05. The tenant cannot be manipulated, because it never comes from the body. The limit is
+  enforced in the FSM.
+- Cons: New endpoints and a new write path for tokens outside the admin API.
 
-**2C API-Token des Mandanten dürfen ebenfalls Probe-Tokens erzeugen**
+**2C The tenant's API tokens may also create probe tokens**
 
-- Vorteile: Automatisierbar (Infrastructure as Code).
-- Nachteile: Ein Token-Leck erlaubt das Einschleusen von Probes. Token-Rechte (ADR 0031) sehen das nicht vor.
+- Pros: Automatable (infrastructure as code).
+- Cons: A token leak allows probes to be smuggled in. Token rights (ADR 0031) do not provide for this.
 
-### Frage 3: Wie werden private Probe-Offline-Alerts zugestellt?
+### Question 3: How are private probe offline alerts delivered?
 
-**3A Neuer Befehl `SetProbeAlert` mit Mandanten-Routing**
+**3A New command `SetProbeAlert` with tenant routing**
 
-- Zustand in einer mandantenbezogenen Tabelle, Outbox-Einträge für Kanäle des Mandanten mit dem neuen Ereignis
-  `probe_offline` (analog `channel_failed`, ADR 0023).
-- Vorteile: Saubere Mandantengrenze. Die Daten werden mit dem Mandanten gelöscht (ADR 0029). Für den `tenant-admin` gibt
-  es eine eigene Sicht, ohne dass der `_system`-Bereich geöffnet wird.
-- Nachteile: Neuer Befehl, neue Tabelle, Befehlsversion.
+- State in a tenant-scoped table, outbox entries for the tenant's channels subscribed to the new event `probe_offline` (analogous to `channel_failed`, ADR 0023).
+- Pros: Clean tenant boundary. The data is deleted with the tenant (ADR 0029). The `tenant-admin` gets its own view,
+  without opening the `_system` area.
+- Cons: New command, new table, command version.
 
-**3B `SetSystemAlert` (Art `probe_offline`) routet je nach Owner an `_system` oder an Mandantenkanäle**
+**3B `SetSystemAlert` (kind `probe_offline`) routes to `_system` or to tenant channels depending on the owner**
 
-- Vorteile: Ein Befehl für beide Fälle.
-- Nachteile: Mandantendaten liegen in der plattformweiten Tabelle `system_alerts`. Für Mandanten-UI und Löschen muss
-  diese Tabelle nach Mandant gefiltert werden, und der `_system`-Schutz aus ADR 0025 wird aufgeweicht. Andere Bedeutung
-  derselben Payload je Owner verletzt den Geist von ADR 0018.
+- Pros: One command for both cases.
+- Cons: Tenant data lives in the platform-wide table `system_alerts`. For the tenant UI and deletion, this
+  table must be filtered by tenant, and the `_system` protection from ADR 0025 is weakened. A different meaning of
+  the same payload per owner violates the spirit of ADR 0018.
 
-**3C Private Probes nur in der UI anzeigen, ohne Benachrichtigung**
+**3C Show private probes only in the UI, without notification**
 
-- Nachteile: Verfehlt FA-PRB-06.
+- Cons: Misses FA-PRB-06.
 
-### Frage 4: SSRF-Richtlinie privater Probes
+### Question 4: SSRF policy for private probes
 
-**4A Lokal auf der Probe, Standard aus (ADR 0030 Abschnitt 5), Prüfung beim Speichern gelockert, wenn nur private Probes
-des Mandanten zugewiesen sind**
+**4A Local on the probe, default off (ADR 0030 Section 5), check on save relaxed when only private probes
+of the tenant are assigned**
 
-- Vorteile: Erfüllt den eigentlichen Zweck (interne Ziele). Voter und öffentliche Probes behalten ihre Durchsetzung beim
-  Verbindungsaufbau unabhängig davon.
-- Nachteile: Die Prüfung beim Speichern hängt von der Zuweisung ab. Das ist mehr Validierungslogik.
+- Pros: Fulfills the actual purpose (internal targets). Voters and public probes keep their enforcement at connection setup, regardless of this.
+- Cons: The check on save depends on the assignment. That is more validation logic.
 
-**4B Lokal aus, aber keine Lockerung beim Speichern**
+**4B Local off, but no relaxation on save**
 
-- Nachteile: IP-Literale in privaten Bereichen würden bei aktivem Schutz abgelehnt. Genau der Hauptfall (z.B.
-  `http://10.0.0.5/`) ginge nicht.
+- Cons: IP literals in private ranges would be rejected while protection is active. Exactly the main case (e.g.
+  `http://10.0.0.5/`) would not work.
 
-## Entscheidung
+## Decision
 
 **1C, 2B, 3A, 4A.**
 
-### 1. Identität und Bindung
+### 1. Identity and binding
 
-- **Maßgeblich ist das Zertifikat.** `Identity.TenantID` aus der URI-SAN, verifiziert beim Handshake (Kette, Ablauf,
-  Sperrliste, Cluster-ID).
-- **Register:** `RegisterProbe` (ADR 0034) setzt `owner_tenant_id` ausschließlich aus dem Zertifikat des Aufrufers bzw.
-  beim Join aus dem eingelösten Token. Das FSM prüft:
-    - Der Mandant existiert und ist nicht gelöscht.
-    - Ein vorhandener Eintrag ändert seinen Owner nie (`CodeConflict`).
-    - Die Rolle ist `probe`.
-- **Gateway bei jedem Stream-Start:** Er lehnt ab (`PermissionDenied`, Warn-Log mit Node-ID und Mandant, Metrik
-  `pulsequorum_probe_rejected_total{reason}`), wenn:
-    - die Rolle ≠ `probe` ist,
-    - die Node-ID widerrufen ist,
-    - der Registereintrag fehlt (Level ≥ 10),
-    - oder `register.owner_tenant_id ≠ cert.TenantID` gilt.
+- **The certificate is authoritative.** `Identity.TenantID` from the URI SAN, verified during the handshake (chain, expiry,
+  revocation list, cluster ID).
+- **Registry:** `RegisterProbe` (ADR 0034) sets `owner_tenant_id` exclusively from the certificate of the caller, or
+  from the redeemed token when joining. The FSM checks:
+    - The tenant exists and is not deleted.
+    - An existing entry never changes its owner (`CodeConflict`).
+    - The role is `probe`.
+- **Gateway at each stream start:** It rejects (`PermissionDenied`, warning log with node ID and tenant, metric
+  `pulsequorum_probe_rejected_total{reason}`) if:
+    - the role is not `probe`,
+    - the node ID is revoked,
+    - the registry entry is missing (level ≥ 10),
+    - or `register.owner_tenant_id ≠ cert.TenantID` applies.
 
-  Eine Probe des Mandanten `default` im lokalen bzw. generischen Modus ist eine gewöhnliche private Probe dieses
-  Mandanten.
-- **Öffentlich** ist eine Probe genau dann, wenn ihr Zertifikat keinen Mandanten trägt. Solche Tokens erzeugt nur der
-  `platform-admin`.
+  A probe of tenant `default` in local or generic mode is an ordinary private probe of that tenant.
+- A probe is **public** if and only if its certificate carries no tenant. Only the `platform-admin` creates such tokens.
 
-### 2. Join-Token mit Mandantenbindung
+### 2. Join token with tenant binding
 
-- **Neue Mandanten-Endpunkte**, Rolle `tenant-admin` (Mandant immer aus dem Principal, nie aus Pfad oder Body):
-    - `POST /api/v1/probes/join-tokens` `{ttlMinutes?}` → Token (einmalig angezeigt, `Cache-Control: no-store`, nie
-      geloggt)
-    - `GET /api/v1/probes` → private Probes des Mandanten (ID, Name, Region, Version, Gesundheit, letzter Kontakt,
-      Pufferstand; **keine** Adressen anderer Nodes)
-    - `DELETE /api/v1/probes/{id}` → `RevokeNode`, nur wenn `owner_tenant_id` = Mandant, sonst **404** (wie AS-06)
-    - `GET /api/v1/nodes` → für die Zuweisung wählbare Nodes: Voter und öffentliche Probes (nur ID, Name, Region,
-      Fähigkeiten) und die eigenen privaten Probes
-- **API-Token** (ADR 0031) dürfen diese Endpunkte nicht nutzen (2C abgelehnt; offene Frage F2). Das FSM lässt
-  `PutJoinToken` mit Mandant nur von `USER`-Akteuren zu.
-- **Limit `maxPrivateProbes`** (ADR 0029, 2B: FSM verbindlich, API vorab):
-    - Gezählt werden registrierte private Probes des Mandanten plus offene (unbenutzte, nicht abgelaufene) Tokens des
-      Mandanten.
-    - `PutJoinToken` mit Mandant lehnt bei Erreichen mit `CodeLimit` ab → **403** mit verständlicher Meldung.
-    - `RegisterProbe` prüft das Limit nicht erneut, weil das Token schon gezählt wurde und eine bestehende Probe sonst
-      bei Planänderung ausgesperrt würde. Eine Herabstufung des Plans entfernt keine Probes.
-- **Audit** (ADR 0031): `probe.token.create`, `probe.revoke`, `probe.register`. Das Token selbst wird nie protokolliert.
-- Der `platform-admin` behält `POST /api/v1/admin/join-tokens` (öffentliche und gebundene Probes, Voter).
+- **New tenant endpoints**, role `tenant-admin` (tenant always from the principal, never from path or body):
+    - `POST /api/v1/probes/join-tokens` `{ttlMinutes?}` → token (shown once, `Cache-Control: no-store`, never
+      logged)
+    - `GET /api/v1/probes` → private probes of the tenant (ID, name, region, version, health, last contact,
+      buffer state; **no** addresses of other nodes)
+    - `DELETE /api/v1/probes/{id}` → `RevokeNode`, only if `owner_tenant_id` = tenant, otherwise **404** (as AS-06)
+    - `GET /api/v1/nodes` → nodes selectable for assignment: voters and public probes (only ID, name, region,
+      capabilities) and the tenant's own private probes
+- **API tokens** (ADR 0031) may not use these endpoints (2C rejected; open question F2). The FSM allows
+  `PutJoinToken` with a tenant only from `USER` actors.
+- **Limit `maxPrivateProbes`** (ADR 0029, 2B: FSM binding, API in advance):
+    - Counted are the registered private probes of the tenant plus the open (unused, not expired) tokens of the
+      tenant.
+    - `PutJoinToken` with a tenant rejects with `CodeLimit` when the limit is reached → **403** with a comprehensible message.
+    - `RegisterProbe` does not check the limit again, because the token has already been counted, and an existing probe would
+      otherwise be locked out on a plan change. A downgrade of the plan does not remove probes.
+- **Audit** (ADR 0031): `probe.token.create`, `probe.revoke`, `probe.register`. The token itself is never logged.
+- The `platform-admin` keeps `POST /api/v1/admin/join-tokens` (public and bound probes, voters).
 
-### 3. Durchsetzung der Mandantengrenze
+### 3. Enforcement of the tenant boundary
 
-Jede Schicht prüft für sich. Keine verlässt sich auf eine andere.
+Each layer checks on its own. None relies on another.
 
-| #  | Schicht                      | Regel                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| #  | Layer                        | Rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 |----|------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| D1 | `scheduler.Assigner`         | Eine private Probe ist Kandidat **nur** für Monitore mit `TenantID = owner_tenant_id`. Sie ist kein Kandidat für `all`/`count` (siehe F1), nur für `nodes: [...]`. Öffentliche Probes und Voter gelten nach ADR 0034 Abschnitt 7.                                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| D2 | API Monitor-Validierung      | `assignment.nodes` darf nur Voter, öffentliche Probes und eigene private Probes enthalten. Eine fremde private Probe ergibt **dieselbe** Meldung wie eine unbekannte („unknown node“), also kein Orakel über fremde IDs.                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| D3 | Gateway `Subscribe`          | Die Zuweisung wird aus dem lokalen Zustand für die Zertifikats-Identität berechnet und danach noch einmal gefiltert: Bei privater Probe wird jeder Monitor mit fremdem `TenantID` verworfen (Fehler-Log, Metrik). Gesperrte oder gelöschte Mandanten ergeben eine leere Zuweisung (vorhandener `TenantGate`).                                                                                                                                                                                                                                                                                                                                                             |
-| D4 | Gateway `UploadHeartbeats`   | Je Heartbeat: `node_id` = Zertifikat. `tenant_id`/`monitor_id` müssen einen existierenden Monitor desselben Mandanten bezeichnen. Bei privater Probe gilt `tenant_id = cert.TenantID`. `ts_ms` liegt höchstens 5 min in der Zukunft (Serverzeit) und höchstens `PROBE_BUFFER_MAX_AGE` + 1 h in der Vergangenheit. Größen wie in der Replikation. Ein Verstoß gegen die Identitäts- oder Mandantenregel verwirft **den ganzen Batch** und beendet den Stream mit `PermissionDenied`. Heartbeats gelöschter Monitore werden still verworfen und zählen trotzdem zur Position, damit der Strom nicht hängen bleibt. `lost_below` wirkt nur auf den eigenen Strom (ADR 0034). |
-| D5 | Gateway Rate-Limit           | Je Probe höchstens ein `Subscribe`- und ein Upload-Stream (eine neue Sitzung ersetzt die alte). Je Probe ein Token-Bucket für Heartbeats: Erlaubt sind das 2-Fache der erwarteten Rate aus der Zuweisung, mindestens 10/s, plus Burst für die Nachlieferung (Standard 2.000/s je Probe, global 20.000/s). Bei Überschreitung wird gedrosselt (Stream-Flusssteuerung), nicht verworfen.                                                                                                                                                                                                                                                                                    |
-| D6 | Probe (Komfort, kein Schutz) | Die private Probe verwirft empfangene Monitore anderer Mandanten und protokolliert das.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| D7 | Konsens                      | Zählt nur Heartbeats zugewiesener Nodes (ADR 0021). Ein Heartbeat, der D4 übersteht, aber nicht zugewiesen ist, ändert keinen Status.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| D8 | Lebenszyklus                 | Mandant gesperrt → leere Zuweisung, Verbindung bleibt. Mandant gelöscht → `DeleteTenant` widerruft im selben FSM-Schritt alle privaten Probes des Mandanten (Register weg, `revoked_nodes`), und offene Tokens werden gelöscht (ADR 0029 nennt die Tokens schon). Laufende Sitzungen schließt der Gateway beim Anwenden.                                                                                                                                                                                                                                                                                                                                                  |
-| D9 | Sichtbarkeit                 | Mandanten-API und WebSocket zeigen fremde private Probes nie, auch nicht als Melder eines Monitors (es gibt keine, siehe D1). Die Admin-API zeigt alle Probes mit Owner.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| D1 | `scheduler.Assigner`         | A private probe is a candidate **only** for monitors with `TenantID = owner_tenant_id`. It is not a candidate for `all`/`count` (see F1), only for `nodes: [...]`. Public probes and voters follow ADR 0034 Section 7.                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| D2 | API monitor validation       | `assignment.nodes` may contain only voters, public probes and the tenant's own private probes. A foreign private probe returns **the same message** as an unknown one ("unknown node"), so there is no oracle for foreign IDs.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| D3 | Gateway `Subscribe`          | The assignment is calculated from the local state for the certificate identity and then filtered again: for a private probe, every monitor with a foreign `TenantID` is discarded (error log, metric). Blocked or deleted tenants produce an empty assignment (existing `TenantGate`).                                                                                                                                                                                                                                                                                                                                                                                   |
+| D4 | Gateway `UploadHeartbeats`   | Per heartbeat: `node_id` = certificate. `tenant_id`/`monitor_id` must designate an existing monitor of the same tenant. For a private probe, `tenant_id = cert.TenantID` applies. `ts_ms` lies at most 5 min in the future (server time) and at most `PROBE_BUFFER_MAX_AGE` + 1 h in the past. Sizes as in replication. A violation of the identity or tenant rule discards **the entire batch** and ends the stream with `PermissionDenied`. Heartbeats of deleted monitors are discarded silently but still count toward the position, so that the stream does not get stuck. `lost_below` affects only the probe's own stream (ADR 0034). |
+| D5 | Gateway rate limit           | Per probe at most one `Subscribe` and one upload stream (a new session replaces the old one). Per probe a token bucket for heartbeats: allowed are 2× the expected rate from the assignment, at least 10/s, plus burst for redelivery (default 2,000/s per probe, globally 20,000/s). On excess, throttling occurs (stream flow control), not discarding.                                                                                                                                                                                                                                                                                                                                    |
+| D6 | Probe (convenience, not protection) | The private probe discards received monitors of other tenants and logs this.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| D7 | Consensus                    | Counts only heartbeats of assigned nodes (ADR 0021). A heartbeat that survives D4 but is not assigned does not change any status.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| D8 | Lifecycle                    | Tenant blocked → empty assignment, connection remains. Tenant deleted → `DeleteTenant` revokes all private probes of the tenant in the same FSM step (registry entry removed, `revoked_nodes`), and open tokens are deleted (ADR 0029 already names the tokens). The gateway closes running sessions when applying this.                                                                                                                                                                                                                                                                                                                                                  |
+| D9 | Visibility                   | Tenant API and WebSocket never show foreign private probes, not even as reporters of a monitor (there are none, see D1). The admin API shows all probes with their owner.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 
-**Geheimnisse:** Eine private Probe erhält die aufgelöste Konfiguration (Klartext-Geheimnisse, ADR 0015) nur für
-Monitore ihres Mandanten, und nur, solange sie ihnen zugewiesen ist. Es sind die eigenen Geheimnisse des Mandanten.
-DEKs, KEK und Daten anderer Mandanten erreichen eine Probe nie. `JoinResponse.kek` bleibt für Probes leer (heute schon
-so).
+**Secrets:** A private probe receives the resolved configuration (plain-text secrets, ADR 0015) only for
+monitors of its tenant, and only as long as they are assigned to it. These are the tenant's own secrets.
+DEKs, KEK and data of other tenants never reach a probe. `JoinResponse.kek` stays empty for probes (already the case
+today).
 
-### 4. SSRF bei privaten Probes (ADR 0030 Abschnitt 5)
+### 4. SSRF for private probes (ADR 0030 Section 5)
 
-- **Private Probe:** nutzt die lokale Variable `SSRF_PROTECTION`. Für `NODE_ROLE=probe` mit Mandanten-Zertifikat gilt
-  `auto` = **aus**. `ProbeMonitor.ssrf_protection` wird ignoriert, der Kunde entscheidet in seinem Netz.
-- **Öffentliche Probe:** Geschützt wird, wenn `ProbeMonitor.ssrf_protection` **oder** die lokale Richtlinie es verlangt.
-  Keine Seite kann den Schutz lockern. Der Voter setzt das Feld nach seiner Richtlinie.
-- **Prüfung beim Speichern:** IP-Literale in gesperrten Bereichen sind bei aktivem Schutz erlaubt, **wenn**
-  `assignment.mode = nodes` gilt und **alle** genannten Nodes private Probes des Mandanten sind. Sonst gilt die
-  bisherige Ablehnung. Ändert sich die Zuweisung später, wird erneut geprüft (gleiche Validierung bei `PUT`).
-- Voter prüfen zugewiesene Monitore weiter mit ihrer Richtlinie beim Verbindungsaufbau (sie bekommen solche Monitore
-  wegen D1/D2 aber gar nicht zugewiesen).
-- Benachrichtigungen gehen weiter nur von Votern aus (FA-ALR-12). Eine private Probe versendet nichts.
+- **Private probe:** uses the local variable `SSRF_PROTECTION`. For `NODE_ROLE=probe` with a tenant certificate,
+  `auto` = **off** applies. `ProbeMonitor.ssrf_protection` is ignored; the customer decides in its network.
+- **Public probe:** Protection applies if `ProbeMonitor.ssrf_protection` **or** the local policy requires it.
+  No side can relax the protection. The voter sets the field according to its policy.
+- **Check on save:** IP literals in blocked ranges are allowed while protection is active, **if**
+  `assignment.mode = nodes` applies and **all** named nodes are private probes of the tenant. Otherwise the
+  existing rejection applies. If the assignment changes later, the check is performed again (same validation on `PUT`).
+- Voters continue to check assigned monitors with their policy when connections are set up (but because of D1/D2 they are never
+  assigned such monitors at all).
+- Notifications continue to originate only from voters (FA-ALR-12). A private probe sends nothing.
 
-### 5. Probe-Offline-Alerts (FA-PRB-06)
+### 5. Probe offline alerts (FA-PRB-06)
 
-- **Grundlage:** die Probe-Gesundheit im Register (ADR 0034 Abschnitt 7). Ein Alert entsteht, wenn eine Probe seit **
-  `PROBE_OFFLINE_ALERT` (Standard 5 min)** ungesund ist. Das unterdrückt Wechsel durch `MaxConnectionAge`, Voter-Updates
-  und kurze Ausfälle. Er endet nach 2 Bewertungen ohne Bedingung, mit Entwarnung (wie ADR 0025).
-- **Öffentliche Probe → Systemalert:** neue Art `probe_offline` (Betreff: Node-ID) im vorhandenen `sysalert.Collector`.
-  Das ist ohne neuen Befehl möglich (`SetSystemAlert`). Der Collector bewertet bisher nur Voter. Er nimmt öffentliche
-  Probes für genau diese Art auf. Folgearten für Probes (Zertifikatsablauf aus `cert_not_after_ms`, Inkarnationswechsel,
-  Uhrversatz aus `wall_clock_unix_ms`, Puffer-Verluste aus `dropped_total`) laufen über die Felder aus ADR 0034
-  Abschnitt 4, ebenfalls als Systemalerts. Bei privaten Probes sieht sie nur der `platform-admin` in der Admin-UI, ohne
-  Benachrichtigung (siehe F4).
-- **Private Probe → Mandanten-Alert (3A):**
-    - Neuer Befehl `SetProbeAlert{probe_id, active}` mit `Command.tenant_id` = Owner, Mindestversion **10**, nur vom
-      Leader und nur bei Wechseln.
-    - Das FSM prüft, dass der Owner der Probe dem Mandanten entspricht.
-    - Tabelle `probe_alerts(tenant_id, probe_id, active, since_ms, updated_ms)`, Primärschlüssel
-      `(tenant_id, probe_id)`. Sie ist Teil des Fingerprints und wird mit dem Mandanten gelöscht.
-    - Outbox-Einträge für aktive Kanäle des Mandanten, die das neue Ereignis **`probe_offline`** abonnieren.
-      `alert_key = probe:<probe_id>:<since>:<active|clear>`. Nutzlast: Probe-Name und -ID, seit wann, Absender-Sicht
-      (ADR 0024). Keine Adressen, keine Fehlertexte.
-    - Drosselung und Bündelung wie ADR 0023. Für neue Kanäle ist `probe_offline` ab Level 10 in den Standard-Ereignissen
-      enthalten (wie `channel_failed`).
-- **Ohne Quorum** entstehen keine neuen Probe-Alerts (Bewertung nur auf dem Leader). Probe-Alerts sind keine
-  Monitor-Alerts und fallen nicht unter den Degraded-Versand (ADR 0024).
-- Entfernte Probes (`RevokeNode`) beenden einen offenen Alert still (Entwarnung ohne Benachrichtigung).
+- **Basis:** the probe health in the registry (ADR 0034 Section 7). An alert arises when a probe has been unhealthy for **
+  `PROBE_OFFLINE_ALERT` (default 5 min)**. This suppresses changes caused by `MaxConnectionAge`, voter updates
+  and short outages. It ends after 2 evaluations without the condition, with an all-clear (as in ADR 0025).
+- **Public probe → system alert:** new kind `probe_offline` (subject: node ID) in the existing `sysalert.Collector`.
+  This is possible without a new command (`SetSystemAlert`). The collector has so far evaluated only voters. It now takes up public
+  probes for exactly this kind. Follow-up kinds for probes (certificate expiry from `cert_not_after_ms`, incarnation change,
+  clock skew from `wall_clock_unix_ms`, buffer losses from `dropped_total`) run via the fields from ADR 0034
+  Section 4, likewise as system alerts. For private probes, only the `platform-admin` sees them in the admin UI, without
+  notification (see F4).
+- **Private probe → tenant alert (3A):**
+    - New command `SetProbeAlert{probe_id, active}` with `Command.tenant_id` = owner, minimum version **10**, only from the
+      leader and only on changes.
+    - The FSM checks that the owner of the probe corresponds to the tenant.
+    - Table `probe_alerts(tenant_id, probe_id, active, since_ms, updated_ms)`, primary key
+      `(tenant_id, probe_id)`. It is part of the fingerprint and is deleted with the tenant.
+    - Outbox entries for active channels of the tenant that subscribe to the new event **`probe_offline`**.
+      `alert_key = probe:<probe_id>:<since>:<active|clear>`. Payload: probe name and ID, since when, sender view
+      (ADR 0024). No addresses, no error texts.
+    - Throttling and bundling as in ADR 0023. For new channels, `probe_offline` is included in the default events from level 10
+      (as `channel_failed`).
+- **Without quorum**, no new probe alerts arise (evaluation only on the leader). Probe alerts are not monitor alerts and do
+  not fall under the degraded dispatch (ADR 0024).
+- Removed probes (`RevokeNode`) end an open alert silently (all-clear without notification).
 
 ### 6. UI (FA-UI-04/05)
 
-- Mandant „Private Probes“: Liste, Token erzeugen (mit Compose-Schnipsel), entfernen, Gesundheit und Pufferstand.
-- Monitor-Editor: Auswahl für `nodes` aus `GET /api/v1/nodes`. Hinweis bei internen Zielen: „nur mit privaten Probes“.
-- Kanal-Editor: Ereignis `probe_offline`.
-- Admin: Probes in der Cluster-Ansicht mit Owner.
-- Systemkanäle: Art `probe_offline`.
+- Tenant "Private probes": list, create token (with Compose snippet), remove, health and buffer state.
+- Monitor editor: selection for `nodes` from `GET /api/v1/nodes`. Hint for internal targets: "Private probes only".
+- Channel editor: event `probe_offline`.
+- Admin: probes in the cluster view with owner.
+- System channels: kind `probe_offline`.
 
 ### 7. Tests
 
-- **Isolation (Erweiterung AS-06-Treiber und Tabellentests):**
-    - Mandant A listet, löscht und referenziert private Probes von B → 404 bzw. „unknown node“.
-    - Probe von A bekommt im Snapshot nie Monitore von B, auch nach `nodes`-Manipulation im Raft-Zustand (FSM-Fixture),
-      denn D3 greift unabhängig von D1.
-    - Upload mit fremder `tenant_id`, fremder `node_id` oder fremdem `monitor_id` → `PermissionDenied`, nichts
-      gespeichert, Position unverändert.
-    - `lost_below` einer Probe ändert keinen fremden Strom.
-- **Zertifikat:**
-    - Ein Zertifikat ohne bzw. mit anderem Mandanten als im Register wird abgelehnt.
-    - Nach `RevokeNode` scheitert der Handshake, und laufende Sitzungen enden.
-    - Nach `DeleteTenant` sind alle Probes des Mandanten widerrufen.
-- **Limit:** Token N+1 → 403. Gleichzeitige Token-Anfragen über zwei Voter → genau eines scheitert (FSM).
-- **SSRF:** private Probe prüft `10.0.0.5` (lokale Richtlinie aus). Öffentliche Probe mit `ssrf_protection=true`
-  blockiert trotz lokal `off`. Speichern mit IP-Literal: erlaubt nur bei `nodes` = ausschließlich eigene private Probes.
+- **Isolation (extension of the AS-06 driver and table tests):**
+    - Tenant A lists, deletes and references private probes of B → 404 or "unknown node".
+    - A probe of A never receives monitors of B in the snapshot, even after `nodes` manipulation in the Raft state (FSM fixture),
+      because D3 applies independently of D1.
+    - Upload with foreign `tenant_id`, foreign `node_id` or foreign `monitor_id` → `PermissionDenied`, nothing
+      stored, position unchanged.
+    - `lost_below` of a probe changes no foreign stream.
+- **Certificate:**
+    - A certificate without a tenant, or with a different tenant than in the registry, is rejected.
+    - After `RevokeNode` the handshake fails, and running sessions end.
+    - After `DeleteTenant`, all probes of the tenant are revoked.
+- **Limit:** Token N+1 → 403. Concurrent token requests across two voters → exactly one fails (FSM).
+- **SSRF:** Private probe checks `10.0.0.5` (local policy off). Public probe with `ssrf_protection=true`
+  blocks despite local `off`. Saving with an IP literal: allowed only with `nodes` = exclusively the tenant's own private probes.
 - **Alerts:**
-    - Public offline → Systemkanal.
-    - Private offline → Kanal des Mandanten mit `probe_offline`, nicht an andere Mandanten und nicht an `_system`.
-    - Ein Wechsel durch `MaxConnectionAge` erzeugt keinen Alert.
-    - Entwarnung nach Rückkehr.
-    - Determinismus-Test für `SetProbeAlert`/`RegisterProbe`.
+    - Public offline → system channel.
+    - Private offline → tenant channel with `probe_offline`, not to other tenants and not to `_system`.
+    - A change caused by `MaxConnectionAge` produces no alert.
+    - All-clear after return.
+    - Determinism test for `SetProbeAlert`/`RegisterProbe`.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Die Mandantengrenze ist an neun Stellen unabhängig gesichert. Zertifikat und Register können nicht unbemerkt
-      auseinanderlaufen.
-    - Der Hauptanwendungsfall „interne Ziele eines Kunden“ funktioniert trotz SSRF-Schutz der Plattform.
-    - Probe-Alerts folgen der vorhandenen Outbox-, Drosselungs- und Kanal-Logik.
-- **Negativ / Risiken:**
-    - Mehr Validierungscode im Gateway und in der Monitor-API, alles sicherheitsrelevant (Hauptagent).
-    - Neue Befehle (`RegisterProbe`, `SetProbeAlert`), neue Tabelle und Spalte: Level 10 und Feature-Gate.
-    - Eine kompromittierte private Probe kann für die Monitore ihres Mandanten falsche Ergebnisse liefern. Das liegt in
-      der Verantwortung des Mandanten. Für andere Mandanten bleibt es ohne Wirkung.
-    - Die Lockerung der Speicherprüfung koppelt Validierung an die Zuweisung. Ein Fehler dort könnte interne Ziele auf
-      Votern zulassen. Abgefedert ist das durch die unveränderte Dial-Zeit-Prüfung auf Votern.
-- **Folgearbeiten:**
-    - OpenAPI: `/probes`, `/probes/join-tokens`, `/probes/{id}`, `/nodes`, Ereignis `probe_offline`, Systemalert-Art
+- **Positive:**
+    - The tenant boundary is secured independently at nine points. Certificate and registry cannot drift apart unnoticed.
+    - The main use case "internal targets of a customer" works despite the platform's SSRF protection.
+    - Probe alerts follow the existing outbox, throttling and channel logic.
+- **Negative / risks:**
+    - More validation code in the gateway and in the monitor API, all security-relevant (main agent).
+    - New commands (`RegisterProbe`, `SetProbeAlert`), new table and column: level 10 and feature gate.
+    - A compromised private probe can deliver false results for the monitors of its tenant. That is the responsibility of the
+      tenant. For other tenants, it has no effect.
+    - The relaxation of the save check couples validation to the assignment. An error there could allow internal targets on
+      voters. This is mitigated by the unchanged dial-time check on voters.
+- **Follow-up work:**
+    - OpenAPI: `/probes`, `/probes/join-tokens`, `/probes/{id}`, `/nodes`, event `probe_offline`, system alert kind
       `probe_offline`.
-    - Pflichtenheft: FA-PRB-05 (API-Pfade, Limitzählung inkl. offener Tokens), FA-PRB-06 (Schwelle 5 min, Ereignis
-      `probe_offline`), FA-SEC-SSRF (Speicherprüfung bei privaten Probes).
-    - ADR 0029: Zählweise von `maxPrivateProbes`. ADR 0030: Abschnitt 5 umgesetzt.
-    - Betriebsdoku „Private Probe im Kundennetz“.
+    - Requirements specification: FA-PRB-05 (API paths, limit counting incl. open tokens), FA-PRB-06 (threshold 5 min, event
+      `probe_offline`), FA-SEC-SSRF (save check for private probes).
+    - ADR 0029: counting method for `maxPrivateProbes`. ADR 0030: Section 5 implemented.
+    - Operations documentation "Private probe in the customer network".
 
-### Offene Fragen an Projektinhaber
+### Open questions for the project owner
 
-- **F1 – Private Probes in `all`/`count`:** Vorschlag: nur über `nodes: [...]` (später Labels). Sonst würde eine neue
-  private Probe alle `all`-Monitore des Mandanten mitprüfen und deren Konsens verändern, auch öffentliche Ziele.
-  Alternative: private Probes nehmen an `all` und `count` ihres Mandanten teil.
-- **F2 – API-Token:** Sollen Mandanten private Probes per API-Token (mit neuem Recht `probes:write`) registrieren dürfen
-  (Automatisierung)? Vorschlag: nicht in AP-5.2.
-- **F3 – Limitzählung:** Offene Tokens mitzählen (Vorschlag, verhindert Token-Vorrat über dem Limit) oder nur
-  registrierte Probes?
-- **F4 – Plattform bei privaten Probes:** Soll der `platform-admin` zusätzlich einen Systemalert erhalten, wenn eine
-  private Probe offline geht? Vorschlag: nein, nur Anzeige. Das ist Sache des Kunden und erzeugt sonst Alarmlärm.
-- **F5 – Bestehende Kanäle:** Sollen bestehende Mandantenkanäle `probe_offline` automatisch abonnieren (Migration als
-  Raft-Befehl) oder nur neue Kanäle? Vorschlag: nur neue, plus UI-Hinweis.
-- **F6 – Schwelle `PROBE_OFFLINE_ALERT` = 5 min:** einverstanden, oder je Mandant einstellbar?
+- **F1 – Private probes in `all`/`count`:** Proposal: only via `nodes: [...]` (later labels). Otherwise a new
+  private probe would also check all `all` monitors of the tenant and change their consensus, including public targets.
+  Alternative: private probes take part in `all` and `count` of their tenant.
+- **F2 – API token:** Should tenants be allowed to register private probes via API token (with new right `probes:write`)
+  (automation)? Proposal: not in AP-5.2.
+- **F3 – Limit counting:** Count open tokens (proposal, prevents a token stock above the limit), or only
+  registered probes?
+- **F4 – Platform for private probes:** Should the `platform-admin` additionally receive a system alert when a
+  private probe goes offline? Proposal: no, display only. This is the customer's matter and would otherwise create alarm noise.
+- **F5 – Existing channels:** Should existing tenant channels automatically subscribe to `probe_offline` (migration as
+  Raft command), or only new channels? Proposal: only new ones, plus a UI hint.
+- **F6 – Threshold `PROBE_OFFLINE_ALERT` = 5 min:** agreed, or configurable per tenant?
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung                                |
+| Date       | Status   | By     | Note                                     |
 |------------|----------|--------|------------------------------------------|
-| 2026-11-19 | Proposed | Claude | Vorbereitung AP-5.2; offene Fragen F1–F6 |
-| 2026-11-20 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |
+| 2026-11-19 | Proposed | Claude | Preparation AP-5.2; open questions F1–F6 |
+| 2026-11-20 | Accepted | Project owner | in chat; open questions as proposed |

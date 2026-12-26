@@ -1,57 +1,56 @@
-# ADR 0007: Frontend-Stack
+# ADR 0007: Frontend stack
 
 |                 |                                                              |
 |-----------------|--------------------------------------------------------------|
 | **Status**      | Accepted                                                     |
-| **Datum**       | 2026-10-19                                                   |
-| **Entscheider** | Projektinhaber                                                     |
-| **Bezug**       | FA-UI-01..09, NFA-USE-02, PF-34, PF-40, E15, E21, Konzept 13 |
+| **Date**        | 2026-10-19                                                   |
+| **Decider**     | Project owner                                                      |
+| **References**  | FA-UI-01..09, NFA-USE-02, PF-34, PF-40, E15, E21, Concept 13 |
 
-## Kontext
+## Context
 
-Das Konzept legt Angular und ECharts fest. Aktuelle Major-Version ist Angular 22 (Active bis 2027-06, LTS bis 2028-06).
-Seit Angular 21 sind zoneless Change Detection und Vitest Standard für neue Projekte; Karma ist abgekündigt. Die SPA
-wird eingebettet und extern gehostet; Live-Daten kommen per WebSocket. Zu entscheiden sind UI-Komponenten, Charts,
-Tests, OIDC-Bibliothek und i18n.
+The concept fixes Angular and ECharts. The current major version is Angular 22 (Active until 2027-06, LTS until 2028-06).
+Since Angular 21, zoneless change detection and Vitest are the default for new projects; Karma is deprecated. The SPA
+is embedded and hosted externally; live data arrives via WebSocket. To be decided are UI components, charts,
+tests, OIDC library and i18n.
 
-## Optionen (UI-Komponenten)
+## Options (UI components)
 
-- **U1: Angular Material + CDK 22** (MIT) – offiziell, mit Angular synchron versioniert, gute Barrierefreiheit,
-  Material-3-Theming.
-- **U2: PrimeNG** – sehr viele Komponenten (u.a. Tabellen), aber eigener Release-Takt und wechselnde Lizenzmodelle bei
-  Themes.
-- **U3: Tailwind + eigene Komponenten** – maximale Gestaltungsfreiheit, deutlich mehr Eigenaufwand und
-  A11y-Verantwortung.
+- **U1: Angular Material + CDK 22** (MIT) – official, versioned in sync with Angular, good accessibility,
+  Material 3 theming.
+- **U2: PrimeNG** – very many components (including tables), but its own release cycle and changing license models for
+  themes.
+- **U3: Tailwind + own components** – maximum design freedom, considerably more own effort and A11y
+  responsibility.
 
-## Entscheidung
+## Decision
 
-- **Angular 22**, Standalone-Komponenten, **zoneless**, Signals für Zustand, neue Control-Flow-Syntax, funktionale
-  Guards, Lazy-Loading je Feature (`/admin` separat).
-- **Build:** `@angular/build:application` (esbuild), Ausgabe nach `web/dist`, Einbettung gemäß ADR 0001.
+- **Angular 22**, standalone components, **zoneless**, signals for state, new control-flow syntax, functional
+  guards, lazy loading per feature (`/admin` separately).
+- **Build:** `@angular/build:application` (esbuild), output to `web/dist`, embedding according to ADR 0001.
 - **UI: U1** Angular Material + CDK.
-- **Charts:** ECharts 6 (Apache-2.0) über `ngx-echarts` 22 (MIT), mit Tree-Shaking (nur benötigte Chart-Typen
-  importieren).
-- **Tests:** Vitest (Unit/Komponenten, Standard der CLI), Playwright (E2E, P1).
-- **Lint/Format:** `angular-eslint`, Prettier (vom CLI angelegt).
-- **Live-Daten:** WebSocket-Nachrichten werden ausschließlich in Signals geschrieben (zoneless, PF-40); Reconnect mit
-  Backoff + Jitter.
-- **Laufzeit-Konfiguration:** `config.json` wird vor dem Bootstrap über `provideAppInitializer` geladen; keine
-  Build-Zeit-Umgebungsdateien für URLs.
-- **Auth:** eigener `AuthService` (ADR 0008) mit austauschbarer Strategie; für Zitadel (P4) `angular-auth-oidc-client`
-  (MIT, OpenID-zertifiziert, Angular ≥ 20).
-- **i18n:** Laufzeit-Übersetzung, damit ein einziges Build-Artefakt alle Sprachen enthält (die eingebaute Angular-i18n
-  erzeugt ein Build je Sprache). Bibliothek: `@jsverse/transloco` (MIT); Deutsch und Englisch.
-- **API-Client:** generiert (ADR 0003).
+- **Charts:** ECharts 6 (Apache-2.0) via `ngx-echarts` 22 (MIT), with tree shaking (import only the chart types needed).
+- **Tests:** Vitest (unit/components, the CLI's default), Playwright (E2E, P1).
+- **Lint/format:** `angular-eslint`, Prettier (set up by the CLI).
+- **Live data:** WebSocket messages are written exclusively into signals (zoneless, PF-40); reconnect with
+  backoff + jitter.
+- **Runtime configuration:** `config.json` is loaded before bootstrap via `provideAppInitializer`; no build-time
+  environment files for URLs.
+- **Auth:** own `AuthService` (ADR 0008) with an exchangeable strategy; for Zitadel (P4) `angular-auth-oidc-client`
+  (MIT, OpenID-certified, Angular ≥ 20).
+- **i18n:** runtime translation, so that a single build artifact contains all languages (Angular's built-in i18n
+  produces one build per language). Library: `@jsverse/transloco` (MIT); German and English.
+- **API client:** generated (ADR 0003).
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Zukunftssicherer Standard-Stack, wenige, gut gepflegte Abhängigkeiten, ein Artefakt.
-- Negativ: Material-Optik muss für einen eigenständigen Auftritt angepasst werden (Theming).
-- Folgearbeiten: Design-Grundlagen (Farben/Status-Symbole, Dark Mode) zu Beginn von AP-1.14.
+- Positive: Future-proof standard stack, few well-maintained dependencies, one artifact.
+- Negative: Material look must be adapted for a standalone presence (theming).
+- Follow-up work: Design basics (colors/status symbols, dark mode) at the start of AP-1.14.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                 |
+| Date       | Status   | By       | Note                                      |
 |------------|----------|----------|-------------------------------------------|
 | 2026-10-19 | Proposed | Claude   |                                           |
-| 2026-10-19 | Accepted | Projektinhaber | im Chat für alle ADRs 0001–0011 bestätigt |
+| 2026-10-19 | Accepted | Project owner | confirmed in chat for all ADRs 0001–0011 |

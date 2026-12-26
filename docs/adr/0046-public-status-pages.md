@@ -1,162 +1,160 @@
-# ADR 0046: Öffentliche Statusseiten pro Mandant
+# ADR 0046: Public Status Pages per Tenant
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
 | **Status**      | Accepted                                                    |
-| **Datum**       | 2026-12-26                                                  |
-| **Entscheider** | Projektinhaber                                              |
-| **Bezug**       | FA-STP-01, FA-TEN-04, Z-K-01, E14, AP-6.1, ADR 0012, ADR 0018, ADR 0029, ADR 0036, ADR 0038 |
+| **Date**        | 2026-12-26                                                  |
+| **Decider**     | Project owner                                               |
+| **References**  | FA-STP-01, FA-TEN-04, Z-K-01, E14, AP-6.1, ADR 0012, ADR 0018, ADR 0029, ADR 0036, ADR 0038 |
 
-## Kontext
+## Context
 
-Ein Mandant soll seinen Kunden den Zustand ausgewählter Dienste zeigen können, ohne Anmeldung. FA-STP-01 nennt
-Monitore, Gruppen, Incidents und eine eigene Domain. Das Limit „Statusseiten“ steht schon in den Plänen (FA-TEN-04).
+A tenant should be able to show its customers the status of selected services, without sign-in. FA-STP-01 names
+monitors, groups, incidents, and a custom domain. The limit "status pages" is already part of the plans (FA-TEN-04).
 
-Statusseiten sind der erste Weg, auf dem Daten eines Mandanten **ohne Anmeldung** herausgehen. Heute sind nur Zustand
-des Nodes und Knotenliste öffentlich. Monitor-Konfigurationen enthalten Ziele, interne Hostnamen und Fehlermeldungen,
-die nicht nach außen gehören. Außerdem steigt die Last genau dann, wenn etwas ausgefallen ist.
+Status pages are the first way in which a tenant's data leaves **without sign-in**. Today only the
+state of the node and the node list are public. Monitor configurations contain targets, internal host names, and error messages
+that do not belong outside. In addition, the load rises exactly when something has failed.
 
-## Optionen
+## Options
 
-### Frage 1: Was wird veröffentlicht?
+### Question 1: What is published?
 
-**1A Monitor-Daten mit ausgeblendeten Feldern**
+**1A Monitor data with hidden fields**
 
-- Vorteile: Wenig neuer Code.
-- Nachteile: Jedes neue Feld ist zunächst öffentlich. Ein vergessenes Feld ist ein Datenleck.
+- Pros: Little new code.
+- Cons: Every new field is initially public. A forgotten field is a data leak.
 
-**1B Eigene öffentliche Typen, nur ausdrücklich eingetragene Angaben**
+**1B Dedicated public types, only explicitly listed information**
 
-- Vorteile: Nichts wird versehentlich öffentlich. Der Mandant vergibt je Eintrag einen öffentlichen Namen.
-- Nachteile: Eigener Vertrag und eigene Abbildung.
+- Pros: Nothing becomes public by accident. The tenant assigns a public name for each entry.
+- Cons: Own contract and own mapping.
 
-### Frage 2: Auslieferung
+### Question 2: Delivery
 
-**2A Route in der bestehenden SPA (`/status/<slug>`)**
+**2A Route in the existing SPA (`/status/<slug>`)**
 
-- Vorteile: Ein Build, vorhandene Übersetzungen und Komponenten.
-- Nachteile: Lädt die Hülle der Verwaltungsoberfläche; ohne JavaScript bleibt die Seite leer.
+- Pros: One build, existing translations and components.
+- Cons: Loads the shell of the admin interface; without JavaScript the page stays empty.
 
-**2B Vom Backend gerendertes HTML ohne JavaScript (`html/template`)**
+**2B Backend-rendered HTML without JavaScript (`html/template`)**
 
-- Vorteile: Klein, schnell, gut zwischenzuspeichern, strenge CSP (`script-src 'none'`), lesbar für Suchmaschinen und
-  Screenreader.
-- Nachteile: Zweite Darstellungstechnik neben Angular, Übersetzungen im Go-Code.
+- Pros: Small, fast, easy to cache, strict CSP (`script-src 'none'`), readable for search engines and
+  screen readers.
+- Cons: Second rendering technology alongside Angular; translations in the Go code.
 
-### Frage 3: Eigene Domain
+### Question 3: Custom domain
 
-**3A Nicht in der ersten Stufe**
+**3A Not in the first stage**
 
-- Vorteile: Keine Zertifikats- und Besitzprüfung nötig.
-- Nachteile: Die Seite liegt unter der Domain der Plattform.
+- Pros: No certificate or ownership check needed.
+- Cons: The page lies under the platform's domain.
 
-**3B Zuordnung über den `Host`-Header, TLS am Reverse-Proxy des Betreibers**
+**3B Assignment via the `Host` header, TLS at the operator's reverse proxy**
 
-- Vorteile: Eigene Domain ohne ACME im Produkt.
-- Nachteile: Ohne Nachweis des Besitzes kann ein Mandant die Domain eines anderen eintragen.
+- Pros: Custom domain without ACME in the product.
+- Cons: Without proof of ownership, a tenant can register another tenant's domain.
 
-**3C Wie 3B mit Nachweis per DNS-TXT-Eintrag**
+**3C As 3B, with proof via a DNS TXT record**
 
-- Vorteile: Verhindert fremde Domains.
-- Nachteile: Zusätzlicher Ablauf und wiederkehrende Prüfung.
+- Pros: Prevents foreign domains.
+- Cons: Additional process and recurring checks.
 
-## Entscheidung
+## Decision
 
-Vorgeschlagen: **1B, 2B, 3A**, danach 3C als zweite Stufe.
+Proposed: **1B, 2B, 3A**, then 3C as a second stage.
 
-**Was bringt 2B?** Der wichtigste Vorteil zeigt sich bei einer Störung: Viele Besucher rufen die Seite gleichzeitig auf,
-oft mobil und mit schlechter Verbindung. 2B liefert dann eine einzige fertige, kurz zwischenspeicherbare Antwort. 2A
-liefert erst die Hülle der Anwendung, danach Skripte, danach die Daten. Fällt einer der Schritte aus, bleibt die Seite
-leer. Dazu kommt die Sicherheit: Die einzige Seite ohne Anmeldung führt keine Skripte aus und teilt keinen Code mit der
-Verwaltungsoberfläche. Der Preis ist eine zweite, kleine Vorlage mit eigenen Übersetzungen.
+**What does 2B bring?** The most important advantage shows during an outage: many visitors load the page at the same time,
+often on mobile and with poor connections. 2B then delivers a single finished, briefly cacheable response. 2A
+delivers first the application shell, then scripts, then the data. If one of these steps fails, the page remains
+empty. In addition comes security: the only page without sign-in executes no scripts and shares no code with the
+admin interface. The price is a second, small template with its own translations.
 
-**Wie machen es andere?** Geprüft am 2026-12-26 am ausgelieferten HTML je einer öffentlichen Seite, ohne JavaScript
-auszuführen:
+**How do others do it?** Checked on 2026-12-26 against the delivered HTML of one public page each, without
+executing JavaScript:
 
-| Produkt | Zustand schon im HTML? |
+| Product | State already in the HTML? |
 |---------|------------------------|
-| Atlassian Statuspage (githubstatus.com) | ja |
-| Better Stack | ja |
-| Instatus | ja |
-| cState | ja |
-| Uptime Kuma | nein, leere Seite; die Daten liegen als Skript bei und werden im Browser gerendert |
-| Gatus | nein, „Enable JavaScript to view this page“ |
+| Atlassian Statuspage (githubstatus.com) | yes |
+| Better Stack | yes |
+| Instatus | yes |
+| cState | yes |
+| Uptime Kuma | no, empty page; the data is delivered as a script and rendered in the browser |
+| Gatus | no, "Enable JavaScript to view this page" |
 
-Alle sechs laden zusätzlich Skripte für Bedienelemente. Die auf Statusseiten spezialisierten Dienste liefern den Inhalt
-also fertig aus, die selbst gehosteten Monitore mit eingebauter Statusseite nutzen ihre Browser-Anwendung mit. 2B folgt
-der ersten Gruppe. Ganz ohne Skripte ist strenger als alle geprüften Seiten. Reicht das später nicht, kann ein kleines
-Skript dazukommen, ohne die Entscheidung umzuwerfen.
+All six additionally load scripts for interactive elements. The services specialized in status pages thus deliver the content
+pre-rendered, while the self-hosted monitors with a built-in status page rely on their browser application. 2B follows
+the first group. Being entirely without scripts is stricter than all pages checked. If that later proves insufficient, a small
+script can be added without overturning the decision.
 
-1. **Modell.** Eine Statusseite gehört einem Mandanten und hat Slug, Titel, Beschreibung, Sprache (`de`, `en`),
-   Zeitzone (IANA-Name, z. B. `Europe/Berlin`), Veröffentlicht ja/nein und geordnete Gruppen. Jede Gruppe enthält
-   Einträge mit Monitor-ID und öffentlichem Namen. Höchstens 20 Gruppen und 100 Einträge je Seite.
-2. **Slug** ist clusterweit eindeutig, 3 bis 63 Zeichen aus `a-z`, `0-9` und `-`, ohne `-` am Anfang
-   oder Ende. Eine unveröffentlichte, unbekannte oder
-   zu einem gesperrten Mandanten gehörende Seite liefert dieselbe 404-Antwort.
-3. **Öffentliche Angaben je Eintrag:** Name, Zustand und dessen Beginn, Uptime für 24 h, 7 und 30 Tage und ein Balken je
-   Tag für 90 Tage. Ein Tag ist ein Kalendertag in der Zeitzone der Seite, gebildet aus den Stundenwerten.
-   Der Zustand wird auf `betriebsbereit`, `eingeschränkt`, `ausgefallen`, `Wartung` und `unbekannt` abgebildet. PENDING
-   erscheint als betriebsbereit, weil der Ausfall noch nicht bestätigt ist. Nie öffentlich sind Ziel, Typ,
-   Fehlermeldung, Fehlerklasse, Node-Namen, Monitor-ID und Mandant.
-4. **Incidents** erscheinen mit Beginn, Ende und betroffenem Eintrag, ohne Ursache. Freitexte des Mandanten zu einem
-   Incident sind eine spätere Erweiterung.
-5. **Auslieferung** unter `GET /status/{slug}` als HTML und `GET /api/v1/public/status/{slug}` als JSON. Beide nutzen
-   denselben öffentlichen Typ. Ein Test vergleicht die JSON-Felder mit einer festen Liste.
-6. **Last.** Jeder Voter hält das Ergebnis 30 s im Speicher und berechnet es je Seite nur einmal gleichzeitig.
-   `Cache-Control: public, max-age=30`, dazu das Rate-Limit der öffentlichen Endpunkte. Die Seite braucht kein Quorum
-   und zeigt bei veraltetem Stand einen Hinweis.
-7. **Rechte.** Anlegen und Ändern wie bei Monitoren, Veröffentlichen nur `tenant-admin`. Beides steht im Audit-Log.
-8. **Daten.** Tabelle `status_pages` mit dem Dokument als JSON, Befehle `PutStatusPage` und `DeleteStatusPage` in der
-   nächsten freien Befehlsstufe. Wird ein Monitor gelöscht, entfallen seine Einträge beim Lesen. Im Backup enthalten.
+1. **Model.** A status page belongs to a tenant and has a slug, title, description, language (`de`, `en`),
+   time zone (IANA name, e.g., `Europe/Berlin`), published yes/no, and ordered groups. Each group contains
+   entries with monitor ID and public name. At most 20 groups and 100 entries per page.
+2. **Slug** is unique cluster-wide, 3 to 63 characters from `a-z`, `0-9`, and `-`, without `-` at the start or
+   end. An unpublished, unknown, or
+   belonging-to-a-locked-tenant page returns the same 404 response.
+3. **Public information per entry:** name, state and its start, uptime for 24 h, 7 and 30 days, and one bar per
+   day for 90 days. A day is a calendar day in the page's time zone, formed from the hourly values.
+   The state is mapped to `operational`, `degraded`, `down`, `maintenance` and `unknown`. PENDING
+   appears as operational, because the outage is not yet confirmed. Never public: target, type,
+   error message, error class, node names, monitor ID, and tenant.
+4. **Incidents** appear with start, end, and affected entry, without cause. Free-text notes from the tenant on an
+   incident are a later extension.
+5. **Delivery** under `GET /status/{slug}` as HTML and `GET /api/v1/public/status/{slug}` as JSON. Both use
+   the same public type. A test compares the JSON fields with a fixed list.
+6. **Load.** Each voter holds the result in memory for 30 s and computes it only once per page at a time.
+   `Cache-Control: public, max-age=30`, plus the rate limit of the public endpoints. The page does not need a quorum
+   and shows a note when the data is stale.
+7. **Permissions.** Creating and changing as for monitors; publishing only `tenant-admin`. Both are recorded in the audit log.
+8. **Data.** Table `status_pages` with the document as JSON; commands `PutStatusPage` and `DeleteStatusPage` in the
+   next free command level. When a monitor is deleted, its entries drop out on read. Included in the backup.
 
-**Bedingungen des Projektinhabers zu 2B (2026-12-26):** Der Eigenbau bleibt klein, und die Seite sieht nicht wesentlich
-schlechter aus als eine Seite mit JavaScript. Daraus folgt:
+**Conditions of the project owner on 2B (2026-12-26):** The in-house build stays small, and the page does not look significantly
+worse than a page with JavaScript. It follows that:
 
-- **Aufwand.** Nur `html/template` aus der Standardbibliothek, eine Vorlage, eine CSS-Datei und Texte für zwei Sprachen.
-  Kein eigenes Framework, keine neue Abhängigkeit. Modell, Rechte, Zwischenspeicher und Editor fallen bei 2A genauso an.
-- **Aussehen.** Farben, Abstände und Schrift kommen aus denselben CSS-Variablen wie die SPA, mit hellem und dunklem
-  Modus. Tagesbalken, Zustände und auf- und zuklappbare Gruppen brauchen nur HTML und CSS. Es fehlen fließende Live-Updates;
-  die Seite lädt sich stattdessen alle 60 s neu.
-- **Prüfpunkt.** Die Umsetzung beginnt mit einem Entwurf der fertigen Seite, den der Projektinhaber freigibt. Überzeugt er
-  nicht, gilt 2A.
+- **Effort.** Only `html/template` from the standard library, one template, one CSS file, and texts for two languages.
+  No own framework, no new dependency. Model, permissions, cache, and editor incur the same costs with 2A.
+- **Appearance.** Colors, spacing, and typography come from the same CSS variables as the SPA, with light and dark
+  mode. Day bars, states, and collapsible groups need only HTML and CSS. Fluid live updates are missing;
+  instead the page reloads every 60 s.
+- **Checkpoint.** Implementation begins with a draft of the finished page, which the project owner approves. If it does not convince, 2A applies.
 
-### Offene Fragen an den Projektinhaber
+### Open Questions for the Project Owner
 
-- **F1:** HTML vom Backend (Vorschlag 2B) oder Route in der SPA (2A)?
-- **F2:** Eigene Domain erst in der zweiten Stufe (Vorschlag)?
-- **F3:** Soll es Seiten mit Passwort geben? Vorschlag: nein, in der ersten Stufe nur öffentlich oder nicht
-  veröffentlicht.
-- **F4:** Sollen Incidents automatisch erscheinen (Vorschlag) oder erst nach Freigabe durch den Mandanten?
+- **F1:** HTML from the backend (proposal 2B) or route in the SPA (2A)?
+- **F2:** Custom domain only in the second stage (proposal)?
+- **F3:** Should there be pages with a password? Proposal: no; in the first stage only public or unpublished.
+- **F4:** Should incidents appear automatically (proposal), or only after approval by the tenant?
 
-### Freigegebener Entwurf (2026-12-26)
+### Approved Draft (2026-12-26)
 
-Der Projektinhaber hat den Entwurf der Seite freigegeben. Damit ist der Prüfpunkt erfüllt, und 2B gilt.
+The project owner approved the draft of the page. The checkpoint is thereby met, and 2B applies.
 
-- **Aufbau.** Oben steht der Gesamtzustand auf einer Fläche in der Farbe des schlechtesten Zustands, darunter die
-  aktuell betroffenen Einträge mit Beginn und Dauer. Es folgen die Gruppen mit Tagesbalken und Uptime, die Legende und
-  die behobenen Incidents (14 Tage offen, ältere zugeklappt). Gestörte Tage sind höher als ungestörte, damit die Farbe
-  nicht das einzige Merkmal ist.
-- **Zeitzone.** Ohne Skript kennt der Server die Zeitzone des Besuchers nicht. Deshalb hat jede Seite eine eigene; alle
-  Uhrzeiten nennen sie.
-- **Hingenommen.** Beim Neuladen springen auf- und zugeklappte Bereiche in den Ausgangszustand. Der Wert eines einzelnen
-  Tages erscheint nur beim Überfahren mit der Maus. Auf schmalen Bildschirmen sind 45 statt 90 Tage zu sehen.
-- **API-Tokens** dürfen Statusseiten nicht verwalten. Was öffentlich wird, entscheidet ein angemeldeter Mensch.
-- **CSS.** Es steht in der Seite selbst und ist in der CSP über seinen Hash erlaubt. So bleibt es bei einer Antwort.
+- **Layout.** At the top is the overall state on a surface in the color of the worst state, below it the
+  currently affected entries with start and duration. Then follow the groups with day bars and uptime, the legend, and
+  the resolved incidents (open for 14 days, older ones collapsed). Disrupted days are taller than undisrupted ones, so that color
+  is not the only indicator.
+- **Time zone.** Without a script, the server does not know the visitor's time zone. Therefore each page has its own; all times
+  name it.
+- **Tolerated.** On reload, expanded and collapsed sections return to their initial state. The value of a single
+  day appears only on hover. On narrow screens, 45 instead of 90 days are visible.
+- **API tokens** may not manage status pages. What becomes public is decided by a signed-in person.
+- **CSS.** It is included in the page itself and permitted in the CSP via its hash. This keeps it to one response.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Kunden des Mandanten sehen den Zustand ohne Konto. Die Trennung von internen und öffentlichen Daten steht im
-  Typsystem und wird getestet.
-- Negativ / Risiken: Neue Angriffsfläche ohne Anmeldung. HTML aus Mandantentexten verlangt konsequentes Escaping
-  (`html/template`, CSP ohne Skripte). Ist der Cluster selbst ausgefallen, ist auch die Statusseite weg; wer das
-  vermeiden will, betreibt die Voter an getrennten Standorten.
-- Folgearbeiten: Hauptagent: öffentlicher Typ, Veröffentlichungs- und Mandantenprüfung, CSP. Haiku-Agenten: Store,
-  Befehle, Vorlage, Editor in Angular, Doku.
+- Positive: The customers of the tenant see the state without an account. The separation of internal and public data is
+  enforced by the type system and is tested.
+- Negative / risks: New attack surface without sign-in. HTML from tenant texts requires consistent escaping
+  (`html/template`, CSP without scripts). If the cluster itself has failed, the status page is gone too; anyone who wants
+  to avoid this operates the voters at separate sites.
+- Follow-up work: Main agent: public type, publication and tenant check, CSP. Haiku agents: store,
+  commands, template, editor in Angular, docs.
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date       | Status   | By     | Note |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
-| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen, 2B mit den genannten Bedingungen |
-| 2026-12-26 | Accepted | Projektinhaber | im Chat; Entwurf der Seite freigegeben, Feld „Zeitzone“ ergänzt |
+| 2026-12-26 | Accepted | Project owner | in chat; open questions as proposed, 2B with the stated conditions |
+| 2026-12-26 | Accepted | Project owner | in chat; draft of the page approved, field "Time zone" added |

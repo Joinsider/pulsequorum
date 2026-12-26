@@ -1,171 +1,165 @@
-# ADR 0019: Recovery-CLI – Quorumverlust und Admin-Passwort
+# ADR 0019: Recovery CLI – Loss of Quorum and Admin Password
 
 |                 |                                                                                   |
 |-----------------|-----------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                          |
-| **Datum**       | 2026-10-25                                                                        |
-| **Entscheider** | Projektinhaber                                                                          |
-| **Bezug**       | FA-OBS-04, FA-CLU-08, FA-PKI-04, PF-06, ADR 0005, ADR 0006, ADR 0008, ADR 0012 A5 |
+| **Date**        | 2026-10-25                                                                        |
+| **Decider**     | Project owner                                                                          |
+| **References**  | FA-OBS-04, FA-CLU-08, FA-PKI-04, PF-06, ADR 0005, ADR 0006, ADR 0008, ADR 0012 A5 |
 
-## Kontext
+## Context
 
-FA-OBS-04 verlangt CLI-Unterbefehle im Binary für Recovery-Aufgaben. Genannt sind ausdrücklich der Peers-Override und
-das Zurücksetzen des Admin-Passworts. FA-CLU-08 und PF-06 verlangen ein dokumentiertes Verfahren für den Quorumverlust,
-das ohne automatisches Entfernen von Votern auskommt.
+FA-OBS-04 requires CLI subcommands in the binary for recovery tasks. The peers override and the reset of the admin password
+are explicitly named. FA-CLU-08 and PF-06 require a documented procedure for loss of quorum that gets by without
+automatically removing voters.
 
-Ausgangslage:
+Starting point:
 
-- Das Binary kennt heute nur `version` und `healthcheck`.
-- **Quorumverlust:** Fallen in einem Cluster mit 3 Votern 2 dauerhaft aus, gibt es keinen Leader mehr. Schreibzugriffe
-  und Mitgliedschaftsänderungen sind unmöglich, auch das Entfernen der toten Voter. hashicorp/raft bietet dafür
-  `raft.RecoverCluster`: Es schreibt offline eine neue Konfiguration in Log und Snapshot eines gestoppten Nodes. Das ist
-  von Natur aus unsicher:
-    - Einträge, die nur auf den verlorenen Nodes committet waren, gehen verloren.
-    - Einträge, die auf dem Überlebenden nie committet waren, werden committet.
-    - Laufen danach Nodes mit alten Zuständen weiter, droht Split-Brain.
-- `RecoverCluster` wendet beim Kompaktieren alle Logeinträge auf die übergebene FSM an. Unsere FSM schreibt direkt in
-  `state.db`. Beim Recovery wird `state.db` also wie bei einem normalen Neustart nachgezogen.
-- **Admin-Passwort:** Lokale Nutzer liegen im Raft-Zustand (ADR 0008). Ein Passwort lässt sich nur über einen
-  Raft-Befehl ändern; `state.db` direkt zu ändern würde die Replikate auseinanderlaufen lassen. Die Erst-Einrichtung
-  über den Setup-Token greift nur, solange es gar keinen Nutzer gibt.
+- The binary currently knows only `version` and `healthcheck`.
+- **Loss of quorum:** If 2 of 3 voters in a cluster fail permanently, there is no leader anymore. Write access and membership
+  changes are impossible, including the removal of the dead voters. hashicorp/raft offers `raft.RecoverCluster` for this: it
+  writes a new configuration offline into the log and snapshot of a stopped node. This is inherently unsafe:
+    - Entries that were committed only on the lost nodes are lost.
+    - Entries that were never committed on the survivor are committed.
+    - If nodes with old states continue to run afterwards, split brain threatens.
+- `RecoverCluster` applies all log entries to the passed FSM during compaction. Our FSM writes directly to `state.db`. During
+  recovery, `state.db` is therefore brought up to date as in a normal restart.
+- **Admin password:** Local users are in the Raft state (ADR 0008). A password can only be changed via a Raft command;
+  changing `state.db` directly would let the replicas diverge. The initial setup via the setup token applies only as long as
+  there is no user at all.
 
-## Optionen
+## Options
 
-### Quorumverlust
+### Loss of quorum
 
-**Option A: Offline-Befehl `admin recover` auf genau einem Überlebenden, die übrigen treten neu bei**
+**Option A: Offline command `admin recover` on exactly one survivor; the others rejoin**
 
-- Der Betreiber wählt den Überlebenden mit dem neuesten Log (`admin raft-info` zeigt letzten Index und Term). Nur dort
-  läuft `RecoverCluster`, mit diesem Node als einzigem Voter. Alle anderen Nodes werden geleert und treten als neue
-  Nodes mit neuen Tokens bei.
-- Vorteile:
-    - Es gibt genau einen gültigen Zustand, kein Abgleich unterschiedlicher Logs.
-    - Der Ablauf passt zum bestehenden Join, die Methode empfiehlt auch die hashicorp-Dokumentation.
-    - Gut testbar.
-- Nachteile:
-    - Die übrigen Überlebenden verlieren ihre lokalen Daten und holen den Zustand per Snapshot neu.
-    - Ihre lokal gespeicherten Heartbeats (Klasse B) gehen verloren. Die Kopien der replizierten Heartbeats auf dem
-      wiederhergestellten Node bleiben.
+- The operator selects the survivor with the newest log (`admin raft-info` shows last index and term). Only there
+  `RecoverCluster` runs, with this node as the only voter. All other nodes are emptied and rejoin as new nodes with new tokens.
+- Pros:
+    - There is exactly one valid state; no reconciliation of different logs.
+    - The procedure fits the existing join; the method is also recommended by the hashicorp documentation.
+    - Easy to test.
+- Cons:
+    - The other survivors lose their local data and fetch the state again via snapshot.
+    - Their locally stored heartbeats (class B) are lost. The copies of the replicated heartbeats on the recovered node remain.
 
-**Option B: `RecoverCluster` auf allen Überlebenden mit identischer Konfiguration**
+**Option B: `RecoverCluster` on all survivors with identical configuration**
 
-- Vorteile: Kein Neu-Beitritt, lokale Daten bleiben.
-- Nachteile:
-    - Haben die Überlebenden unterschiedlich lange Logs, kompaktiert jeder seinen eigenen Stand zu einem Snapshot.
-    - Ob Raft das danach sauber zusammenführt, hängt an Details. Ein Fehler zeigt sich erst später als abweichender
-      Zustand.
+- Pros: No rejoin, local data remains.
+- Cons:
+    - If the survivors have logs of different length, each compacts its own state into a snapshot.
+    - Whether Raft then merges this cleanly depends on details. An error only shows up later as a divergent state.
 
-**Option C: `peers.json` im Datenverzeichnis, beim Start ausgewertet (Consul/Nomad-Stil)**
+**Option C: `peers.json` in the data directory, evaluated at start (Consul/Nomad style)**
 
-- Vorteile: Bekanntes Muster.
-- Nachteile:
-    - Eine vergessene Datei wirkt bei jedem Start.
-    - Kein Dry-Run, keine Rückfrage.
-    - Dieselbe Mehrdeutigkeit wie B, sobald mehrere Nodes eine Datei bekommen.
+- Pros: Known pattern.
+- Cons:
+    - A forgotten file takes effect at every start.
+    - No dry run, no confirmation prompt.
+    - The same ambiguity as B, as soon as several nodes receive a file.
 
-### Admin-Passwort
+### Admin password
 
-**Option A: Online über den Cluster-Port mit dem Node-Zertifikat**
+**Option A: Online via the cluster port with the node certificate**
 
-- `admin reset-password` läuft neben dem laufenden Node (`docker exec`). Es nutzt das Zertifikat aus `DATA_DIR/tls`, um
-  über `ClusterService.Apply` die bestehenden Befehle zu schicken: neuer Hash per `PutEntity`/User, danach alle
-  Sitzungen widerrufen.
-- Vorteile:
-    - Keine neue Netzschnittstelle und kein neuer FSM-Befehl.
-    - Wirkt im ganzen Cluster.
-    - Wer `DATA_DIR` lesen kann, hat ohnehin den Master-Key und den Node-Schlüssel; das ist keine neue Berechtigung.
-- Nachteile: Braucht ein Quorum. Ohne Quorum zuerst `admin recover`.
+- `admin reset-password` runs alongside the running node (`docker exec`). It uses the certificate from `DATA_DIR/tls` to
+  send the existing commands via `ClusterService.Apply`: new hash via `PutEntity`/User, then revoke all sessions.
+- Pros:
+    - No new network interface and no new FSM command.
+    - Takes effect across the whole cluster.
+    - Anyone who can read `DATA_DIR` already has the master key and the node key; this is no new permission.
+- Cons: Requires a quorum. Without quorum, run `admin recover` first.
 
-**Option B: Einmal-Reset-Token, das der Nutzer in der UI einlöst**
+**Option B: One-time reset token that the user redeems in the UI**
 
-- Vorteile: Das Passwort tippt der Nutzer selbst in der UI.
-- Nachteile: Ein neuer API-Endpunkt und ein neues Token-Konzept nur für den Notfall.
+- Pros: The user types the password into the UI themselves.
+- Cons: A new API endpoint and a new token concept just for the emergency.
 
-## Entscheidung
+## Decision
 
-Für den Quorumverlust **Option A**, für das Passwort **Option A**.
+For loss of quorum **Option A**, for the password **Option A**.
 
-**1. Rahmen**
+**1. Framework**
 
-- Neue Unterbefehle unter `pulsequorum admin …`, eigenes Paket `internal/admincli`. Sie lesen dieselbe Umgebung wie
-  der Server (`DATA_DIR`, `ADVERTISE_ADDR`, …).
-- Ausgaben sind für Menschen gedacht. Wo sinnvoll gibt es `--json`.
-- Exit-Codes: 0 = Erfolg, 1 = Fehler, 2 = falsche Bedienung.
-- Kein Befehl gibt Geheimnisse aus oder nimmt sie als Argument entgegen.
+- New subcommands under `pulsequorum admin …`, own package `internal/admincli`. They read the same environment as the server
+  (`DATA_DIR`, `ADVERTISE_ADDR`, …).
+- Output is intended for humans. Where sensible, there is `--json`.
+- Exit codes: 0 = success, 1 = error, 2 = wrong usage.
+- No command outputs secrets or accepts them as an argument.
 
-**2. `admin raft-info` (offline, nur lesend)**
+**2. `admin raft-info` (offline, read-only)**
 
-- Gibt aus: Node-ID, letzten Log-Index und -Term, angewendeten Index aus `state.db`, letzte Raft-Konfiguration (ID,
-  Adresse, Rolle), Befehlsversion des Clusters (ADR 0018).
-- Läuft nur bei gestopptem Node. Der Raft-Log ist dann nicht gesperrt; läuft der Node noch, meldet der Befehl das klar,
-  statt zu warten.
-- Mit diesen Angaben wählt der Betreiber den Überlebenden: höchster Term, dann höchster Index.
+- Outputs: node ID, last log index and term, applied index from `state.db`, last Raft configuration (ID, address, role),
+  command version of the cluster (ADR 0018).
+- Runs only when the node is stopped. The Raft log is then not locked; if the node is still running, the command reports
+  this clearly instead of waiting.
+- With this information, the operator selects the survivor: highest term, then highest index.
 
 **3. `admin recover --yes` (offline)**
 
-- Läuft nur bei gestopptem Node. Ohne `--yes` zeigt der Befehl nur, was er tun würde: alte Konfiguration, neue
-  Konfiguration, betroffene Nodes, Warnung zum Datenverlust.
-- Erst wird gesichert: `raft/` und `state.db` als Kopie nach `DATA_DIR/recovery-backup-<zeit>/`. Scheitert die
-  Sicherung, bricht der Befehl ab.
-- Dann `raft.RecoverCluster` mit der FSM auf `state.db` und der Konfiguration **nur dieser Node als Voter**. Die Adresse
-  kommt aus der bisherigen Konfiguration.
-- Die IDs aller anderen bisherigen Mitglieder schreibt der Befehl nach `DATA_DIR/recovery-revoke.json`.
-- Beim nächsten Start schlägt der Node, sobald er Leader ist und die CA bereitsteht, für jede dieser IDs `RevokeNode`
-  vor (FA-PKI-04). Das löscht auch den Registereintrag (ADR 0017). Danach löscht er die Datei. Ein zurückkehrender alter
-  Node wird so an mTLS abgewiesen, statt mit veraltetem Zustand Wahlen zu stören (PF-06).
-- Die übrigen Überlebenden werden gestoppt. Ihr Datenverzeichnis wird beiseitegelegt, nicht gelöscht. Sie treten als
-  **neue Nodes** mit neuer Node-ID und neuem Join-Token bei. Ihre alten IDs sind gesperrt.
+- Runs only when the node is stopped. Without `--yes`, the command only shows what it would do: old configuration, new
+  configuration, affected nodes, warning about data loss.
+- First a backup is made: `raft/` and `state.db` as a copy to `DATA_DIR/recovery-backup-<time>/`. If the backup fails, the
+  command aborts.
+- Then `raft.RecoverCluster` with the FSM on `state.db` and the configuration with **only this node as voter**. The address
+  comes from the previous configuration.
+- The command writes the IDs of all other previous members to `DATA_DIR/recovery-revoke.json`.
+- At the next start, as soon as the node is leader and the CA is available, it proposes `RevokeNode` for each of these IDs
+  (FA-PKI-04). This also deletes the registry entry (ADR 0017). Afterwards it deletes the file. A returning old node is thus
+  rejected at mTLS, instead of disturbing elections with outdated state (PF-06).
+- The other survivors are stopped. Their data directory is set aside, not deleted. They rejoin as **new nodes** with a new
+  node ID and a new join token. Their old IDs are blocked.
 
 **4. `admin reset-password --username <name> [--tenant <id>]` (online)**
 
-- Liest das neue Passwort von stdin, ohne Echo bei einem Terminal, mit Wiederholung. Alternativ aus `--password-file`.
-- Prüft es mit `auth.CheckPassword` und hasht es mit `auth.HashPassword` (Argon2id).
-- Liest Nutzer und Revision aus der lokalen `state.db`, nur lesend; SQLite im WAL-Modus erlaubt das neben dem laufenden
-  Node.
-- Schickt über den Cluster-Port des lokalen Nodes (`ADVERTISE_ADDR`, mTLS mit dem Node-Zertifikat, Rolle Voter)
-  `PutEntity`/User mit dem neuen Hash und der gelesenen Revision, dann den Widerruf aller Sitzungen des Nutzers. Ein
-  Follower leitet wie gewohnt an den Leader weiter (AP-2.3).
-- Akteur im Befehl ist `KIND_SYSTEM` mit der ID `cli:<node-id>` (Audit, FA-DAT-01).
-- Ein gesperrter Nutzer wird nur auf ausdrücklichen Wunsch (`--enable`) wieder aktiviert.
-- Ohne Leader oder Quorum gibt es eine klare Fehlermeldung mit Hinweis auf `admin recover`.
+- Reads the new password from stdin, without echo when using a terminal, with repetition. Alternatively from `--password-file`.
+- Checks it with `auth.CheckPassword` and hashes it with `auth.HashPassword` (Argon2id).
+- Reads user and revision from the local `state.db`, read-only; SQLite in WAL mode allows this alongside the running node.
+- Sends, via the cluster port of the local node (`ADVERTISE_ADDR`, mTLS with the node certificate, role voter),
+  `PutEntity`/User with the new hash and the read revision, then revokes all sessions of the user. A follower forwards to the
+  leader as usual (AP-2.3).
+- The actor in the command is `KIND_SYSTEM` with the ID `cli:<node-id>` (audit, FA-DAT-01).
+- A locked user is reactivated only on explicit request (`--enable`).
+- Without a leader or quorum, there is a clear error message with a pointer to `admin recover`.
 
-**5. Abgrenzung**
+**5. Scope**
 
-- „Knoten ersetzen“ (FA-CLU-08) bleibt in der Admin-API und kommt in die Admin-UI (AP-2.8). Ohne Quorumverlust braucht
-  es keine CLI.
-- Probes (P5) brauchen keine Recovery-Befehle.
+- “Replace node” (FA-CLU-08) remains in the admin API and comes into the admin UI (AP-2.8). Without loss of quorum, no CLI is
+  needed.
+- Probes (P5) do not need recovery commands.
 
-**6. Runbook und Tests**
+**6. Runbook and tests**
 
-- Runbook `docs/operations/recovery.md`: Quorumverlust Schritt für Schritt, Entscheidungshilfe für die Wahl des
-  Überlebenden, Passwort-Reset, Fehlerbilder.
-- Integrationstest in `internal/clusterhost`:
-    - 3 Voter, 2 werden gestoppt.
-    - `recover` auf dem dritten.
-    - Neustart als Single-Voter mit allen bisher committeten Daten.
-    - Gesperrte alte IDs.
-    - Neuer Beitritt eines frischen Nodes.
-    - Passwort-Reset über einen Follower.
-- Die Abnahme im Chaos-Test folgt mit AP-2.9.
+- Runbook `docs/operations/recovery.md`: loss of quorum step by step, decision aid for choosing the survivor, password reset,
+  failure patterns.
+- Integration test in `internal/clusterhost`:
+    - 3 voters, 2 are stopped.
+    - `recover` on the third.
+    - Restart as single voter with all previously committed data.
+    - Blocked old IDs.
+    - New join of a fresh node.
+    - Password reset via a follower.
+- The acceptance in the chaos test follows with AP-2.9.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Ein klarer, getesteter Weg aus dem Quorumverlust mit genau einem gültigen Zustand.
-    - Alte Nodes können nach der Recovery nicht mehr stören.
-    - Passwort-Reset ohne neue Angriffsfläche, über die bestehenden, deterministischen Befehle.
-- **Negativ / Risiken:**
-    - `recover` kann Daten verlieren: Einträge, die nur auf den ausgefallenen Nodes committet waren, gehen verloren.
-      Bestätigung, Dry-Run und Sicherung mildern das, verhindern es aber nicht.
-    - Die neu beitretenden Nodes verlieren ihre lokalen Heartbeats.
-    - Der Reset setzt Zugriff auf `DATA_DIR` voraus. Wer den hat, kontrolliert den Node ohnehin.
-- **Folgearbeiten:**
-    - Chaos-Test des Runbooks (AP-2.9).
-    - Eintrag im Audit-Log (P3).
+- **Positive:**
+    - A clear, tested path out of the loss of quorum with exactly one valid state.
+    - Old nodes can no longer disturb the cluster after recovery.
+    - Password reset without new attack surface, via the existing deterministic commands.
+- **Negative / risks:**
+    - `recover` can lose data: entries that were committed only on the failed nodes are lost. Confirmation, dry run and backup
+      mitigate this but do not prevent it.
+    - The newly rejoining nodes lose their local heartbeats.
+    - The reset requires access to `DATA_DIR`. Anyone who has it already controls the node.
+- **Follow-up work:**
+    - Chaos test of the runbook (AP-2.9).
+    - Entry in the audit log (P3).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung         |
+| Date       | Status   | By       | Note              |
 |------------|----------|----------|-------------------|
 | 2026-10-25 | Proposed | Claude   |                   |
-| 2026-10-25 | Accepted | Projektinhaber | im Chat bestätigt |
+| 2026-10-25 | Accepted | Project owner | confirmed in chat |

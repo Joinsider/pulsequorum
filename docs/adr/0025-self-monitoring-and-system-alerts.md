@@ -1,212 +1,210 @@
-# ADR 0025: Selbstüberwachung, Systemalerts und Prometheus-Metriken
+# ADR 0025: Self-Monitoring, System Alerts and Prometheus Metrics
 
 |                 |                                                                                                                                                                                                                                                                                               |
 |-----------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                                                                                                                                                                                                                      |
-| **Datum**       | 2026-11-17                                                                                                                                                                                                                                                                                    |
-| **Entscheider** | Projektinhaber                                                                                                                                                                                                                                                                                      |
-| **Bezug**       | FA-OBS-01/02, FA-REP-05/06, FA-PKI-06, Z-S-03, AS-05, PF-12, PF-21; ADR 0012 (A7, Snapshot-Timeout), 0013 (WAL-Größe), 0014 (Outbox), 0017 (Node-Gesundheit), 0018 (Feature-Gates, gemischte Versionen), 0020 (Uhrversatz), 0022 (Selbstgesundheit), 0023 (Drosselung), 0024 (Degraded-Modus) |
+| **Date**        | 2026-11-17                                                                                                                                                                                                                                                                                    |
+| **Decider**     | Project owner                                                                                                                                                                                                                                                                                      |
+| **References**  | FA-OBS-01/02, FA-REP-05/06, FA-PKI-06, Z-S-03, AS-05, PF-12, PF-21; ADR 0012 (A7, snapshot timeout), 0013 (WAL size), 0014 (outbox), 0017 (node health), 0018 (feature gates, mixed versions), 0020 (clock skew), 0022 (self-health), 0023 (throttling), 0024 (degraded mode) |
 
-## Kontext
+## Context
 
-Der Cluster erkennt schon viele Störungen, meldet sie aber nur im Log, in der Health-API oder in der Cluster-Ansicht.
-Ein Plattform-Admin erfährt davon nicht aktiv. Gefordert ist:
+The cluster already detects many disturbances, but reports them only in the log, in the health API or in the cluster view.
+A platform admin does not learn of them actively. Required is:
 
-- **FA-OBS-01:** Systemalerts an einen plattformweiten Admin-Kanal für folgende Störungen:
-    - Voter offline
-    - Quorum verloren bzw. wiederhergestellt
-    - Replikationsrückstand
-    - Uhrzeitabweichung > 2 s
-    - Speicherplatz knapp (< 15 %)
-    - WAL-Datei > 512 MB
-    - Raft-Stand `stale`
-    - Zertifikatsablauf
-    - Inkarnationswechsel
-    - abweichender FSM-Fingerprint
-- **FA-REP-05:** Ab einem Replikationsrückstand von 5 min (Standard) gibt es einen Systemalert.
-- **FA-REP-06:** Ein unerwarteter Inkarnationswechsel eines Nodes (Datenverlust) wird gemeldet.
-- **FA-PKI-06:** Vor dem Ablauf der CA und der Node-Zertifikate wird gewarnt, 30, 7 und 1 Tag vorher.
-- **FA-OBS-02:** Prometheus-Metriken unter `/metrics`, optional, abschaltbar und separat absicherbar.
-- **Offene Systemalerts aus früheren ADRs:**
-    - Node in der Konnektivität eingeschränkt (ADR 0022, AS-05)
-    - gemischte Versionen über längere Zeit (ADR 0018)
-    - Snapshot-Timeout beim Join (ADR 0012)
+- **FA-OBS-01:** System alerts to a platform-wide admin channel for the following disturbances:
+    - voter offline
+    - quorum lost or restored
+    - replication lag
+    - clock deviation > 2 s
+    - disk space low (< 15%)
+    - WAL file > 512 MB
+    - Raft state `stale`
+    - certificate expiry
+    - incarnation change
+    - deviating FSM fingerprint
+- **FA-REP-05:** From a replication lag of 5 min (default), there is a system alert.
+- **FA-REP-06:** An unexpected incarnation change of a node (data loss) is reported.
+- **FA-PKI-06:** A warning is given before the expiry of the CA and the node certificates, 30, 7 and 1 days in advance.
+- **FA-OBS-02:** Prometheus metrics under `/metrics`, optional, can be switched off, and separately securable.
+- **Open system alerts from earlier ADRs:**
+    - Node with restricted connectivity (ADR 0022, AS-05)
+    - mixed versions over a longer period (ADR 0018)
+    - snapshot timeout during join (ADR 0012)
 
-Was schon da ist:
+What already exists:
 
-| Signal                       | Wo                                                                 |
+| Signal                       | Where                                                              |
 |------------------------------|--------------------------------------------------------------------|
-| Voter erreichbar (`healthy`) | Register, der Leader entscheidet (ADR 0017)                        |
-| Konnektivität eingeschränkt  | Register (ADR 0022)                                                |
-| Uhrversatz je Peer           | `clockwatch` auf jedem Voter (ADR 0020)                            |
-| Replikationsrückstand        | `replication.PeerStatus.Lag` (nur die eigene Sicht des Nodes)      |
-| Raft-Stand `stale`           | `/api/v1/health` des jeweiligen Nodes                              |
-| WAL-Größe                    | `sqlite.DB.WALSize`                                                |
-| Inkarnation                  | lokal in `metrics.db`; nicht im Register                           |
-| CA-Zertifikat                | replizierter Zustand; Node-Zertifikate nur auf dem jeweiligen Node |
-| FSM-Fingerprint              | wird berechnet, aber im Betrieb nie zwischen Nodes verglichen      |
-| Degraded-Zustand             | `internal/degraded` (ADR 0024)                                     |
-| Speicherplatz                | wird nicht gemessen                                                |
+| Voter reachable (`healthy`)  | Registry, the leader decides (ADR 0017)                            |
+| Connectivity restricted      | Registry (ADR 0022)                                                |
+| Clock offset per peer        | `clockwatch` on every voter (ADR 0020)                             |
+| Replication lag              | `replication.PeerStatus.Lag` (only the node's own view)            |
+| Raft state `stale`           | `/api/v1/health` of the respective node                            |
+| WAL size                     | `sqlite.DB.WALSize`                                                |
+| Incarnation                  | locally in `metrics.db`; not in the registry                       |
+| CA certificate               | replicated state; node certificates only on the respective node    |
+| FSM fingerprint              | is computed, but never compared between nodes in operation         |
+| Degraded state               | `internal/degraded` (ADR 0024)                                     |
+| Disk space                   | not measured                                                       |
 
-Der Leader fragt alle Voter alle 15 s per `GetStatus` ab. Prometheus-Metriken gibt es noch nicht.
+The leader queries all voters every 15 s via `GetStatus`. There are no Prometheus metrics yet.
 
-## Optionen
+## Options
 
-### Wo liegt der Admin-Kanal?
+### Where does the admin channel live?
 
-**A1: Kanal aus der Umgebung (`SYSTEM_ALERT_URL`) auf jedem Node, lokal versendet**
+**A1: Channel from the environment (`SYSTEM_ALERT_URL`) on every node, sent locally**
 
-- Vorteile: Funktioniert auch ohne Quorum.
-- Nachteile:
-    - Das Geheimnis liegt im Klartext in der Konfiguration jedes Nodes.
-    - Keine UI, kein Testversand, keine Ereignisfilter, keine Drosselung über den Cluster.
-    - Jeder Node meldet selbst, also kommen Duplikate.
+- Pros: Works without quorum.
+- Cons:
+    - The secret lies in plaintext in the configuration of every node.
+    - No UI, no test send, no event filters, no throttling across the cluster.
+    - Every node reports on its own, so duplicates arise.
 
-**A2: Normale Benachrichtigungskanäle in einem reservierten Systemmandanten, versendet über die Outbox**
+**A2: Normal notification channels in a reserved system tenant, sent via the outbox**
 
-- Vorteile: Verschlüsselung, Maskierung, UI, Testversand, Rate-Limit, Bündelung und *at least once* sind schon gebaut.
-  Pro Störung meldet nur der Leader.
-- Nachteile: Ohne Quorum gibt es keine Outbox. Ausgerechnet „Quorum verloren“ ginge so nicht raus.
+- Pros: Encryption, masking, UI, test send, rate limit, bundling and *at least once* are already built. Per disturbance, only
+  the leader reports.
+- Cons: Without quorum there is no outbox. Precisely “quorum lost” would not get out this way.
 
-**A3: A2, dazu „Quorum verloren“ über den Degraded-Absender aus ADR 0024**
+**A3: A2, plus “quorum lost” via the degraded sender from ADR 0024**
 
-- Vorteile: Wie A2. Den einen Fall ohne Leader deckt der Pfad ab, der dafür schon existiert. Er liest die Systemkanäle
-  aus dem lokalen Zustand und kennzeichnet den Alert als unbestätigt.
-- Nachteile: Zwei Versandwege für Systemalerts.
+- Pros: As A2. The one case without a leader is covered by the path that already exists for it. It reads the system channels
+  from the local state and marks the alert as unconfirmed.
+- Cons: Two delivery paths for system alerts.
 
-### Wer erkennt die Störungen?
+### Who detects the disturbances?
 
-**B1: Jeder Node meldet seine eigenen Störungen**
+**B1: Each node reports its own disturbances**
 
-- Nachteile: Ein ausgefallener Node meldet nichts. Gleichartige Störungen kommen mehrfach. Die Hysterese wäre lokal und
-  ginge beim Neustart verloren.
+- Cons: A failed node reports nothing. Similar disturbances arrive multiple times. The hysteresis would be local and would be
+  lost on restart.
 
-**B2: Der Leader sammelt alle Signale über die bestehende `GetStatus`-Runde, bewertet sie und schreibt nur
-Zustandswechsel per Raft**
+**B2: The leader collects all signals via the existing `GetStatus` round, evaluates them and writes only state changes via
+Raft**
 
-- Vorteile: Eine Entscheidungsstelle, wie bei `SetNodeHealth` und `SetNodeConnectivity`. Der Zustand überlebt einen
-  Leaderwechsel, und die Zustellung folgt ADR 0014.
-- Nachteile: Neue additive Felder in `GetStatus`, ein neuer Befehl und eine neue Tabelle.
+- Pros: One decision point, as with `SetNodeHealth` and `SetNodeConnectivity`. The state survives a leader change, and
+  delivery follows ADR 0014.
+- Cons: New additive fields in `GetStatus`, a new command and a new table.
 
-### Wie entstehen die Metriken?
+### How do the metrics come about?
 
-**C1: `prometheus/client_golang` (Apache-2.0) mit eigener Registry, ohne globalen Zustand**
+**C1: `prometheus/client_golang` (Apache-2.0) with its own registry, without global state**
 
-- Vorteile: Verbreiteter Standard, korrektes Textformat, Histogramme.
-- Nachteile: Neue Abhängigkeit, mit `prometheus/common`, `procfs` und `client_model`; `protobuf` und `x/sys` sind schon
-  da.
+- Pros: Widespread standard, correct text format, histograms.
+- Cons: New dependency, with `prometheus/common`, `procfs` and `client_model`; `protobuf` and `x/sys` are already present.
 
-**C2: Eigenes Textformat (~200 Zeilen)**
+**C2: Own text format (~200 lines)**
 
-- Vorteile: Keine neue Abhängigkeit.
-- Nachteile: Histogramme, Escaping und das OpenMetrics-Format müsste man selbst pflegen. Fehler fallen erst beim Scrapen
-  auf.
+- Pros: No new dependency.
+- Cons: Histograms, escaping and the OpenMetrics format would have to be maintained by ourselves. Errors become visible only
+  when scraping.
 
-## Entscheidung
+## Decision
 
-**A3, B2 und C1.**
+**A3, B2 and C1.**
 
-### 1. Systemmandant und Systemkanäle
+### 1. System tenant and system channels
 
-- Reservierter Mandant mit der ID `_system`, der beim Bootstrap bzw. beim Anheben auf Level 6 einmal per Raft angelegt
-  wird. Er hat keine Monitore, keine Nutzer und kein Kontingent.
-- Seine Kanäle sind gewöhnliche Benachrichtigungskanäle. Sie haben den neuen Ereignistyp `system` und dieselbe
-  Verschlüsselung, Maskierung und Prüfung der Ziele wie Mandantenkanäle.
-- Verwaltet werden sie über `/api/v1/admin/system-channels` (Liste, Anlegen, Ändern, Löschen, Testversand), **nur mit
-  der Rolle `platform-admin`**. Die Mandanten-API lehnt `_system` überall ab; die Mandantengrenze bleibt so geschlossen.
-- Ist kein Systemkanal eingerichtet, gibt es nur Log, Metrik und den Hinweis in der Admin-UI.
+- Reserved tenant with the ID `_system`, which is created once via Raft at bootstrap or when raising to level 6. It has no
+  monitors, no users and no quota.
+- Its channels are ordinary notification channels. They have the new event type `system` and the same encryption, masking and
+  target checking as tenant channels.
+- They are managed via `/api/v1/admin/system-channels` (list, create, change, delete, test send), **only with the role
+  `platform-admin`**. The tenant API rejects `_system` everywhere; the tenant boundary thus remains closed.
+- If no system channel is set up, there is only the log, the metric and the hint in the admin UI.
 
-### 2. Signale: additive Felder in `GetStatusResponse`
+### 2. Signals: additive fields in `GetStatusResponse`
 
-Jeder Voter meldet:
+Every voter reports:
 
-| Feld                                   | Inhalt                                                                    |
+| Field                                  | Content                                                                   |
 |----------------------------------------|---------------------------------------------------------------------------|
-| `incarnation`                          | Inkarnation aus `metrics.db`                                              |
-| `disk_free_ratio`                      | Anteil freier Bytes im Datenverzeichnis, per `statfs`                     |
-| `state_wal_bytes`, `metrics_wal_bytes` | WAL-Größen beider Datenbanken                                             |
-| `cert_not_after_ms`                    | Ablauf des eigenen Node-Zertifikats                                       |
-| `replication_lag_ms`                   | größter eigener Rückstand zu einem verbundenen Peer; `-1` = nie aufgeholt |
-| `fingerprint_index`, `fingerprint`     | letzter Prüfpunkt, siehe Punkt 4                                          |
+| `incarnation`                          | incarnation from `metrics.db`                                             |
+| `disk_free_ratio`                      | share of free bytes in the data directory, via `statfs`                   |
+| `state_wal_bytes`, `metrics_wal_bytes` | WAL sizes of both databases                                               |
+| `cert_not_after_ms`                    | expiry of the own node certificate                                        |
+| `replication_lag_ms`                   | largest own lag to a connected peer; `-1` = never caught up              |
+| `fingerprint_index`, `fingerprint`     | last checkpoint, see point 4                                              |
 
-Ältere Nodes senden diese Felder nicht. Für sie gibt es kein Signal und keinen Alert. Applied- und Commit-Index sowie
-`last_contact_ms` liefert `GetStatus` schon heute; daraus leitet der Leader `stale` ab wie die Health-API.
+Older nodes do not send these fields. For them there is no signal and no alert. The applied and commit index as well as
+`last_contact_ms` are already delivered by `GetStatus` today; from these the leader derives `stale` as the health API does.
 
-### 3. Bewertung auf dem Leader (`internal/sysalert`)
+### 3. Evaluation on the leader (`internal/sysalert`)
 
-Ein Collector auf dem Leader bewertet alle 30 s:
+A collector on the leader evaluates every 30 s:
 
-| Art (`kind`)           | Betreff      | Bedingung (Standard)                                                                   | Hysterese                                   |
+| Kind (`kind`)          | Subject      | Condition (default)                                                                    | Hysteresis                                  |
 |------------------------|--------------|----------------------------------------------------------------------------------------|---------------------------------------------|
-| `voter_offline`        | Node         | `healthy = false` im Register                                                          | sofort (das Register hat schon eine eigene) |
-| `node_impaired`        | Node         | `connectivity_impaired` im Register                                                    | sofort                                      |
-| `replication_lag`      | Node         | `replication_lag_ms` ≥ `REPLICATION_LAG_ALERT` (5 min) oder nie aufgeholt seit > 5 min | 2 Bewertungen                               |
-| `clock_skew`           | Node         | \|Versatz\| > `CLOCK_SKEW_ALERT` (2 s)                                                 | 2 Bewertungen                               |
-| `disk_low`             | Node         | `disk_free_ratio` < `DISK_FREE_ALERT` (0,15)                                           | 2 Bewertungen                               |
-| `wal_large`            | Node         | eine WAL > `WAL_SIZE_ALERT` (512 MB)                                                   | 2 Bewertungen                               |
-| `raft_stale`           | Node         | Applied-Rückstand bzw. `last_contact` über der Schwelle aus ADR 0012 A9                | 2 Bewertungen                               |
-| `cert_expiry`          | CA bzw. Node | Ablauf in ≤ 30 / 7 / 1 Tagen                                                           | je Stufe einmal                             |
-| `incarnation_changed`  | Node         | gemeldete Inkarnation ≠ zuletzt bekannte                                               | einmalig, kein Ende                         |
-| `fingerprint_mismatch` | Prüfpunkt    | Fingerprints bei gleichem Index verschieden                                            | einmalig je Prüfpunkt                       |
-| `mixed_versions`       | Cluster      | `max_command_version` der Voter seit > 24 h verschieden                                | einmal am Tag                               |
-| `quorum`               | Cluster      | siehe Punkt 5                                                                          | –                                           |
+| `voter_offline`        | Node         | `healthy = false` in the registry                                                      | immediate (the registry has its own)        |
+| `node_impaired`        | Node         | `connectivity_impaired` in the registry                                                | immediate                                   |
+| `replication_lag`      | Node         | `replication_lag_ms` ≥ `REPLICATION_LAG_ALERT` (5 min) or never caught up for > 5 min  | 2 evaluations                               |
+| `clock_skew`           | Node         | \|offset\| > `CLOCK_SKEW_ALERT` (2 s)                                                  | 2 evaluations                               |
+| `disk_low`             | Node         | `disk_free_ratio` < `DISK_FREE_ALERT` (0.15)                                           | 2 evaluations                               |
+| `wal_large`            | Node         | one WAL > `WAL_SIZE_ALERT` (512 MB)                                                    | 2 evaluations                               |
+| `raft_stale`           | Node         | applied lag or `last_contact` above the threshold from ADR 0012 A9                     | 2 evaluations                               |
+| `cert_expiry`          | CA or node   | expiry in ≤ 30 / 7 / 1 days                                                            | once per level                              |
+| `incarnation_changed`  | Node         | reported incarnation ≠ last known                                                      | once, no end                                |
+| `fingerprint_mismatch` | Checkpoint   | fingerprints differ at the same index                                                  | once per checkpoint                         |
+| `mixed_versions`       | Cluster      | `max_command_version` of the voters differs for > 24 h                                 | once a day                                  |
+| `quorum`               | Cluster      | see point 5                                                                            | –                                           |
 
-- Ein Alert endet, wenn die Bedingung 2 Bewertungen lang nicht mehr gilt. Dann geht eine Entwarnung raus. Ausnahmen sind
-  die einmaligen Arten.
-- Erst nach einer vollständigen `GetStatus`-Runde in der aktuellen Leaderschaft wird bewertet, wie in ADR 0022.
-- Meldet ein Node gar nicht, gilt nur `voter_offline`. Für einen Node, den niemand erreicht, entstehen also keine
-  Folgealarme.
-- Die letzte bekannte Inkarnation je Node steht im replizierten Zustand (Punkt 6). Ein Leaderwechsel gilt daher nicht
-  als Wechsel. Neu registrierte Nodes werden ohne Alert übernommen.
+- An alert ends when the condition has not applied for 2 evaluations. Then an all-clear is sent. The exceptions are the
+  one-time kinds.
+- Evaluation takes place only after a complete `GetStatus` round in the current leadership, as in ADR 0022.
+- If a node does not report at all, only `voter_offline` applies. For a node that nobody reaches, therefore no follow-on
+  alerts arise.
+- The last known incarnation per node is in the replicated state (point 6). A leader change therefore does not count as a
+  change. Newly registered nodes are adopted without an alert.
 
-### 4. FSM-Fingerprint-Prüfpunkte
+### 4. FSM fingerprint checkpoints
 
-- Der Leader schlägt jede Stunde `Checkpoint{}` vor; der Befehl ändert nichts.
-- Jeder Node berechnet beim Anwenden in derselben Transaktion den Fingerprint und hält ihn nur im Speicher, also nicht
-  repliziert. Der Wert hängt nur vom Zustand ab, `Apply` bleibt deterministisch.
-- Die Kosten fallen einmal pro Stunde an. Grob gemessen dauert ein Fingerprint mit 1.000 Monitoren und 30 Tagen Historie
-  unter einer Sekunde; die Abnahme misst das nach.
-- Weicht ein Fingerprint bei gleichem `fingerprint_index` ab, meldet der Leader `fingerprint_mismatch` mit den
-  betroffenen Nodes. Er repariert nichts automatisch; das Runbook beschreibt die Neusynchronisation per Snapshot.
+- The leader proposes `Checkpoint{}` every hour; the command changes nothing.
+- Every node computes the fingerprint when applying, in the same transaction, and keeps it only in memory, that is, not
+  replicated. The value depends only on the state, so `Apply` remains deterministic.
+- The cost arises once per hour. Roughly measured, a fingerprint with 1,000 monitors and 30 days of history takes under one
+  second; the acceptance measures this.
+- If a fingerprint differs at the same `fingerprint_index`, the leader reports `fingerprint_mismatch` with the affected nodes.
+  It repairs nothing automatically; the runbook describes resynchronization via snapshot.
 
 ### 5. Quorum
 
-- **Verlust:** Der Degraded-Absender jeder Partition (ADR 0024) schickt beim Eintritt in den Degraded-Modus einmal
-  „Quorum lost (x/n nodes reachable)“ an die Systemkanäle aus dem lokalen Zustand. Der Alert ist unbestätigt und hat ein
-  eigenes Präfix für die `alertId`. Er wird im lokalen Protokoll vermerkt, aber nicht gemeldet und nicht beurteilt.
-- **Rückkehr:** Der erste Leader mit einer Lücke aus ADR 0024 (`last_issued_at_ms`) legt `quorum`-Entwarnung „Quorum
-  restored after <Dauer>“ an. Kurze Leaderwechsel ohne Lücke (< 5 s) bleiben still.
+- **Loss:** The degraded sender of each partition (ADR 0024) sends “Quorum lost (x/n nodes reachable)” once when entering the
+  degraded mode, to the system channels from the local state. The alert is unconfirmed and has its own prefix for the
+  `alertId`. It is noted in the local log, but not reported and not judged.
+- **Return:** The first leader with a gap from ADR 0024 (`last_issued_at_ms`) creates the `quorum` all-clear “Quorum
+  restored after <duration>”. Short leader changes without a gap (< 5 s) remain silent.
 
-### 6. Datenmodell (Befehlsversion 6)
+### 6. Data model (command version 6)
 
-- Tabelle `system_alerts(kind, subject, active, level, since_ms, updated_ms, details_json)` mit dem Primärschlüssel
-  `(kind, subject)`. `level` ist die Ablaufstufe bzw. ein Zähler. Die Tabelle geht in den Fingerprint ein.
-- Tabelle `node_incarnations(node_id, incarnation, seen_ms)`.
-- Befehl `SetSystemAlert{kind, subject, active, level, details}`, nur vom Leader und nur bei Wechseln. Die FSM schreibt
-  die Zeile und legt für jeden aktiven Kanal des Mandanten `_system`, der `system` abonniert, einen Outbox-Eintrag an:
+- Table `system_alerts(kind, subject, active, level, since_ms, updated_ms, details_json)` with the primary key
+  `(kind, subject)`. `level` is the expiry level or a counter. The table enters the fingerprint.
+- Table `node_incarnations(node_id, incarnation, seen_ms)`.
+- Command `SetSystemAlert{kind, subject, active, level, details}`, only from the leader and only on changes. The FSM writes the
+  row and, for each active channel of the tenant `_system` that subscribes to `system`, creates an outbox entry:
     - `alert_key = sys:<kind>:<subject>:<since>:<active|clear>`
-    - Ereignis `system`
-    - Nutzlast mit `kind`, `subject`, `active`, `details` und der Absender-Sicht aus ADR 0024
-- Befehl `RecordIncarnation{node_id, incarnation}`.
-- Befehl `Checkpoint{}`.
-- `details` enthält nur Messwerte und Node-IDs, keine Geheimnisse und keine Fehlertexte von Zielen.
-- Unter Level 6 wird nichts geschrieben; der Collector protokolliert dann nur.
-- Drosselung und Bündelung laufen wie bei Mandantenkanälen (ADR 0023).
+    - event `system`
+    - payload with `kind`, `subject`, `active`, `details` and the sender view from ADR 0024
+- Command `RecordIncarnation{node_id, incarnation}`.
+- Command `Checkpoint{}`.
+- `details` contains only measured values and node IDs, no secrets and no error texts from targets.
+- Below level 6, nothing is written; the collector then only logs.
+- Throttling and bundling work as for tenant channels (ADR 0023).
 
 ### 7. Prometheus
 
-- Abhängigkeit `github.com/prometheus/client_golang`, eine eigene `prometheus.Registry` je Prozess, keine globalen
-  Collectoren.
-- **Endpunkt:** `METRICS_ADDR` (Standard leer, also aus) startet einen eigenen Listener mit nur `/metrics`. Er läuft
-  getrennt vom API-Port und lässt sich so per Firewall oder Netzwerk absichern.
-- **Optionaler Bearer-Token:** `METRICS_TOKEN` oder `METRICS_TOKEN_FILE`, Vergleich in konstanter Zeit.
-- Es gibt keine Labels mit Mandanten- oder Monitornamen, nur Typen, Node-IDs und Zustände. So bleiben die Metriken
-  mandantenneutral und die Kardinalität klein.
+- Dependency `github.com/prometheus/client_golang`, one own `prometheus.Registry` per process, no global collectors.
+- **Endpoint:** `METRICS_ADDR` (default empty, thus off) starts a separate listener with only `/metrics`. It runs separately
+  from the API port and can thus be secured via firewall or network.
+- **Optional bearer token:** `METRICS_TOKEN` or `METRICS_TOKEN_FILE`, comparison in constant time.
+- There are no labels with tenant or monitor names, only types, node IDs and states. This keeps the metrics tenant-neutral and
+  the cardinality small.
 
-| Metrik                                                                                                           | Typ        |
+| Metric                                                                                                           | Type       |
 |------------------------------------------------------------------------------------------------------------------|------------|
 | `pulsequorum_checks_total{type,result}`                                                                        | Counter    |
-| `pulsequorum_check_duration_seconds{type}`                                                                     | Histogramm |
+| `pulsequorum_check_duration_seconds{type}`                                                                     | Histogram  |
 | `pulsequorum_checks_running`                                                                                   | Gauge      |
 | `pulsequorum_raft_state{state}`                                                                                | Gauge      |
 | `pulsequorum_raft_applied_index`, `pulsequorum_raft_commit_index`, `pulsequorum_raft_last_contact_seconds` | Gauges     |
@@ -223,37 +221,36 @@ Ein Collector auf dem Leader bewertet alle 30 s:
 
 ### 8. UI
 
-- Cluster-Ansicht: Liste der aktiven Systemalerts.
-- Admin-Bereich: Verwaltung der Systemkanäle (Formular wie bei Mandantenkanälen).
+- Cluster view: list of the active system alerts.
+- Admin area: management of the system channels (form as for tenant channels).
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Plattform-Admins erfahren aktiv von jeder Störung aus FA-OBS-01, je Störung einmal und mit Entwarnung.
-    - Verschlüsselung, Maskierung, Drosselung und *at least once* gelten ohne neuen Versandweg.
-    - Abweichende Replikas fallen im Betrieb auf und nicht erst im Test.
-    - Prometheus deckt Langzeitbeobachtung und eigene Schwellen ab.
-- **Negativ / Risiken:**
-    - Neue Abhängigkeit (C1) mit drei transitiven Modulen. Die Lizenzprüfung (`make licenses`) wird um sie ergänzt.
-    - `Checkpoint` kostet stündlich eine Fingerprint-Berechnung auf jedem Node und blockiert die Anwendung des Logs
-      währenddessen kurz.
-    - Ein ausgefallener Leader verzögert alle Systemalerts bis zur nächsten Wahl. Das ist gewollt, weil Raft-Wahlen in
-      Sekunden laufen.
-    - „Quorum lost“ kommt bei mehreren Partitionen mehrfach, je Partition einmal, aber gekennzeichnet (PF-28).
-    - Der reservierte Mandant `_system` muss an jeder Mandanten-Schnittstelle ausgeschlossen werden. Das sichern Tests
-      ab.
-- **Folgearbeiten:**
-    - Probe-Offline-Alerts mit P5.
-    - Schwellen je Plattform in der UI (P4).
-    - Runbook „Fingerprint weicht ab“.
-    - Abnahme AS-05 (Systemalert „Node unhealthy“) im Chaos-Harness (AP-3.7).
-    - Tests: Tabellentest des Collectors je Art inkl. Hysterese und Leaderwechsel; FSM-Tabellentest der drei Befehle bei
-      Level 5 und 6; Ausschluss von `_system` aus der Mandanten-API; Metrik-Endpunkt mit und ohne Token; Clustertest für
-      Voter offline → Alert → Entwarnung und für einen erzwungenen Fingerprint-Unterschied.
+- **Positive:**
+    - Platform admins learn actively of every disturbance from FA-OBS-01, once per disturbance and with an all-clear.
+    - Encryption, masking, throttling and *at least once* apply without a new delivery path.
+    - Deviating replicas are noticed in operation and not only in tests.
+    - Prometheus covers long-term observation and own thresholds.
+- **Negative / risks:**
+    - New dependency (C1) with three transitive modules. The license check (`make licenses`) is extended to include them.
+    - `Checkpoint` costs one fingerprint computation per hour on every node and briefly blocks the application of the log
+      meanwhile.
+    - A failed leader delays all system alerts until the next election. This is intended, because Raft elections run within
+      seconds.
+    - “Quorum lost” occurs multiple times with several partitions, once per partition, but marked (PF-28).
+    - The reserved tenant `_system` must be excluded at every tenant interface. Tests secure this.
+- **Follow-up work:**
+    - Probe-offline alerts with P5.
+    - Thresholds per platform in the UI (P4).
+    - Runbook “Fingerprint deviates”.
+    - Acceptance of AS-05 (system alert “Node unhealthy”) in the chaos harness (AP-3.7).
+    - Tests: table test of the collector per kind incl. hysteresis and leader change; FSM table test of the three commands at
+      level 5 and 6; exclusion of `_system` from the tenant API; metrics endpoint with and without token; cluster test for
+      voter offline → alert → all-clear and for a forced fingerprint difference.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                           |
+| Date       | Status   | By       | Note                                                                |
 |------------|----------|----------|---------------------------------------------------------------------|
 | 2026-11-17 | Proposed | Claude   |                                                                     |
-| 2026-11-17 | Accepted | Projektinhaber | im Chat angenommen („Annehmen, umsetzen“), eingetragen durch Claude |
+| 2026-11-17 | Accepted | Project owner | accepted in chat (“Accept, implement”), entered by Claude |

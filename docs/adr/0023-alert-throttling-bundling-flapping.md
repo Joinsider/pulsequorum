@@ -1,120 +1,119 @@
-# ADR 0023: Alert-Drosselung, Bündelung, dauerhafte Fehler und Flapping
+# ADR 0023: Alert Throttling, Bundling, Permanent Errors and Flapping
 
 |                 |                                                                           |
 |-----------------|---------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                  |
-| **Datum**       | 2026-11-16                                                                |
-| **Entscheider** | Projektinhaber                                                                  |
-| **Bezug**       | FA-ALR-04/05/06, PF-25, PF-26, ADR 0014 (Outbox), 0018 (Befehlsversionen) |
+| **Date**        | 2026-11-16                                                                |
+| **Decider**     | Project owner                                                                  |
+| **References**  | FA-ALR-04/05/06, PF-25, PF-26, ADR 0014 (outbox), 0018 (command versions) |
 
-## Kontext
+## Context
 
-Die Outbox aus ADR 0014 stellt jeden Übergang einzeln zu, mit Backoff 30 s · 2ⁿ. Für P3 fehlen:
+The outbox from ADR 0014 dispatches each transition individually, with backoff 30 s · 2ⁿ. For P3, the following are missing:
 
-- **FA-ALR-04:** Rate-Limit je Ziel (Token Bucket), Beachtung von HTTP 429 mit `Retry-After`, Bündelung gleichzeitiger
-  Wechsel eines Mandanten (30 s, abschaltbar).
-- **FA-ALR-05:** Dauerhafte Fehler stoppen bereits und setzen den Kanal auf `disabled`. Die UI zeigt das schon an. Es
-  fehlt die Information des `tenant-admin` über einen anderen Kanal.
-- **FA-ALR-06:** Mehr als N Wechsel in T (6 in 30 min) → „flapping“, Einzelalerts unterdrückt, eine Zusammenfassung.
+- **FA-ALR-04:** Rate limit per target (token bucket), handling of HTTP 429 with `Retry-After`, bundling of simultaneous
+  changes of a tenant (30 s, can be switched off).
+- **FA-ALR-05:** Permanent errors already stop and set the channel to `disabled`. The UI already shows this. What is missing
+  is informing the `tenant-admin` about another channel.
+- **FA-ALR-06:** More than N transitions in T (6 in 30 min) → “flapping”, individual alerts suppressed, one summary.
 
-Randbedingung: Was die FSM tut, muss auf allen Votern gleich sein. Neues FSM-Verhalten braucht deshalb das Feature-Gate
-aus ADR 0018. Was nur der Dispatcher auf dem Leader tut, braucht es nicht.
+Boundary condition: What the FSM does must be the same on all voters. New FSM behavior therefore needs the feature gate from
+ADR 0018. What only the dispatcher on the leader does does not need it.
 
-## Optionen
+## Options
 
-### Option A: Alles im Dispatcher auf dem Leader
+### Option A: Everything in the dispatcher on the leader
 
-- Vorteile: Keine FSM-Änderung.
-- Nachteile: Flapping-Zustand und Unterdrückung gingen beim Leaderwechsel verloren; der Status „flapping“ wäre nicht
-  replizierter Zustand.
+- Pros: No FSM change.
+- Cons: The flapping state and suppression would be lost on a leader change; the “flapping” status would not be replicated
+  state.
 
-### Option B: Drosselung und Bündelung im Dispatcher, Flapping und Kanal-Ausfall-Alert in der FSM
+### Option B: Throttling and bundling in the dispatcher, flapping and channel-failure alert in the FSM
 
-- Vorteile: Was flüchtig sein darf (Token, Bündelfenster), bleibt im Speicher. Was dauerhaft und für alle sichtbar sein
-  muss (Flapping, Ausfall-Alert), liegt im Raft-Zustand.
-- Nachteile: Befehlsversion 4 und eine Migration.
+- Pros: What may be transient (tokens, bundling window) stays in memory. What must be permanent and visible to everyone
+  (flapping, failure alert) lies in the Raft state.
+- Cons: Command version 4 and a migration.
 
-### Option C: Bündelung ebenfalls in der FSM (Sammel-Outbox-Einträge)
+### Option C: Bundling also in the FSM (collective outbox entries)
 
-- Vorteile: Bündel überleben Leaderwechsel.
-- Nachteile: Die FSM bräuchte Zeitfenster. Bündel sind Komfort; ein Leaderwechsel im Fenster erzeugt schlimmstenfalls
-  Einzelnachrichten.
+- Pros: Bundles survive leader changes.
+- Cons: The FSM would need time windows. Bundles are a convenience; a leader change within the window produces at worst
+  individual messages.
 
-## Entscheidung
+## Decision
 
 **Option B.**
 
-**1. Rate-Limit (Dispatcher, im Speicher).**
+**1. Rate limit (dispatcher, in memory).**
 
-- Je Kanal ein Token Bucket: 1 Nachricht/s, Burst 5, für alle Arten gleich. Telegram-Gruppen erlauben 20/min; dafür
-  reichen Burst und Bündelung.
-- Ohne Token bleibt der Eintrag fällig und wird in einem späteren Durchlauf versendet. Das zählt nicht als Versuch.
-- Ein neuer Leader beginnt mit vollen Buckets.
+- A token bucket per channel: 1 message/s, burst 5, the same for all types. Telegram groups allow 20/min; burst and bundling
+  are sufficient for this.
+- Without a token, the entry remains due and is sent in a later run. This does not count as an attempt.
+- A new leader starts with full buckets.
 
 **2. HTTP 429.**
 
-- Webhook: `Retry-After` in Sekunden oder als HTTP-Datum, begrenzt auf 1 h.
-- Shoutrrr: Die Bibliothek liefert den Header nicht. Erkannt wird `429` im Fehlertext, dann gelten 60 s.
-- Der Versuch wird wie jeder vorübergehende Fehler mit `AckAlertDelivery` festgehalten, aber mit
-  `next_attempt_ms = max(Backoff, Retry-After)`. Das ändert die FSM nicht.
-- Zusätzlich sperrt der Dispatcher den Kanal im Speicher bis dahin, damit auch andere Einträge desselben Kanals warten.
+- Webhook: `Retry-After` in seconds or as an HTTP date, limited to 1 h.
+- Shoutrrr: The library does not deliver the header. `429` is recognized in the error text; then 60 s apply.
+- The attempt is recorded like any temporary error with `AckAlertDelivery`, but with
+  `next_attempt_ms = max(Backoff, Retry-After)`. This does not change the FSM.
+- Additionally, the dispatcher blocks the channel in memory until then, so that other entries of the same channel also wait.
 
-**3. Bündelung (Dispatcher, im Speicher, nur Shoutrrr-Kanäle).**
+**3. Bundling (dispatcher, in memory, only Shoutrrr channels).**
 
-- Steuerung über `ALERT_BUNDLE_WINDOW` (Standard 30 s, `0` = aus). Eine Einstellung je Mandant folgt mit P4.
-- Ablauf je Kanal: Der erste fällige Eintrag geht sofort raus. Weitere Einträge, die innerhalb des Fensters nach diesem
-  Versand fällig werden, sammelt der Dispatcher. Am Fensterende verschickt er sie als **eine** Nachricht („3
-  Statuswechsel: …“, je Zeile Monitor, Status, Zeit) und bestätigt jeden Eintrag einzeln per `AckAlertDelivery`.
-- Ein Bündel aus nur einem Eintrag wird normal formatiert. Webhooks werden nicht gebündelt: Maschinen erwarten ein
-  Ereignis je Aufruf und deduplizieren über `alertId`.
+- Controlled via `ALERT_BUNDLE_WINDOW` (default 30 s, `0` = off). A setting per tenant follows with P4.
+- Procedure per channel: The first due entry is sent immediately. The dispatcher collects further entries that become due
+  within the window after this dispatch. At the end of the window it sends them as **one** message (“3 status changes: …”,
+  one line per monitor, status, time) and acknowledges each entry individually via `AckAlertDelivery`.
+- A bundle consisting of only one entry is formatted normally. Webhooks are not bundled: machines expect one event per call
+  and deduplicate via `alertId`.
 
-**4. Flapping (FSM, ab Befehlsversion 4).**
+**4. Flapping (FSM, from command version 4).**
 
-- `SetMonitorState` zählt die Wechsel zwischen UP, DOWN, DEGRADED und PARTIAL in `status_history` der letzten 30 min
-  (Zeit aus `issued_at_ms`).
-- Erreicht die Zahl einschließlich des neuen Wechsels **6**, setzt die FSM `flapping = true` und `flapping_since_ms`.
-  Sie legt **einen** Outbox-Eintrag mit Ereignis `flapping` an (`alert_key = <monitor>:<since>:FLAPPING`).
-- Solange `flapping` gilt, legt sie für Wechsel dieses Monitors keine Outbox-Einträge an. Der Status selbst wird weiter
-  geschrieben, UI und Uptime bleiben korrekt.
-- Ende: Der Leader schlägt `ClearMonitorFlapping{monitor_id, expected_since_ms}` vor, sobald 30 min lang kein Wechsel
-  kam. Die FSM legt dann eine Zusammenfassung an (Ereignis `flapping`, Text „stabil seit …, aktueller Status X, n
-  Wechsel“).
-- Die Schwellen sind vorerst Konstanten (6 / 30 min), damit alle Voter gleich rechnen. Je Monitor einstellbar werden sie
-  in P6.
-- Unterhalb von Level 4 verhält sich die FSM wie bisher.
+- `SetMonitorState` counts the transitions between UP, DOWN, DEGRADED and PARTIAL in `status_history` of the last 30 min
+  (time from `issued_at_ms`).
+- If the count, including the new transition, reaches **6**, the FSM sets `flapping = true` and `flapping_since_ms`. It
+  creates **one** outbox entry with event `flapping` (`alert_key = <monitor>:<since>:FLAPPING`).
+- As long as `flapping` applies, it creates no outbox entries for transitions of this monitor. The status itself continues
+  to be written; UI and uptime remain correct.
+- End: The leader proposes `ClearMonitorFlapping{monitor_id, expected_since_ms}` as soon as no transition has occurred for 30
+  min. The FSM then creates a summary (event `flapping`, text “stable since …, current status X, n transitions”).
+- The thresholds are constants for the time being (6 / 30 min), so that all voters compute the same. They become adjustable
+  per monitor in P6.
+- Below level 4, the FSM behaves as before.
 
-**5. Kanal ausgefallen (FA-ALR-05, FSM, ab Befehlsversion 4).**
+**5. Channel failed (FA-ALR-05, FSM, from command version 4).**
 
-- Setzt `AckAlertDelivery` einen Kanal auf `disabled` oder wechselt er auf `failing`, legt die FSM je **anderem**
-  aktivem Standardkanal (`is_default`) des Mandanten einen Eintrag mit Ereignis `channel_failed` an (Kanalname, Grund
-  ohne Geheimnisse, gleiche Maskierung wie `last_error`).
-- Gibt es keinen solchen Kanal, bleibt es bei der Anzeige in der UI.
+- If `AckAlertDelivery` sets a channel to `disabled` or it switches to `failing`, the FSM creates for each **other** active
+  default channel (`is_default`) of the tenant an entry with event `channel_failed` (channel name, reason without secrets,
+  same masking as `last_error`).
+- If there is no such channel, the display in the UI remains.
 
-**Datenmodell.**
+**Data model.**
 
 - Migration: `monitor_state.flapping`, `monitor_state.flapping_since_ms`.
-- Ereignisse `flapping` und `channel_failed` im Kanal-Ereignisfilter. Bestehende Kanäle erhalten beide; neue
-  standardmäßig auch.
-- API: `MonitorState.flapping` (additiv), Badge in Dashboard und Monitor-Detail.
-- Neuer Befehl `ClearMonitorFlapping`; die neuen FSM-Pfade sind an `command_level ≥ 4` gebunden.
+- Events `flapping` and `channel_failed` in the channel event filter. Existing channels receive both; new ones receive them by
+  default as well.
+- API: `MonitorState.flapping` (additive), badge in dashboard and monitor detail.
+- New command `ClearMonitorFlapping`; the new FSM paths are bound to `command_level ≥ 4`.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Gesperrte Plattform-IPs und Alarmfluten werden unwahrscheinlicher (PF-25/26). Flapping und Kanal-Ausfall sind
-  replizierter Zustand und überleben Leaderwechsel. Rate-Limit und Bündelung kommen ohne FSM-Änderung aus.
-- Negativ / Risiken:
-    - Ein Leaderwechsel im Bündelfenster schickt die offenen Einträge einzeln (at least once bleibt erhalten).
-    - Die festen Flapping-Schwellen passen nicht für jeden Monitor; ein Monitor mit kurzem Intervall erreicht sie
-      schneller. (eventuell Flapping bei kurzem Intervall höher?)
-    - 429 zählt als Versuch. Bei sehr langem `Retry-After` und `ALERT_MAX_ATTEMPTS` 10 kann ein Eintrag nach über 10 h
-      `failed` werden.
-- Folgearbeiten: Schwellen und Bündelung je Mandant/Monitor (P4/P6). Systemkanal für Plattform-Admins (AP-3.6). Tests:
-  Token Bucket, 429 je Senderart, Bündel inkl. Leaderwechsel, FSM-Tabellentest Flapping (Grenze 5/6, Ende, Level 3 vs.
-  4), Kanal-Ausfall-Alert.
+- Positive: Blocked platform IPs and alert floods become less likely (PF-25/26). Flapping and channel failure are replicated
+  state and survive leader changes. Rate limit and bundling need no FSM change.
+- Negative / risks:
+    - A leader change within the bundling window sends the open entries individually (at least once is preserved).
+    - The fixed flapping thresholds do not suit every monitor; a monitor with a short interval reaches them faster. (Perhaps
+      flapping at short intervals should be higher?)
+    - 429 counts as an attempt. With very long `Retry-After` and `ALERT_MAX_ATTEMPTS` 10, an entry can become `failed` after
+      more than 10 h.
+- Follow-up work: thresholds and bundling per tenant/monitor (P4/P6). System channel for platform admins (AP-3.6). Tests:
+  token bucket, 429 per sender type, bundle incl. leader change, FSM table test flapping (limit 5/6, end, level 3 vs. 4),
+  channel-failure alert.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                 |
+| Date       | Status   | By       | Note                                                      |
 |------------|----------|----------|-----------------------------------------------------------|
 | 2026-11-16 | Proposed | Claude   |                                                           |
-| 2026-11-16 | Accepted | Projektinhaber | im Chat angenommen („Umsetzen“), eingetragen durch Claude |
+| 2026-11-16 | Accepted | Project owner | accepted in chat (“Implement”), entered by Claude |

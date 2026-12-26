@@ -1,275 +1,272 @@
-# ADR 0034: Probe-Protokoll, Keepalive, Failover und lokaler Puffer
+# ADR 0034: Probe Protocol, Keepalive, Failover and Local Buffer
 
-|                 |                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| | |
 |-----------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status** | Accepted |
-| **Datum**       | 2026-11-19                                                                                                                                                                                                                                                                                                                                                                                                                         |
-| **Entscheider** | Projektinhaber                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| **Bezug**       | FA-PRB-01..04, FA-PRB-07, FA-REP-01..03/07, FA-PKI-01..03, FA-SCH-01/02, NFA-PERF-02, AS-08, PF-11, PF-12, PF-30; ADR 0006 (gRPC-Parameter, Replikation), ADR 0012 B2/B3/B5, ADR 0015 (Geheimnisse an Probes), ADR 0017 (Register, Zuweisung, Gesundheit), ADR 0018 (Befehlsversionen), ADR 0021 (Konsens-Slots), ADR 0025 (Signale über `GetStatus`), ADR 0039 (Bundle-Abgleich für Probes, Proposed); Mandantenbindung: ADR 0035 |
+| **Date**        | 2026-11-19 |
+| **Decider**     | Project owner |
+| **References**  | FA-PRB-01..04, FA-PRB-07, FA-REP-01..03/07, FA-PKI-01..03, FA-SCH-01/02, NFA-PERF-02, AS-08, PF-11, PF-12, PF-30; ADR 0006 (gRPC parameters, replication), ADR 0012 B2/B3/B5, ADR 0015 (secrets on probes), ADR 0017 (registry, assignment, health), ADR 0018 (command versions), ADR 0021 (consensus slots), ADR 0025 (signals via `GetStatus`), ADR 0039 (bundle reconciliation for probes, Proposed); tenant binding: ADR 0035 |
 
-## Kontext
+## Context
 
-AP-5.1 baut die Probe-Rolle: ein Prozess mit `NODE_ROLE=probe`, ohne Raft, ohne API/UI, der sich ausgehend per gRPC/mTLS
-mit einem Voter verbindet, seine Monitore abonniert, prüft und die Heartbeats hochlädt. Er steht oft hinter NAT
-(Heimnetz, Kundennetz, CGNAT) und hat eine instabile Anbindung.
+AP-5.1 builds the probe role: a process with `NODE_ROLE=probe`, without Raft, without API/UI, which connects outbound via gRPC/mTLS
+to a voter, subscribes to its monitors, runs the checks and uploads the heartbeats. It is often behind NAT
+(home network, customer network, CGNAT) and has an unstable connection.
 
-**Anforderungen**
+**Requirements**
 
-- FA-PRB-01: Verbindung zu einem Voter aus `CLUSTER_SEEDS`, Failover mit Backoff und Jitter, Wechsel nach Voter-Ausfall
+- FA-PRB-01: Connection to a voter from `CLUSTER_SEEDS`, failover with backoff and jitter, switch after voter failure
   in < 30 s.
-- FA-PRB-02: Abo der zugewiesenen Monitore, Änderungen kommen in ≤ 5 s an.
-- FA-PRB-03: Upload, bei Verbindungsverlust lokal puffern (Standard 24 h bzw. 100 MB) und nachliefern. Abnahme: 1 h
-  offline, danach vollständig nachgeliefert.
-- FA-PRB-04: Client-Ping 30–60 s, der Server erlaubt Pings ohne aktive Calls mit passender Mindestrate, die
-  Verbindungsdauer ist begrenzt. Abnahme: 24 h hinter NAT.
-- FA-PRB-07: Probes sind keine Raft-Mitglieder und beeinflussen das Quorum nicht.
-- AS-08: Probe 24 h hinter NAT, 1 h Verbindungsverlust. Ergebnis: alle Heartbeats nachgeliefert, keine Duplikate.
-- NFA-PERF-02: Eine Probe mit 100 Monitoren braucht < 64 MB RAM; Ressourcenrahmen 0,25 vCPU und 1 GB Platte.
+- FA-PRB-02: Subscription to the assigned monitors; changes arrive in ≤ 5 s.
+- FA-PRB-03: Upload; on connection loss, buffer locally (default 24 h or 100 MB) and deliver later. Acceptance: 1 h
+  offline, then fully delivered afterward.
+- FA-PRB-04: Client ping 30–60 s; the server allows pings without active calls at a suitable minimum rate;
+  the connection duration is limited. Acceptance: 24 h behind NAT.
+- FA-PRB-07: Probes are not Raft members and do not affect the quorum.
+- AS-08: Probe 24 h behind NAT, 1 h connection loss. Result: all heartbeats delivered, no duplicates.
+- NFA-PERF-02: A probe with 100 monitors needs < 64 MB RAM; resource frame 0.25 vCPU and 1 GB disk.
 
-**Was es schon gibt (Stand `master`, AP-4.6)**
+**What already exists (state of `master`, AP-4.6)**
 
-| Baustein                  | Stand                                                                                                                                                                                                                                              |
+| Component | State |
 |---------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `proto/.../probe.proto`   | `ProbeService` mit `Subscribe` (Server-Stream) und `UploadHeartbeats` (Bidi). Der Vertrag ist entworfen, aber nicht implementiert und nicht registriert.                                                                                           |
-| `pki`                     | Rolle `probe`, URI-SAN `uc://<cluster>/probe/<id>[?tenant=<t>]`, Join-Token `uc1.…` mit CA-Fingerprint.                                                                                                                                            |
-| `clusterpki.Authority`    | Probe-Token (auch mit Mandant) erzeugen und einlösen. Das Zertifikat trägt Rolle und Mandant aus dem gespeicherten Token.                                                                                                                          |
-| `membership.Service.Join` | Für Probes: Token einlösen, Zertifikat ausstellen. Kein `AddVoter`, kein Registereintrag, keine Voter-Liste in der Antwort.                                                                                                                        |
-| `clusternet`              | ALPN-Mux. Raft (`uc-raft/1`) nur für Voter-Zertifikate (Test vorhanden). gRPC-Zugriff je Methode über `Access` (`Anonymous`, `AnyNode`, `VoterOnly`). Server-Keepalive: `MinTime` 10 s, `PermitWithoutStream`, `MaxConnectionAge` 1 h, Grace 30 s. |
-| `scheduler`               | `Scheduler.Sync([]store.Monitor)`, `Sink`, `HeartbeatWriter` (seq je Inkarnation, Batches), `Assigner` (Probes noch ausgeschlossen), `Options.Unit` für verkürzte Tests.                                                                           |
-| `store` / `metrics.db`    | Heartbeat-Schlüssel `(node_id, incarnation, seq)`, `InsertHeartbeats` idempotent, lückenlose `stream_positions`, `HeartbeatsAfter`, Inkarnation in `metrics.db` (ADR 0012 B4).                                                                     |
-| `replication`             | Push Best Effort, Anti-Entropie zieht alle Ströme, auch die dritter Nodes. Backoff mit Jitter (privat im Paket).                                                                                                                                   |
-| `cmd/pulsequorum`       | `NODE_ROLE=probe` wartet nur auf das Ende („not implemented yet“).                                                                                                                                                                                 |
-| Register                  | `nodes`-Tabelle ohne `owner_tenant_id`. `nodeFromInfo` verwirft den Owner. `SetNodeHealth` beruht auf Raft-Beobachtungen und erfasst Probes daher nicht.                                                                                           |
+| `proto/.../probe.proto`   | `ProbeService` with `Subscribe` (server stream) and `UploadHeartbeats` (bidi). The contract is drafted, but not implemented and not registered. |
+| `pki` | Role `probe`, URI SAN `uc://<cluster>/probe/<id>[?tenant=<t>]`, join token `uc1.…` with CA fingerprint. |
+| `clusterpki.Authority`    | Create and redeem probe tokens (also with tenant). The certificate carries the role and tenant from the stored token. |
+| `membership.Service.Join` | For probes: redeem token, issue certificate. No `AddVoter`, no registry entry, no voter list in the response. |
+| `clusternet` | ALPN mux. Raft (`uc-raft/1`) only for voter certificates (test present). gRPC access per method via `Access` (`Anonymous`, `AnyNode`, `VoterOnly`). Server keepalive: `MinTime` 10 s, `PermitWithoutStream`, `MaxConnectionAge` 1 h, grace 30 s. |
+| `scheduler` | `Scheduler.Sync([]store.Monitor)`, `Sink`, `HeartbeatWriter` (seq per incarnation, batches), `Assigner` (probes still excluded), `Options.Unit` for shortened tests. |
+| `store` / `metrics.db`    | Heartbeat key `(node_id, incarnation, seq)`, `InsertHeartbeats` idempotent, gapless `stream_positions`, `HeartbeatsAfter`, incarnation in `metrics.db` (ADR 0012 B4). |
+| `replication` | Push best effort; anti-entropy pulls all streams, including those of third nodes. Backoff with jitter (private in the package). |
+| `cmd/pulsequorum`       | `NODE_ROLE=probe` only waits for the end ("not implemented yet"). |
+| Registry | `nodes` table without `owner_tenant_id`. `nodeFromInfo` discards the owner. `SetNodeHealth` relies on Raft observations and therefore does not capture probes. |
 
-**Randbedingungen aus der Recherche**
+**Constraints from the research**
 
-- gRPC-Keepalive: Ein Client-Ping unter `MinTime` des Servers führt zu `GOAWAY too_many_pings`. Ohne
-  `PermitWithoutStream` auf dem Server gilt das auch für Pings ohne aktive Streams. grpc-go hebt Client-`Time` < 10 s
-  auf 10 s an. `MaxConnectionAge` bekommt in grpc-go ±10 % Jitter. Die gRPC-Doku rät von Client-Intervallen deutlich
-  unter einer Minute ab. Unsere Server-Policy erlaubt das ausdrücklich (`MinTime` 10 s).
-- NAT-Leerlauf-Timeouts: AWS NAT Gateway 350 s, Azure NAT Gateway 4 min (Standard, verwirft still ohne RST), GCP Cloud
-  NAT 20 min (established). Heimrouter und CGNAT sind uneinheitlich. RFC 5382 fordert ≥ 2 h 4 min, in der Praxis kommen
-  5 min und weniger vor. Ein Ping alle 30 s liegt unter allen bekannten Werten.
-- Backoff: Die gRPC-Verbindungs-Backoff-Spezifikation nimmt 1 s Start, Faktor 1,6, ±20 % Jitter, max. 120 s und
-  mindestens 20 s Connect-Timeout. ADR 0006 legt für uns Basis 1 s, max. 30 s und Jitter fest. „Full Jitter“ (AWS
-  Architecture Blog) verteilt Reconnect-Stürme am besten.
-- Heartbeats sind nach FA-REP-01 bereits idempotent. Dedup braucht keinen neuen Mechanismus, nur eine korrekte Quittung.
+- gRPC keepalive: A client ping below the server's `MinTime` leads to `GOAWAY too_many_pings`. Without
+  `PermitWithoutStream` on the server, this also applies to pings without active streams. grpc-go raises a client `Time` < 10 s
+  to 10 s. In grpc-go, `MaxConnectionAge` gets ±10 % jitter. The gRPC documentation advises against client intervals well
+  below one minute. Our server policy explicitly allows this (`MinTime` 10 s).
+- NAT idle timeouts: AWS NAT Gateway 350 s, Azure NAT Gateway 4 min (default, drops silently without RST), GCP Cloud
+  NAT 20 min (established). Home routers and CGNAT are inconsistent. RFC 5382 requires ≥ 2 h 4 min, but in practice
+  5 min and less occur. A ping every 30 s is below all known values.
+- Backoff: The gRPC connection backoff specification uses 1 s start, factor 1.6, ±20 % jitter, max. 120 s and
+  at least 20 s connect timeout. ADR 0006 sets base 1 s, max. 30 s and jitter for us. "Full Jitter" (AWS
+  Architecture Blog) distributes reconnect storms best.
+- Heartbeats are already idempotent under FA-REP-01. Deduplication needs no new mechanism, only a correct acknowledgment.
 
-## Optionen
+## Options
 
-### Frage 1: Form des Protokolls
+### Question 1: Form of the protocol
 
-**1A Zwei Streams wie im Entwurf: `Subscribe` (Server-Stream) und `UploadHeartbeats` (Bidi)**
+**1A Two streams as drafted: `Subscribe` (server stream) and `UploadHeartbeats` (bidi)**
 
-- Vorteile: Vertrag gibt es schon. Getrennte Flusssteuerung (große Zuweisungs-Snapshots blockieren keine
-  Upload-Quittungen und umgekehrt). Beide laufen als HTTP/2-Streams über **eine** TCP-Verbindung, Keepalive gilt für
-  beide. Jeder Stream ist für sich einfach zu testen.
-- Nachteile: Zwei Streams, die beim Failover gemeinsam neu aufgebaut werden müssen. Der Voter muss sie über die
-  Zertifikats-Identität einer Probe-Sitzung zuordnen.
+- Pros: The contract already exists. Separate flow control (large assignment snapshots do not block
+  upload acknowledgments and vice versa). Both run as HTTP/2 streams over **one** TCP connection; keepalive applies to
+  both. Each stream is simple to test on its own.
+- Cons: Two streams that must be re-established together during failover. The voter must assign them to a probe session
+  via the certificate identity of a probe.
 
-**1B Ein Bidi-Stream `Session` mit `oneof` für Zuweisung, Upload, Quittung, Tick**
+**1B One bidi stream `Session` with `oneof` for assignment, upload, acknowledgment, tick**
 
-- Vorteile: Eine Sitzung, ein Lebenszyklus, eindeutige Sitzungszuordnung.
-- Nachteile: Eigenes Multiplexing und Flusssteuerung im Anwendungsprotokoll, Head-of-Line-Blocking zwischen Snapshot und
-  Upload. Der Vertrag müsste neu entworfen werden. Schwerer testbar.
+- Pros: One session, one lifecycle, unambiguous session assignment.
+- Cons: Own multiplexing and flow control in the application protocol, head-of-line blocking between snapshot and
+  upload. The contract would have to be redesigned. Harder to test.
 
-**1C Unäre Aufrufe (`GetAssignment`-Polling, `Upload` je Batch)**
+**1C Unary calls (`GetAssignment` polling, `Upload` per batch)**
 
-- Vorteile: Am einfachsten, zustandslos, robust bei instabilen Verbindungen.
-- Nachteile: FA-PRB-02 (≤ 5 s) verlangt Polling alle ≤ 5 s für jede Probe. Mehr Last, keine schnelle Ausfallerkennung
-  über den Stream.
+- Pros: Simplest, stateless, robust on unstable connections.
+- Cons: FA-PRB-02 (≤ 5 s) requires polling every ≤ 5 s for each probe. More load, no fast failure detection
+  via the stream.
 
-### Frage 2: Erkennung eines toten Voters (FA-PRB-01 < 30 s) bei gleichzeitig FA-PRB-04 (Ping 30–60 s)
+### Question 2: Detecting a dead voter (FA-PRB-01 < 30 s) while also meeting FA-PRB-04 (ping 30–60 s)
 
-**2A Nur gRPC-Keepalive (`Time` 30 s, `Timeout` 10 s)**
+**2A Only gRPC keepalive (`Time` 30 s, `Timeout` 10 s)**
 
-- Vorteile: Keine Anwendungslogik.
-- Nachteile: Bei stillem Paketverlust (Host weg, Partition, Azure-NAT verwirft ohne RST) erkennt der Client den Ausfall
-  erst nach bis zu 40 s. Danach kommt der Verbindungsaufbau zum nächsten Seed. Damit wird < 30 s verfehlt. Ein kürzerer
-  Ping widerspricht FA-PRB-04.
+- Pros: No application logic.
+- Cons: With silent packet loss (host gone, partition, Azure NAT drops without RST), the client only detects the failure
+  after up to 40 s. Only then does the connection to the next seed begin. This misses < 30 s. A shorter
+  ping contradicts FA-PRB-04.
 
-**2B Keepalive 30 s für NAT plus Anwendungs-Tick im `Subscribe`-Stream**
+**2B Keepalive 30 s for NAT plus an application tick in the `Subscribe` stream**
 
-- Der Voter sendet alle 5 s eine leere `SubscribeResponse` als Tick. Bleibt er 15 s lang aus, gilt die Sitzung als tot,
-  und die Probe wechselt.
-- Vorteile: Erkennung ≤ 15 s, unabhängig vom Ping-Intervall. Daten-Frames fallen nicht unter die Ping-Policy des
-  Servers. Der Tick transportiert auch den Bundle-Abgleich aus ADR 0039 und die Serverzeit.
-- Nachteile: ~1 kleine Nachricht je 5 s und Probe (bei ≤ 50 Probes vernachlässigbar).
+- The voter sends an empty `SubscribeResponse` as a tick every 5 s. If it stays silent for 15 s, the session counts as dead,
+  and the probe switches.
+- Pros: Detection ≤ 15 s, independent of the ping interval. Data frames do not fall under the server's ping policy. The tick also carries the bundle reconciliation from ADR 0039 and the server time.
+- Cons: About 1 small message every 5 s per probe (negligible for ≤ 50 probes).
 
-**2C Kürzerer Keepalive (`Time` 10 s, `Timeout` 5 s)**
+**2C Shorter keepalive (`Time` 10 s, `Timeout` 5 s)**
 
-- Vorteile: Keine Anwendungslogik.
-- Nachteile: Verstößt gegen FA-PRB-04 (30–60 s). Mehr Ping-Last auf Mobil- und Funkanbindungen.
+- Pros: No application logic.
+- Cons: Violates FA-PRB-04 (30–60 s). More ping load on mobile and radio connections.
 
-### Frage 3: Lokaler Puffer
+### Question 3: Local buffer
 
-**3A Eigene `metrics.db` der Probe (SQLite, vorhandener Store)**
+**3A Own `metrics.db` of the probe (SQLite, existing store)**
 
-- Die Probe öffnet `metrics.db` wie ein Voter und schreibt mit dem vorhandenen `HeartbeatWriter`. Der Puffer ist der
-  eigene Strom. Hochladen heißt `HeartbeatsAfter(position)`, Aufräumen heißt Batch-Löschen.
-- Vorteile: Keine neue Abhängigkeit, kein neues Format. Inkarnation, seq-Fortsetzung nach Neustart, Crash-Sicherheit
-  (WAL), idempotentes Einfügen und Range-Lesen sind getestet. Dieselbe Semantik wie die Replikation zwischen Votern.
-- Nachteile: Das Schema enthält Tabellen, die die Probe nicht nutzt (Rollups, Latenz-Minuten). SQLite-Speicher muss für
-  NFA-PERF-02 klein gehalten werden (`cache_size`). Die Größe der Datei folgt Löschungen nur mit inkrementellem Vacuum
-  (PF-23, `auto_vacuum=INCREMENTAL` ist schon gesetzt).
+- The probe opens `metrics.db` like a voter and writes with the existing `HeartbeatWriter`. The buffer is its own
+  stream. Uploading means `HeartbeatsAfter(position)`, cleanup means batch deletion.
+- Pros: No new dependency, no new format. Incarnation, seq continuation after restart, crash safety (WAL),
+  idempotent insertion and range reads are tested. The same semantics as replication between voters.
+- Cons: The schema contains tables the probe does not use (rollups, latency minutes). SQLite memory must be kept small for
+  NFA-PERF-02 (`cache_size`). The file size follows deletions only with incremental vacuum
+  (PF-23, `auto_vacuum=INCREMENTAL` is already set).
 
-**3B bbolt (bereits direkte Abhängigkeit über `raft-boltdb`)**
+**3B bbolt (already a direct dependency via `raft-boltdb`)**
 
-- Key = seq (Big-Endian), Value = Protobuf-Heartbeat, ein Bucket je Inkarnation.
-- Vorteile: Sehr schlank, sortierte Keys passen zum Range-Lesen.
-- Nachteile: Neuer Code für Inkarnation, seq-Fortsetzung, Quittungsstand und Größenlimit. bbolt gibt freigegebene Seiten
-  nicht an das Dateisystem zurück (Datei wächst bis zum Höchststand; Kompaktieren nur per Kopie). Zweites Speicherformat
-  neben SQLite.
+- Key = seq (big-endian), value = protobuf heartbeat, one bucket per incarnation.
+- Pros: Very lean, sorted keys suit range reads.
+- Cons: New code for incarnation, seq continuation, acknowledgment state and size limit. bbolt does not return freed pages
+  to the file system (the file grows up to its peak; compacting only by copying). A second storage format
+  alongside SQLite.
 
-**3C Eigenes Append-Log in Segmenten (z.B. 4 MB, CRC je Datensatz)**
+**3C Own append log in segments (e.g., 4 MB, CRC per record)**
 
-- Vorteile: Minimaler Speicher, Löschen ganzer Segmente ist billig, Größenlimit exakt.
-- Nachteile: Am meisten eigener Code an einer heiklen Stelle (Torn Writes, fsync, Index für seq → Offset, Recovery).
-  Kein Wiederverwenden bestehender Tests.
+- Pros: Minimal memory, deleting whole segments is cheap, size limit exact.
+- Cons: The most custom code in a delicate place (torn writes, fsync, index from seq to offset, recovery).
+  No reuse of existing tests.
 
-### Frage 4: Quittung und Nachlieferung beim Failover
+### Question 4: Acknowledgment and redelivery during failover
 
-**4A Quittung = lückenlose Position des Probe-Stroms auf dem empfangenden Voter; die Probe löscht sofort**
+**4A Acknowledgment = gapless position of the probe stream on the receiving voter; the probe deletes immediately**
 
-- Vorteile: Einfach.
-- Nachteile: Stirbt der Voter nach der Quittung und vor der Replikation endgültig, sind die Heartbeats verloren.
+- Pros: Simple.
+- Cons: If the voter dies permanently after the acknowledgment and before replication, the heartbeats are lost.
 
-**4B Quittung wie 4A, aber die Probe behält quittierte Heartbeats noch eine Schutzfrist und sendet nach jedem (Re-)
-Connect ab der Position des neuen Voters**
+**4B Acknowledgment as in 4A, but the probe keeps acknowledged heartbeats for a protection period and, after each (re-)
+connect, sends from the position of the new voter**
 
-- Vorteile: Deckt den Fall „quittiert, aber noch nicht repliziert“ ab, solange die Schutzfrist länger ist als Push plus
-  Anti-Entropie (30 s). Duplikate sind dank Schlüssel folgenlos.
-- Nachteile: Etwas mehr Plattenbedarf. Doppelte Übertragung nach Failover (nur ab der Position des neuen Voters).
+- Pros: Covers the case "acknowledged, but not yet replicated" as long as the protection period is longer than push plus
+  anti-entropy (30 s). Duplicates are harmless thanks to the key.
+- Cons: Somewhat more disk space. Duplicate transmission after failover (only from the position of the new voter).
 
-**4C Quittung erst, wenn die Mehrheit der Voter den Heartbeat hat**
+**4C Acknowledgment only once the majority of voters has the heartbeat**
 
-- Vorteile: Stärkste Zusicherung.
-- Nachteile: Der Voter müsste Positionen anderer Voter abfragen. Die Quittung hängt dann an der Replikation, und ohne
-  Quorum gäbe es keine Quittung. Das widerspricht Klasse B („ohne Quorum beschreibbar“).
+- Pros: Strongest guarantee.
+- Cons: The voter would have to query positions of other voters. The acknowledgment then depends on replication, and without
+  quorum there would be no acknowledgment. This contradicts class B ("writable without quorum").
 
-### Frage 5: Gesundheit und Registereintrag von Probes (Voraussetzung für `count` und Probe-Alerts)
+### Question 5: Health and registry entry of probes (prerequisite for `count` and probe alerts)
 
-**5A Die Probe schreibt periodisch einen Raft-Befehl (Lebenszeichen)**
+**5A The probe periodically writes a Raft command (heartbeat of life)**
 
-- Nachteile: Log-Schreiblast proportional zur Probe-Zahl. Ohne Quorum gäbe es keine Lebenszeichen. Probes dürfen `Apply`
-  nicht aufrufen (FA-CLU-05).
+- Cons: Log write load proportional to the number of probes. Without quorum there would be no signs of life. Probes may not call
+  `Apply` (FA-CLU-05).
 
-**5B Jeder Voter meldet seine Probe-Sitzungen in `GetStatus`; der Leader entscheidet und schreibt nur Wechsel (
+**5B Each voter reports its probe sessions in `GetStatus`; the leader decides and writes only changes (
 `SetNodeHealth`)**
 
-- Vorteile: Gleiches Muster wie ADR 0017 und ADR 0025. Der Leader fragt `GetStatus` ohnehin alle 30 s ab. Nur
-  Zustandswechsel landen im Log. `SetNodeHealth` gibt es schon.
-- Nachteile: Erkennung in der Größenordnung des Abfrageintervalls. Bei 30 s Abfrage plus Hysterese sind das ≈ 60–90 s,
-  für `count`-Übernahme und Alerts ausreichend.
+- Pros: Same pattern as ADR 0017 and ADR 0025. The leader polls `GetStatus` every 30 s anyway. Only
+  state changes reach the log. `SetNodeHealth` already exists.
+- Cons: Detection on the order of the polling interval. With 30 s polling plus hysteresis, this is ≈ 60–90 s,
+  which is sufficient for `count` takeover and alerts.
 
-**5C Gesundheit aus der Frische der Heartbeats der Probe**
+**5C Health from the freshness of the probe's heartbeats**
 
-- Nachteile: Eine Probe ohne Monitore wirkt offline. Ein gepufferter Rückstand täuscht Gesundheit vor. Nicht
-  deterministisch über Voter.
+- Cons: A probe without monitors appears offline. A buffered backlog simulates health. Not deterministic across voters.
 
-## Entscheidung
+## Decision
 
-**1A, 2B, 3A, 4B, 5B.** Im Einzelnen:
+**1A, 2B, 3A, 4B, 5B.** In detail:
 
-### 1. Rollen und Pakete
+### 1. Roles and packages
 
-- **Probe-Seite** `internal/probe` (neues Paket): Seeds und bekannte Voter, Verbindungsaufbau und Failover, `Subscribe`
-  -Client, Upload-Client, Puffer-Pflege. Wiederverwendet werden `scheduler.Scheduler` (`Sync` mit den abonnierten
-  Monitoren, kein `Resolve`, weil die Konfiguration aufgelöst ankommt), `scheduler.HeartbeatWriter` als `Sink` in die
-  lokale `metrics.db`, die Checker-Registry und `clusterpki.NodeCert` (Zertifikat, Erneuerung).
-- **Voter-Seite** `internal/probegw` (neues Paket): `ProbeService`-Server, Sitzungsverwaltung, Zuweisung je Probe,
-  Annahme der Heartbeats. Registriert auf dem Cluster-Port im `h2`-Zweig.
-- **Zugriff:** neue Stufe `clusternet.ProbeOnly` für beide RPCs (Zertifikat mit Rolle `probe`, sonst
-  `PermissionDenied`). `RenewCertificate` bleibt `AnyNode`. Alle übrigen RPCs bleiben `VoterOnly`.
-- **`main`:** `runProbe` startet `metrics.db`, Selbsttest (ICMP usw. wie beim Voter, FA-NODE-06 ohne Raft-Teile),
-  `NodeCert`, Join beim ersten Start, Checker-Registry, Scheduler, `internal/probe`. HTTP nur für `/healthz` und
-  `/readyz` auf `HTTP_ADDR`, `/metrics` nur mit `METRICS_ADDR`. Keine API, keine SPA.
+- **Probe side** `internal/probe` (new package): seeds and known voters, connection setup and failover, `Subscribe`
+  client, upload client, buffer maintenance. Reused are `scheduler.Scheduler` (`Sync` with the subscribed
+  monitors, no `Resolve`, because the configuration arrives already resolved), `scheduler.HeartbeatWriter` as `Sink` into the
+  local `metrics.db`, the checker registry and `clusterpki.NodeCert` (certificate, renewal).
+- **Voter side** `internal/probegw` (new package): `ProbeService` server, session management, assignment per probe,
+  acceptance of the heartbeats. Registered on the cluster port in the `h2` branch.
+- **Access:** new level `clusternet.ProbeOnly` for both RPCs (certificate with role `probe`, otherwise
+  `PermissionDenied`). `RenewCertificate` stays `AnyNode`. All other RPCs stay `VoterOnly`.
+- **`main`:** `runProbe` starts `metrics.db`, self-test (ICMP etc. as on the voter, FA-NODE-06 without Raft parts),
+  `NodeCert`, join on first start, checker registry, scheduler, `internal/probe`. HTTP only for `/healthz` and
+  `/readyz` on `HTTP_ADDR`, `/metrics` only with `METRICS_ADDR`. No API, no SPA.
 
-### 2. Beitritt und Identität
+### 2. Joining and identity
 
-- Erster Start: Kein Zertifikat in `DATA_DIR/tls` → `Join` mit `CLUSTER_JOIN_TOKEN` an einen Seed (der Join wird zum
-  Leader weitergeleitet, wie bei Votern). Die Probe prüft den CA-Fingerprint aus dem Token vor dem Senden (vorhandener
-  `membership.Join`-Pfad, PF-10). Gespeichert werden Schlüssel, Kette und Bundle (ADR 0039: `ca-bundle.pem` ist der
-  einzige Vertrauensanker der Probe).
-- Folgestarts: Das Token wird ignoriert (Info-Log). Ein abgelehntes Zertifikat (widerrufen, fremde CA) beendet die Probe
-  mit verständlicher Meldung und Exit-Code ≠ 0 („neu beitreten“). Es gibt keine Endlosschleife.
-- `JoinResponse.voters` wird jetzt auch für Probes gefüllt.
-- Der Leader legt beim Join den Registereintrag an (siehe 7), damit die Probe sofort in Admin-UI und Zuweisung
-  erscheint.
-- Erneuerung bei 2/3 der Laufzeit über `RenewCertificate` am verbundenen Voter (`AnyNode`). Der Voter leitet sie an den
-  Leader weiter. Bundle-Abgleich nach ADR 0039 Abschnitt 6 über die Felder im Tick (siehe 4).
+- First start: No certificate in `DATA_DIR/tls` → `Join` with `CLUSTER_JOIN_TOKEN` to a seed (the join is forwarded to the
+  leader, as for voters). The probe checks the CA fingerprint from the token before sending (existing
+  `membership.Join` path, PF-10). Stored are key, chain and bundle (ADR 0039: `ca-bundle.pem` is the
+  only trust anchor of the probe).
+- Subsequent starts: The token is ignored (info log). A rejected certificate (revoked, foreign CA) ends the probe
+  with a comprehensible message and exit code ≠ 0 ("rejoin"). There is no endless loop.
+- `JoinResponse.voters` is now also populated for probes.
+- The leader creates the registry entry on join (see 7), so that the probe appears immediately in the admin UI and assignment.
+- Renewal at 2/3 of the lifetime via `RenewCertificate` on the connected voter (`AnyNode`). The voter forwards it to the
+  leader. Bundle reconciliation under ADR 0039 Section 6 via the fields in the tick (see 4).
 
-### 3. Verbindung, Keepalive, Failover
+### 3. Connection, keepalive, failover
 
-**Adressen.** `CLUSTER_SEEDS` nimmt kommagetrennt `host:port` oder `https://host:port` (wie im Konzept 16.3). Dazu kommt
-die zuletzt gelernte Voter-Liste in `DATA_DIR/probe/voters.json` (aus `JoinResponse.voters` und
-`SubscribeResponse.voters`). Kandidaten sind die Vereinigung, Seeds zuerst als Rückfall, falls die gelernte Liste
-veraltet ist. Der Server wird ausschließlich über das Zertifikat geprüft (`pki.OnlyVoters`, gleiche Cluster-ID), nicht
-über den Hostnamen.
+**Addresses.** `CLUSTER_SEEDS` takes a comma-separated list of `host:port` or `https://host:port` (as in the concept 16.3). In addition,
+the most recently learned voter list in `DATA_DIR/probe/voters.json` (from `JoinResponse.voters` and
+`SubscribeResponse.voters`). Candidates are the union, seeds first as a fallback in case the learned list
+is outdated. The server is verified exclusively via the certificate (`pki.OnlyVoters`, same cluster ID), not
+via the hostname.
 
-**Auswahl.** Die Kandidaten werden beim Start einmal zufällig gemischt, damit sich Probes verteilen. Die Probe bleibt
-beim verbundenen Voter, bis die Sitzung endet. Beim Wechsel versucht sie zuerst den nächsten Kandidaten **ohne
-Wartezeit**. Erst wenn eine ganze Runde scheitert, folgt Backoff: Basis 1 s, Faktor 2, max. 30 s, Full Jitter
-(`rand(0, min(30 s, 1 s · 2^n))`), wie ADR 0006. Connect-Timeout je Kandidat 5 s. Der vorhandene Backoff aus
-`internal/replication` wird dafür in ein kleines gemeinsames Paket `internal/backoff` gezogen (ohne Verhaltensänderung
-für die Replikation).
+**Selection.** The candidates are shuffled randomly once at startup so that probes spread out. The probe stays
+with the connected voter until the session ends. On switching, it first tries the next candidate **without
+waiting**. Only when a whole round fails does backoff follow: base 1 s, factor 2, max. 30 s, full jitter
+(`rand(0, min(30 s, 1 s · 2^n))`), as in ADR 0006. Connect timeout per candidate 5 s. The existing backoff from
+`internal/replication` is moved into a small shared package `internal/backoff` for this (without behavior change
+for replication).
 
-**gRPC-Parameter**
+**gRPC parameters**
 
-| Seite                     | Parameter                           | Wert                                  | Grund                                                                  |
+| Side | Parameter | Value | Reason |
 |---------------------------|-------------------------------------|---------------------------------------|------------------------------------------------------------------------|
-| Probe (Client)            | `keepalive.ClientParameters.Time`   | **30 s**                              | FA-PRB-04, unter allen bekannten NAT-Timeouts (Azure 4 min, AWS 350 s) |
-|                           | `Timeout`                           | 10 s                                  |                                                                        |
-|                           | `PermitWithoutStream`               | true                                  | Verbindung bleibt auch zwischen Streams offen                          |
-| Voter (Server, bestehend) | `EnforcementPolicy.MinTime`         | 10 s                                  | ≤ Client-`Time`, sonst `too_many_pings`                                |
-|                           | `PermitWithoutStream`               | true                                  |                                                                        |
-|                           | `ServerParameters.Time` / `Timeout` | 15 s / 10 s                           | Server pingt auch selbst, räumt tote Probe-Verbindungen auf            |
-|                           | `MaxConnectionAge` / `Grace`        | 1 h (±10 % Jitter von grpc-go) / 30 s | Zertifikatsrotation wirkt (PF-11), Probes verteilen sich neu           |
+| Probe (client) | `keepalive.ClientParameters.Time`   | **30 s** | FA-PRB-04, below all known NAT timeouts (Azure 4 min, AWS 350 s)       |
+| | `Timeout` | 10 s | |
+| | `PermitWithoutStream` | true | Connection stays open between streams |
+| Voter (server, existing)  | `EnforcementPolicy.MinTime`         | 10 s | ≤ client `Time`, otherwise `too_many_pings` |
+| | `PermitWithoutStream` | true | |
+| | `ServerParameters.Time` / `Timeout` | 15 s / 10 s | Server pings itself too, cleans up dead probe connections |
+| | `MaxConnectionAge` / `Grace`        | 1 h (±10 % jitter from grpc-go) / 30 s | Certificate rotation takes effect (PF-11), probes redistribute         |
 
-- `MaxConnectionAge` beendet beide Streams nach der Grace-Zeit. Die Probe behandelt `GOAWAY`/`Unavailable` nach
-  Verbindungsalter als normalen Wechsel: Sie verbindet sofort neu, gern zum selben Voter, ohne Backoff.
-- **Tick (2B):** Der Voter sendet alle **5 s** eine `SubscribeResponse` ohne Änderungen. Nach **15 s** ohne Nachricht
-  verwirft die Probe die Verbindung (`ClientConn.Close`) und wechselt. Budget für FA-PRB-01: 15 s Erkennung + ≤ 5 s
-  Connect + Snapshot < 30 s.
-- Ein Voter ohne `ProbeService` (älteres Binary) antwortet `Unimplemented`. Die Probe nimmt den nächsten Kandidaten (ADR
-  0018 Abschnitt 6).
+- `MaxConnectionAge` ends both streams after the grace period. The probe treats `GOAWAY`/`Unavailable` after connection age
+  as a normal switch: it reconnects immediately, preferably to the same voter, without backoff.
+- **Tick (2B):** The voter sends a `SubscribeResponse` without changes every **5 s**. After **15 s** without a message,
+  the probe drops the connection (`ClientConn.Close`) and switches. Budget for FA-PRB-01: 15 s detection + ≤ 5 s
+  connect + snapshot < 30 s.
+- A voter without `ProbeService` (older binary) responds with `Unimplemented`. The probe takes the next candidate (ADR
+  0018 Section 6).
 
-### 4. Vertrag (`probe.proto`, Änderungen vor der ersten Implementierung)
+### 4. Contract (`probe.proto`, changes before the first implementation)
 
-Der Vertrag ist noch nirgends implementiert. Die Änderungen sind deshalb frei, werden aber nur additiv mit neuen
-Feldnummern gemacht.
+The contract is not implemented anywhere yet. The changes are therefore free, but they are made only additively, with new
+field numbers.
 
 ```proto
 message SubscribeRequest {
   repeated string capabilities = 1;
   string version = 2;
-  uint64 known_revision = 3;          // nur informativ, siehe unten
-  uint32 protocol_version = 4;        // 1; der Voter lehnt Unbekanntes mit FAILED_PRECONDITION ab
-  string incarnation = 5;             // Inkarnation der metrics.db der Probe
+  uint64 known_revision = 3;          // informational only, see below
+  uint32 protocol_version = 4;        // 1; the voter rejects unknown values with FAILED_PRECONDITION
+  string incarnation = 5;             // incarnation of the probe's metrics.db
   string name = 6;                    // NODE_NAME
   string region = 7;
   map<string, string> labels = 8;
-  int64 wall_clock_unix_ms = 9;       // Uhrversatz (ADR 0020)
+  int64 wall_clock_unix_ms = 9;       // clock skew (ADR 0020)
   int64 cert_not_after_ms = 10;       // FA-PKI-06
   string cert_issuer_fingerprint = 11;        // ADR 0039
   repeated string trust_bundle_fingerprints = 12; // ADR 0039
-  ProbeBufferStatus buffer = 13;      // Füllstand für Admin-UI/Alerts
+  ProbeBufferStatus buffer = 13;      // fill level for admin UI/alerts
 }
 
 message ProbeBufferStatus {
   int64 bytes = 1;
   uint64 unacked = 2;
   int64 oldest_unacked_ms = 3;
-  uint64 dropped_total = 4;           // durch Limit verworfen, nie quittiert
+  uint64 dropped_total = 4;           // discarded due to limit, never acknowledged
 }
 
 message SubscribeResponse {
-  uint64 revision = 1;                // applied_index des Voters bei Berechnung
+  uint64 revision = 1;                // applied_index of the voter at calculation time
   bool full_snapshot = 2;
   repeated ProbeMonitor upserts = 3;
   repeated string removed_monitor_ids = 4;
-  StreamPosition stream_position = 5; // Position des Probe-Stroms auf diesem Voter
-  repeated NodeInfo voters = 6;       // für voters.json (nur im ersten und bei Änderung)
+  StreamPosition stream_position = 5; // position of the probe stream on this voter
+  repeated NodeInfo voters = 6;       // for voters.json (only in the first message and when changed)
   int64 server_time_ms = 7;
   string active_ca_fingerprint = 8;   // ADR 0039
   repeated string trust_bundle_fingerprints = 9; // ADR 0039
@@ -277,158 +274,157 @@ message SubscribeResponse {
 
 message UploadHeartbeatsRequest {
   repeated Heartbeat heartbeats = 1;
-  // Alles mit seq < lost_below ist auf der Probe ohne Quittung verloren
-  // (Pufferlimit). 0 = nichts verloren.
+  // Everything with seq < lost_below is lost on the probe without acknowledgment
+  // (buffer limit). 0 = nothing lost.
   uint64 lost_below = 2;
 }
 ```
 
-- **Snapshot und Deltas:** Jeder neue `Subscribe`-Stream beginnt mit einem vollständigen Snapshot
-  (`full_snapshot=true`). `known_revision` wird nicht für Deltas über Voter-Grenzen genutzt, weil `applied_index` je
-  Voter verschieden ist. Danach berechnet der Voter bei jedem FSM-Änderungssignal (wie `scheduler.Reconcile`, entprellt
-  250 ms) die Zuweisung der Probe neu. Er vergleicht je Monitor einen Hash über die aufgelöste Konfiguration und sendet
-  nur Upserts und Entfernungen. Das hält FA-PRB-02 (≤ 5 s) mit großem Abstand ein.
-- **`ProbeMonitor.config_json`** enthält Geheimnisse im Klartext (ADR 0015 Punkt 5). Die Probe hält sie nur im Speicher,
-  schreibt sie nie in `metrics.db` oder Logs. Ein Test sichert das ab.
-- **Größen:** Snapshot in Teilen zu ≤ 500 Monitoren (mehrere Nachrichten, `full_snapshot` nur an der ersten).
-  Upload-Batch ≤ 500 Heartbeats. Es gilt die bestehende `MaxRecvMsgSize` von 4 MB und die Feldgrenzen der Replikation
+- **Snapshot and deltas:** Each new `Subscribe` stream begins with a complete snapshot
+  (`full_snapshot=true`). `known_revision` is not used for deltas across voter boundaries, because `applied_index` is
+  different on each voter. After that, the voter recalculates the probe's assignment on every FSM change signal (like `scheduler.Reconcile`,
+  debounced 250 ms). It compares a hash over the resolved configuration per monitor and sends
+  only upserts and removals. This keeps FA-PRB-02 (≤ 5 s) with a wide margin.
+- **`ProbeMonitor.config_json`** contains secrets in plain text (ADR 0015 point 5). The probe holds them only in memory
+  and never writes them to `metrics.db` or logs. A test secures this.
+- **Sizes:** Snapshot in parts of ≤ 500 monitors (several messages, `full_snapshot` only on the first). Upload batch
+  ≤ 500 heartbeats. The existing `MaxRecvMsgSize` of 4 MB applies, as well as the field limits of replication
   (`message` ≤ 1 KiB, `details` ≤ 16 KiB).
 
-### 5. Puffer (3A)
+### 5. Buffer (3A)
 
-- Die Probe nutzt eine eigene `metrics.db` mit dem vorhandenen Schema und Store. Die Inkarnation entsteht wie beim Voter
-  (FA-NODE-03). Fehlt die Datei, gibt es eine neue Inkarnation. Der Strom beginnt dann bei seq 1, die Voter sehen einen
-  Inkarnationswechsel (FA-REP-06, Alert nach ADR 0035).
-- SQLite für die Probe sparsam konfigurieren: kleiner Lese-Pool (1–2), `cache_size` begrenzt, damit NFA-PERF-02 (< 64 MB
-  bei 100 Monitoren) hält. Wird in der Abnahme gemessen.
-- **Quittungsstand** als Watermark `probe_acked_seq` (vorhandenes `SetWatermark`). Er wird je Quittung erhöht, nie
-  gesenkt.
-- **Aufräumen** (alle 60 s, Batches ≤ 5.000, FA-UPT-06):
-    1. Quittierte Heartbeats, die seit **≥ 10 min** quittiert sind (`PROBE_ACK_RETAIN`, Schutzfrist für 4B, deutlich
-       über Push + Anti-Entropie von 30 s).
-    2. Unquittierte Heartbeats älter als `PROBE_BUFFER_MAX_AGE` (Standard **24 h**).
-    3. Solange die Datei größer ist als `PROBE_BUFFER_MAX_BYTES` (Standard **100 MB**, gemessen als
-       `page_count · page_size` nach `incremental_vacuum`): die ältesten Heartbeats nach seq.
+- The probe uses its own `metrics.db` with the existing schema and store. The incarnation is created as on the voter
+  (FA-NODE-03). If the file is missing, there is a new incarnation. The stream then starts at seq 1, and the voters see an
+  incarnation change (FA-REP-06, alert under ADR 0035).
+- Configure SQLite sparingly for the probe: small read pool (1–2), `cache_size` limited, so that NFA-PERF-02 (< 64 MB
+  with 100 monitors) holds. It is measured during acceptance.
+- **Acknowledgment state** as watermark `probe_acked_seq` (existing `SetWatermark`). It is increased with each acknowledgment, never
+  decreased.
+- **Cleanup** (every 60 s, batches ≤ 5,000, FA-UPT-06):
+    1. Acknowledged heartbeats that have been acknowledged for **≥ 10 min** (`PROBE_ACK_RETAIN`, protection period for 4B,
+       well above push + anti-entropy of 30 s).
+    2. Unacknowledged heartbeats older than `PROBE_BUFFER_MAX_AGE` (default **24 h**).
+    3. As long as the file is larger than `PROBE_BUFFER_MAX_BYTES` (default **100 MB**, measured as
+       `page_count · page_size` after `incremental_vacuum`): the oldest heartbeats by seq.
 
-    - Bei 2 und 3 setzt die Probe `lost_below` auf die höchste gelöschte unquittierte seq + 1, zählt `dropped_total`
-      hoch und loggt eine Warnung. Rollups und Latenz-Minuten erzeugt die Probe nicht.
-- Kein `fsync` je Heartbeat: Es gilt `synchronous=NORMAL` wie beim Voter (PF-36). Ein Stromausfall der Probe kann die
-  letzten Sekunden kosten, was für Klasse B akzeptiert ist.
+    - For 2 and 3, the probe sets `lost_below` to the highest deleted unacknowledged seq + 1, increments `dropped_total`
+      and logs a warning. The probe does not generate rollups or latency minutes.
+- No `fsync` per heartbeat: `synchronous=NORMAL` applies, as on the voter (PF-36). A power failure of the probe may cost
+  the last few seconds, which is accepted for class B.
 
-### 6. Upload, Quittung, Dedup (4B)
+### 6. Upload, acknowledgment, deduplication (4B)
 
-- Nach jedem (Re-)Connect liest die Probe `stream_position` aus der ersten `SubscribeResponse` und sendet ab
-  `max(position, kleinstes vorhandenes seq − 1)`. Das Fenster ist ≤ 4 unquittierte Batches. Danach gehen neue Heartbeats
-  sofort hinaus (Flush 1 s wie beim `HeartbeatWriter`).
-- Der Voter prüft jeden Batch (Regeln zur Mandanten- und Identitätsprüfung: ADR 0035). Dann:
+- After each (re-)connect, the probe reads `stream_position` from the first `SubscribeResponse` and sends from
+  `max(position, smallest existing seq − 1)`. The window is ≤ 4 unacknowledged batches. After that, new heartbeats
+  go out immediately (flush 1 s, as with the `HeartbeatWriter`).
+- The voter checks each batch (rules for tenant and identity checks: ADR 0035). Then:
     1. `InsertHeartbeats` (idempotent, `ON CONFLICT DO NOTHING`)
-    2. `OnStored` an den Aggregator (ADR 0021)
-    3. `Replicator.Publish` an die anderen Voter (Best Effort, ADR 0012 B3)
-    4. Antwort mit der lückenlosen `StreamPosition` des Probe-Stroms
-- `lost_below`: Der Voter hebt die Position des **eigenen Stroms der aufrufenden Probe** (Node-ID aus dem Zertifikat)
-  mit `AdvanceStreamPosition` auf `lost_below − 1`. Ohne das bliebe die Position an der Lücke hängen, und jede
-  Wiederverbindung würde endlos nachsenden. Andere Ströme kann eine Probe so nicht beeinflussen. Gesetzt wird
-  `lost_below` nur für **nie quittierte, wirklich verlorene** Heartbeats, nie für quittiert-gelöschte. Sonst könnte ein
-  Voter eine Lücke überdecken, die ein anderer Voter noch füllen würde.
-- **Dedup:** Der Schlüssel `(node_id, incarnation, seq)` macht jede Wiederholung folgenlos. AS-08 „keine Duplikate“ ist
-  damit eine Eigenschaft des Schemas, keine des Protokolls. Der Test prüft sie trotzdem.
-- **Verspätete Heartbeats:** Nachgelieferte Heartbeats landen in Rohdaten, Verlauf und Latenzdiagrammen. Konsens-Slots,
-  die schon bewertet sind, ändern sie nicht (ADR 0021). Eine offline Probe zählt dort als „fehlende Meldung“. Rollups
-  warten auf späte Heartbeats höchstens `maxReplicationHoldBack = 1 h` (`internal/uptime`). Danach gepufferte
-  Probe-Heartbeats fehlen in den Stunden-Rollups der Probe-Serie (Konsens-Serie unberührt). Siehe offene Frage F3.
+    2. `OnStored` to the aggregator (ADR 0021)
+    3. `Replicator.Publish` to the other voters (best effort, ADR 0012 B3)
+    4. Response with the gapless `StreamPosition` of the probe stream
+- `lost_below`: The voter raises the position of the **own stream of the calling probe** (node ID from the certificate)
+  with `AdvanceStreamPosition` to `lost_below − 1`. Without this, the position would stick at the gap, and every reconnect
+  would resend endlessly. A probe cannot affect other streams this way. `lost_below` is set only for **never acknowledged, truly lost** heartbeats, never for acknowledged-and-deleted ones. Otherwise a
+  voter could cover a gap that another voter would still fill.
+- **Deduplication:** The key `(node_id, incarnation, seq)` makes every repetition harmless. AS-08 "no duplicates"
+  is thus a property of the schema, not of the protocol. The test checks it nonetheless.
+- **Late heartbeats:** Redelivered heartbeats end up in raw data, history and latency charts. Consensus slots
+  that have already been evaluated do not change them (ADR 0021). An offline probe counts there as a "missing report".
+  Rollups wait for late heartbeats at most `maxReplicationHoldBack = 1 h` (`internal/uptime`). Afterwards, buffered
+  probe heartbeats are missing from the hourly rollups of the probe series (consensus series unaffected). See open question F3.
 
-### 7. Register, Gesundheit, Zuweisung (5B)
+### 7. Registry, health, assignment (5B)
 
-- **Register:** Neuer Befehl `RegisterProbe{NodeInfo node, string owner_tenant_id}` mit Mindestversion **10** (ADR
-  0018). `RegisterNode` bleibt auf der Basisversion und für Voter. Den Befehl schlägt nur ein Voter vor: der Leader beim
-  Join und der Gateway-Voter beim `Subscribe`, wenn sich Name, Region, Labels, Version oder Fähigkeiten geändert haben.
-  Rolle, ID und Owner stammen immer aus dem Zertifikat, nie aus der Anfrage. Migration (Expand):
-  `nodes.owner_tenant_id TEXT NOT NULL DEFAULT ''`, `nodes.incarnation TEXT NOT NULL DEFAULT ''`. Unter Level 10 nimmt
-  der Gateway Probes an, registriert sie aber nicht. Sie bekommen dann eine leere Zuweisung und eine Log-Warnung.
-- **Sitzungen in `GetStatus`:** neues additives Feld `repeated ProbeSession probe_sessions` (`node_id`,
-  `connected_since_ms`, `last_message_ms`). Der Leader führt die Meldungen aller Voter zusammen.
-- **Gesundheit:** Ungesund, wenn **60 s** lang kein Voter eine lebende Sitzung meldet. Wieder gesund nach **30 s**
-  ununterbrochener Sitzung. Der Leader schreibt Wechsel mit dem vorhandenen `SetNodeHealth`. 60 s liegen über dem
-  Failover-Budget (30 s) und dem Abfrageintervall, damit ein Voter-Wechsel nicht flattert. Neuer Leader: Karenz wie ADR
-  0017 bzw. eine volle `GetStatus`-Runde.
-- **Zuweisung:** `Assigner.candidates` nimmt Probes auf, mit der Mandantenregel aus ADR 0035:
-    - `all`: alle fähigen Voter + alle fähigen **öffentlichen** Probes (Konzept 7.1)
-    - `count`: Rendezvous über gesunde, fähige Voter + öffentliche Probes
-    - `nodes`: die genannten Nodes, wenn fähig und für den Mandanten zulässig
-    - Der Golden-Test der Gewichte bleibt unverändert.
-- **Entfernen:** vorhandenes `RevokeNode` (Register-Eintrag weg, Zertifikate gesperrt). Eine verbundene Probe wird beim
-  nächsten Handshake abgewiesen, der Gateway schließt laufende Sitzungen bei Widerruf sofort.
+- **Registry:** New command `RegisterProbe{NodeInfo node, string owner_tenant_id}` with minimum version **10** (ADR
+  0018). `RegisterNode` stays at the base version and for voters. Only a voter proposes the command: the leader on
+  join, and the gateway voter on `Subscribe`, when name, region, labels, version or capabilities have changed.
+  Role, ID and owner always come from the certificate, never from the request. Migration (expand):
+  `nodes.owner_tenant_id TEXT NOT NULL DEFAULT ''`, `nodes.incarnation TEXT NOT NULL DEFAULT ''`. Below level 10, the gateway accepts
+  probes but does not register them. They then receive an empty assignment and a log warning.
+- **Sessions in `GetStatus`:** new additive field `repeated ProbeSession probe_sessions` (`node_id`,
+  `connected_since_ms`, `last_message_ms`). The leader merges the reports of all voters.
+- **Health:** Unhealthy if **60 s** pass with no voter reporting a live session. Healthy again after **30 s**
+  of uninterrupted session. The leader writes changes with the existing `SetNodeHealth`. 60 s is above the failover budget (30 s)
+  and the polling interval, so that a voter switch does not flutter. New leader: grace period as in ADR
+  0017, or a full `GetStatus` round.
+- **Assignment:** `Assigner.candidates` takes up probes, with the tenant rule from ADR 0035:
+    - `all`: all capable voters + all capable **public** probes (concept 7.1)
+    - `count`: rendezvous across healthy, capable voters + public probes
+    - `nodes`: the named nodes, if capable and permitted for the tenant
+    - The golden test of the weights remains unchanged.
+- **Removal:** Existing `RevokeNode` (registry entry removed, certificates revoked). A connected probe is rejected at the
+  next handshake; the gateway closes running sessions immediately on revocation.
 
-### 8. FA-PRB-07: Quorum-Neutralität
+### 8. FA-PRB-07: Quorum neutrality
 
-Verbindlich und getestet:
+Binding and tested:
 
-- Der Join einer Probe ruft nie `AddVoter`/`AddNonvoter` auf. Probes stehen nie in der Raft-Konfiguration.
-- ALPN `uc-raft/1` lehnt Probe-Zertifikate ab (bestehender Test).
-- `Apply`, `GetStatus`, `RemoveNode` und die Replikation bleiben `VoterOnly`. Probes schlagen nie Befehle vor.
-- Command-Level (ADR 0018), Degraded-Zählung „x/n Nodes“ (ADR 0024), Promotion und Leaderwahl zählen nur Voter der
-  Raft-Konfiguration.
-- Probes haben keinen Degraded-Modus (ADR 0024). Ohne Quorum prüfen und puffern sie weiter. Ein Voter nimmt Uploads auch
-  ohne Quorum an (Klasse B), Zuweisungsänderungen gibt es dann nicht.
+- The join of a probe never calls `AddVoter`/`AddNonvoter`. Probes are never in the Raft configuration.
+- ALPN `uc-raft/1` rejects probe certificates (existing test).
+- `Apply`, `GetStatus`, `RemoveNode` and replication stay `VoterOnly`. Probes never propose commands.
+- Command level (ADR 0018), degraded count "x/n nodes" (ADR 0024), promotion and leader election count only voters of the
+  Raft configuration.
+- Probes have no degraded mode (ADR 0024). Without quorum, they keep checking and buffering. A voter accepts uploads
+  even without quorum (class B); there are then no assignment changes.
 
-### 9. Teststrategie
+### 9. Test strategy
 
-| Ebene                     | Inhalt                                                                                                                                                                                                                                                                                                                                                                                                                    | Werkzeug                             |
+| Level | Content | Tool |
 |---------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------|
-| Unit (`internal/probe`)   | Kandidatenliste, Mischen, Backoff mit Full Jitter (deterministischer Zufall), Tick-Timeout, Puffer-Aufräumen (Reihenfolge 1–3, `lost_below`), Quittungsstand, Snapshot/Delta-Anwendung, kein Klartext-Geheimnis in `metrics.db`/Log                                                                                                                                                                                       | Tabellentests, Fake-Uhr              |
-| Unit (`internal/probegw`) | Delta-Berechnung, Hash-Vergleich, Tick, Annahme/Ablehnung von Batches, `lost_below` nur für den eigenen Strom, Sitzungsersatz (neue Sitzung derselben Probe schließt die alte)                                                                                                                                                                                                                                            | bufconn                              |
-| Integration in-process    | 3 Voter (`clusterhost`-Harness) + 2 Probes über echtes mTLS auf `127.0.0.1`: Snapshot ≤ 5 s nach Monitor-Änderung, Leader-Kill und Kill des verbundenen Voters → Wechsel < 30 s, keine Lücke, identische Prüfsummen je `(probe, incarnation)` auf allen Votern (FA-REP-02)                                                                                                                                                | `go test ./internal/clusterhost/...` |
-| FA-PRB-07                 | 3 Voter + 5 Probes: 2 Voter stoppen → Quorum weg, trotz Probes. Alle Probes stoppen → Leader, Quorum und Command-Level unverändert. Raft-Konfiguration enthält nie eine Probe                                                                                                                                                                                                                                             | Integration                          |
-| **AS-08 verkürzt** (CI)   | `scheduler.Options.Unit = 10 ms`, `PROBE_ACK_RETAIN`/Limits skaliert. „1 h offline“ = 360 Intervalle bei 1 s-Intervall-Monitoren. Trennung über einen schließbaren Listener bzw. Dialer-Fehlerinjektion. Prüft: alle seq 1..N auf allen Votern, `COUNT = MAX(seq)` je Strom, keine Lücke, keine Duplikate, `dropped_total = 0`. Zusatzfall Überlauf: Limit klein → `lost_below` hebt die Position, kein Endlos-Nachsenden | `go test -run AS08`                  |
-| AS-08 voll (Chaos)        | Probe-Container in eigenem Netz hinter einem NAT-Container (iptables `MASQUERADE`, `nf_conntrack_tcp_timeout_established=120`). Keepalive 30 s muss die Verbindung 24 h halten (keine Reconnects außer `MaxConnectionAge`). 1 h `iptables DROP` am NAT → Nachlieferung, Vergleich der Heartbeat-Mengen über die Voter-APIs. CI-Kurzlauf 15 min mit 2 min Trennung, 24 h als manueller/nächtlicher Lauf                    | `test/chaos` (neues Szenario `as08`) |
+| Unit (`internal/probe`)   | Candidate list, shuffling, backoff with full jitter (deterministic randomness), tick timeout, buffer cleanup (order 1–3, `lost_below`), acknowledgment state, snapshot/delta application, no plain-text secret in `metrics.db`/log | Table tests, fake clock |
+| Unit (`internal/probegw`) | Delta calculation, hash comparison, tick, acceptance/rejection of batches, `lost_below` only for the own stream, session replacement (new session of the same probe closes the old one) | bufconn |
+| Integration in-process    | 3 voters (`clusterhost` harness) + 2 probes over real mTLS on `127.0.0.1`: snapshot ≤ 5 s after monitor change, leader kill and kill of the connected voter → switch < 30 s, no gap, identical checksums per `(probe, incarnation)` on all voters (FA-REP-02) | `go test ./internal/clusterhost/...` |
+| FA-PRB-07 | 3 voters + 5 probes: stop 2 voters → quorum gone, despite probes. Stop all probes → leader, quorum and command level unchanged. Raft configuration never contains a probe | Integration |
+| **AS-08 shortened** (CI)  | `scheduler.Options.Unit = 10 ms`, `PROBE_ACK_RETAIN`/limits scaled. "1 h offline" = 360 intervals with 1 s-interval monitors. Separation via a closable listener or dialer fault injection. Checks: all seq 1..N on all voters, `COUNT = MAX(seq)` per stream, no gap, no duplicates, `dropped_total = 0`. Additional overflow case: limit small → `lost_below` raises the position, no endless resend | `go test -run AS08` |
+| AS-08 full (chaos)        | Probe container in its own network behind a NAT container (iptables `MASQUERADE`, `nf_conntrack_tcp_timeout_established=120`). Keepalive 30 s must keep the connection for 24 h (no reconnects except `MaxConnectionAge`). 1 h `iptables DROP` at the NAT → redelivery, comparison of heartbeat sets via the voter APIs. CI short run 15 min with 2 min disconnect, 24 h as a manual/nightly run | `test/chaos` (new scenario `as08`) |
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Kaum neue Mechanik: Puffer, Dedup, Lücken-Semantik und Replikation folgen dem Voter-Modell. Keine neue
-      Abhängigkeit.
-    - NAT-tauglich nach bekannten Timeouts. Ausfallerkennung entkoppelt vom Ping-Intervall.
-    - Failover ohne zentrale Koordination. Verteilung der Probes über Zufall und `MaxConnectionAge`.
-    - Probes beeinflussen weder Quorum noch Command-Level.
-- **Negativ / Risiken:**
-    - SQLite-Speicher der Probe muss für NFA-PERF-02 nachgewiesen werden. Rückfall wäre 3B, mit eigenem Code.
-    - Quittiert-aber-nicht-repliziert und danach endgültiger Voter-Verlust nach Ablauf der Schutzfrist (10 min) verliert
-      Daten. Das ist sehr unwahrscheinlich, weil Push sofort läuft und die Anti-Entropie alle 30 s.
-    - Bleibt der Strom auf einem Voter an einer Lücke hängen, die nur ein dauerhaft toter Voter füllen könnte, endet das
-      erst mit der Retention. Das ist sichtbar als Replikationsrückstand.
-    - Nach Pufferüberlauf sind Heartbeats verloren (gewollt begrenzt). Sichtbar über `dropped_total`.
-    - Nachgelieferte Heartbeats ändern bewertete Konsens-Slots nicht. Bei > 1 h Verzögerung fehlen sie in
-      Stunden-Rollups der Probe-Serie (F3).
-    - Neuer Befehl und Migration: Level 10, Feature-Gate nach ADR 0018. Probes funktionieren erst nach dem Update aller
-      Voter vollständig.
-    - Klartext-Geheimnisse gehen an öffentliche Probes. Das ist der Vertrauensgrad „Plattform-Node“. Private Probes: ADR
+- **Positive:**
+    - Hardly any new mechanics: buffer, deduplication, gap semantics and replication follow the voter model. No new
+      dependency.
+    - NAT-compatible under known timeouts. Failure detection decoupled from the ping interval.
+    - Failover without central coordination. Distribution of probes via randomness and `MaxConnectionAge`.
+    - Probes affect neither quorum nor command level.
+- **Negative / risks:**
+    - The probe's SQLite memory must be demonstrated for NFA-PERF-02. The fallback would be 3B, with its own code.
+    - Acknowledged-but-not-replicated data followed by permanent loss of the voter loses data after the protection period (10 min) has
+      expired. This is very unlikely, because push runs immediately and anti-entropy every 30 s.
+    - If the stream on one voter stays stuck at a gap that only a permanently dead voter could fill, this ends
+      only with retention. This is visible as replication lag.
+    - After a buffer overflow, heartbeats are lost (deliberately limited). Visible via `dropped_total`.
+    - Redelivered heartbeats do not change evaluated consensus slots. With > 1 h delay, they are missing from the
+      hourly rollups of the probe series (F3).
+    - New command and migration: level 10, feature gate under ADR 0018. Probes work fully only after all
+      voters have been updated.
+    - Plain-text secrets go to public probes. This is the trust level "platform node". Private probes: ADR
       0035.
-- **Folgearbeiten:**
-    - Pflichtenheft: PF-30 fehlt in der Risikotabelle 12.x (nur aus FA-PRB-04 referenziert). Nachtragen:
-      „NAT-/Firewall-Leerlauf-Timeouts trennen lange Streams still; gRPC-Keepalive vs. Server-Enforcement
-      (`too_many_pings`)“.
-    - Neue Variablen in 9.5: `PROBE_BUFFER_MAX_AGE`, `PROBE_BUFFER_MAX_BYTES`, `PROBE_ACK_RETAIN`.
-    - FA-PRB-04 um den 5-s-Tick ergänzen.
-    - Compose-Beispiel `deploy/probe` (NFA-PORT-02). Betriebsdoku „Probe hinter NAT“.
-    - Admin-UI: Probes mit Version, Sitzung (Voter), Pufferstand, Gesundheit.
+- **Follow-up work:**
+    - Requirements specification: PF-30 is missing from the risk table 12.x (referenced only from FA-PRB-04). Add:
+      "NAT/firewall idle timeouts silently cut long streams; gRPC keepalive vs. server enforcement
+      (`too_many_pings`)".
+    - New variables in 9.5: `PROBE_BUFFER_MAX_AGE`, `PROBE_BUFFER_MAX_BYTES`, `PROBE_ACK_RETAIN`.
+    - Add the 5 s tick to FA-PRB-04.
+    - Compose example `deploy/probe` (NFA-PORT-02). Operations documentation "probe behind NAT".
+    - Admin UI: probes with version, session (voter), buffer state, health.
 
-### Offene Fragen an Projektinhaber
+### Open questions for the project owner
 
-- **F1 – Öffentliche Probes in `all`:** Nach Konzept 7.1 nehmen öffentliche Probes automatisch an allen `all`-Monitoren
-  aller Mandanten teil. Das ändert Melder und Konsens bestehender Monitore, sobald eine Probe beitritt. Vorschlag: so
-  lassen (Konzept). Alternative: Probes nur über `count`/`nodes` bzw. ab P6 über Labels.
-- **F2 – Ausfallerkennung:** Reicht 5-s-Tick / 15-s-Timeout, oder soll der Tick konfigurierbar sein
+- **F1 – Public probes in `all`:** According to concept 7.1, public probes automatically take part in all `all` monitors
+  of all tenants. This changes reporters and consensus of existing monitors as soon as a probe joins. Proposal: keep
+  it this way (concept). Alternative: probes only via `count`/`nodes`, or from P6 onward via labels.
+- **F2 – Failure detection:** Is the 5 s tick / 15 s timeout sufficient, or should the tick be configurable
   (`PROBE_SESSION_TIMEOUT`)?
-- **F3 – Verspätete Probe-Heartbeats und Rollups:** Hinnehmen (Rohdaten vollständig, Stunden-Rollup der Probe-Serie
-  unvollständig bei > 1 h Verzögerung) oder „schmutzige Stunden“ nachrechnen (eigene Änderung am Uptime-Job, eigener
-  ADR)? Vorschlag: hinnehmen und dokumentieren. Die Abnahme AS-08 betrifft Heartbeats, nicht Rollups.
-- **F4 – Schutzfrist `PROBE_ACK_RETAIN` = 10 min:** einverstanden?
-- **F5 – Probe-HTTP:** Nur `/healthz`/`/readyz` auf `HTTP_ADDR` (Standard `:8080`) oder standardmäßig aus, damit eine
-  Probe gar keinen Port öffnet?
+- **F3 – Late probe heartbeats and rollups:** Accept (raw data complete, hourly rollup of the probe series
+  incomplete with > 1 h delay), or recalculate "dirty hours" (own change to the uptime job, own
+  ADR)? Proposal: accept and document. Acceptance AS-08 concerns heartbeats, not rollups.
+- **F4 – Protection period `PROBE_ACK_RETAIN` = 10 min:** agreed?
+- **F5 – Probe HTTP:** Only `/healthz`/`/readyz` on `HTTP_ADDR` (default `:8080`), or off by default so that a
+  probe opens no port at all?
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung                                |
+| Date       | Status   | By     | Note |
 |------------|----------|--------|------------------------------------------|
-| 2026-11-19 | Proposed | Claude | Vorbereitung AP-5.1; offene Fragen F1–F5 |
-| 2026-11-20 | Accepted | Projektinhaber | im Chat; 1A bestätigt, offene Fragen wie vorgeschlagen |
+| 2026-11-19 | Proposed | Claude | Preparation AP-5.1; open questions F1–F5 |
+| 2026-11-20 | Accepted | Project owner | in chat; 1A confirmed, open questions as proposed |

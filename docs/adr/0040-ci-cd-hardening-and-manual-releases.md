@@ -1,447 +1,433 @@
-# ADR 0040: CI/CD-Härtung und manuell ausgelöste, signierte Releases
+# ADR 0040: CI/CD Hardening and Manually Triggered, Signed Releases
 
 |                 |                                                                                                                                                                                                             |
 |-----------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status** | Accepted |
-| **Datum**       | 2026-11-19                                                                                                                                                                                                  |
-| **Entscheider** | Projektinhaber                                                                                                                                                                                                    |
-| **Bezug**       | NFA-SEC-06, NFA-PORT-01, NFA-MNT-02/03, RB-LIC-03/05, AP-0.9, AP-0.10, AP-5.6; ergänzt und ersetzt teilweise ADR 0009 (Trigger, Release-Auslösung, Image-Tags, Signatur); ADR 0010 (Lizenzen der Werkzeuge) |
+| **Date**       | 2026-11-19                                                                                                                                                                                                  |
+| **Decider**    | Project owner                                                                                                                                                                                                    |
+| **References** | NFA-SEC-06, NFA-PORT-01, NFA-MNT-02/03, RB-LIC-03/05, AP-0.9, AP-0.10, AP-5.6; partly supplements and replaces ADR 0009 (trigger, release triggering, image tags, signature); ADR 0010 (licenses of the tools) |
 
-## Kontext
+## Context
 
-ADR 0009 legt GitHub Actions, GoReleaser, GHCR und Multi-Arch-Images fest. Die Pipeline liegt im Repository, ein Release
-ist aber noch nie gelaufen und es gibt keinen Tag. Das Repository `Joinsider/pulsequorum` ist **privat** und gehört
-einem **persönlichen Konto**, nicht einer Organisation. Der Default-Branch heißt `master`.
+ADR 0009 defines GitHub Actions, GoReleaser, GHCR, and multi-arch images. The pipeline lives in the repository, but a release
+has never run and there is no tag. The repository `Joinsider/pulsequorum` is **private** and belongs to a
+**personal account**, not an organization. The default branch is named `master`.
 
-Der Projektinhaber wünscht:
+The project owner wants:
 
-1. eine vollständige CI/CD-Pipeline mit GitHub Actions nach aktuellen Security-Best-Practices,
-2. das Image vorerst auf GHCR,
-3. als erste Version `v0.0.1` und SemVer `0.x` bis zur Release-Reife,
-4. Releases, die manuell per `workflow_dispatch` ausgelöst werden (explizite Version oder Bump `patch`/`minor`/`major`).
-   Der Workflow legt einen **signierten Tag** und einen **signierten Release** an, der Changelog umfasst alles seit dem
-   letzten Release,
-5. einen Changelog, der sich nachträglich überschreiben lässt.
+1. a complete CI/CD pipeline with GitHub Actions that follows current security best practices,
+2. the image on GHCR for now,
+3. `v0.0.1` as the first version and SemVer `0.x` until release maturity,
+4. releases that are triggered manually via `workflow_dispatch` (explicit version or bump `patch`/`minor`/`major`).
+   The workflow creates a **signed tag** and a **signed release**; the changelog covers everything since the
+   last release,
+5. a changelog that can be overwritten afterward.
 
-### Ist-Zustand (Befunde vom 2026-11-19)
+### Current State (Findings of 2026-11-19)
 
-| #   | Befund                                                                                                                                                                                                                 | Wirkung                                                                                                                 |
+| #   | Finding                                                                                                                                                                                                                 | Effect                                                                                                                 |
 |-----|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------|
-| B1  | `ci.yml` triggert auf `push: branches: [main]`, der Branch heißt aber `master`.                                                                                                                                        | CI läuft nur für Pull Requests, nie nach einem Merge auf `master`. Ein Release-Commit hätte keinen eigenen grünen Lauf. |
-| B2  | `govulncheck` läuft mit `@latest`.                                                                                                                                                                                     | Nicht reproduzierbar, ungepinnte Ausführung fremden Codes in CI.                                                        |
-| B3  | `release.yml` vergibt `contents: write` und `packages: write` auf Workflow-Ebene.                                                                                                                                      | Jeder künftige Job erbt Schreibrechte (Least Privilege verletzt).                                                       |
-| B4  | `.goreleaser.yaml` hat `release.github: joinsider/pulsequorum`, das Label `org.opencontainers.image.source` zeigt auf `https://github.com/Joinsider/pulsequorum`. Das Repository heißt `Joinsider/pulsequorum`. | Der Release-Upload würde mit 404 scheitern. Das GHCR-Paket würde nicht mit dem Repository verknüpft.                    |
-| B5  | `actions/checkout` ohne `persist-credentials: false`.                                                                                                                                                                  | Das Token bleibt in `.git/config` und ist für jeden späteren Schritt lesbar.                                            |
-| B6  | Repo-Einstellung `sha_pinning_required: false`, `allowed_actions: all`.                                                                                                                                                | Ungepinnte oder beliebige Actions wären erlaubt. Die Pins existieren heute nur per Konvention.                          |
-| B7  | Ruleset „Protect main“ (Ziel `~DEFAULT_BRANCH`) hat die Bypass-Akteure `DeployKey: always` und `RepositoryRole 5 (Admin): always`.                                                                                     | Ein künftiger Deploy-Key mit Schreibrecht könnte direkt auf `master` pushen und PR, Checks und Signaturpflicht umgehen. |
-| B8  | Kein Tag-Ruleset, keine Environments, keine Secrets, Immutable Releases deaktiviert (`GET /immutable-releases` → `enabled: false`), Code Scanning und Secret Scanning deaktiviert.                                     | –                                                                                                                       |
-| B9  | Basis-Images (`node:24-alpine`, `golang:1.27-alpine`, `distroless/static-debian12:nonroot`) sind nicht per Digest gepinnt. Dependabot pflegt kein `docker`-Ökosystem und hat keinen Cooldown.                          | Unbemerkte Änderungen an den Basis-Images. Brandneue (ggf. kompromittierte) Versionen werden sofort vorgeschlagen.      |
-| B10 | Der Go-Modulpfad `github.com/joinsider/pulsequorum` passt nicht zum Repository-Namen.                                                                                                                                | `go install …@vX` funktioniert nicht. Für Images und Binaries egal, siehe offene Fragen.                                |
+| B1  | `ci.yml` triggers on `push: branches: [main]`, but the branch is named `master`.                                                                                                                                        | CI runs only for pull requests, never after a merge to `master`. A release commit would have no green run of its own. |
+| B2  | `govulncheck` runs with `@latest`.                                                                                                                                                                                     | Not reproducible; unpinned execution of third-party code in CI.                                                        |
+| B3  | `release.yml` grants `contents: write` and `packages: write` at workflow level.                                                                                                                                      | Every future job inherits write permissions (violates least privilege).                                                       |
+| B4  | `.goreleaser.yaml` has `release.github: joinsider/pulsequorum`, and the label `org.opencontainers.image.source` points to `https://github.com/Joinsider/pulsequorum`. The repository is named `Joinsider/pulsequorum`. | The release upload would fail with 404. The GHCR package would not be linked to the repository.                    |
+| B5  | `actions/checkout` without `persist-credentials: false`.                                                                                                                                                                  | The token remains in `.git/config` and is readable by every later step.                                            |
+| B6  | Repository setting `sha_pinning_required: false`, `allowed_actions: all`.                                                                                                                                                | Unpinned or arbitrary actions would be allowed. Today the pins exist only by convention.                          |
+| B7  | Ruleset "Protect main" (target `~DEFAULT_BRANCH`) has the bypass actors `DeployKey: always` and `RepositoryRole 5 (Admin): always`.                                                                                     | A future deploy key with write access could push directly to `master` and bypass the PR, the checks, and the signature requirement. |
+| B8  | No tag ruleset, no environments, no secrets, immutable releases disabled (`GET /immutable-releases` → `enabled: false`), code scanning and secret scanning disabled.                                     | –                                                                                                                       |
+| B9  | Base images (`node:24-alpine`, `golang:1.27-alpine`, `distroless/static-debian12:nonroot`) are not pinned by digest. Dependabot does not maintain a `docker` ecosystem and has no cooldown.                          | Unnoticed changes to the base images. Brand-new (possibly compromised) versions are proposed immediately.      |
+| B10 | The Go module path `github.com/joinsider/pulsequorum` does not match the repository name.                                                                                                                                | `go install …@vX` does not work. Irrelevant for images and binaries; see open questions.                                |
 
-### Einschränkungen durch privates Repository auf einem persönlichen Konto (Stand Ende 2026)
+### Restrictions Due to a Private Repository on a Personal Account (State at End of 2026)
 
-| Funktion                                                                                  | Verfügbar?                                                                                                                                                                 | Quelle/Anmerkung                                     |
+| Feature                                                                                  | Available?                                                                                                                                                                 | Source/Note                                     |
 |-------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------|------------------------------------------------------|
-| GitHub Artifact Attestations (`actions/attest-build-provenance`, `gh attestation verify`) | **Nein.** Bei privaten Repos nur mit GitHub Enterprise Cloud.                                                                                                              | GitHub Docs „Artifact attestations“                  |
-| Immutable Releases inkl. Release-Attestation (`gh release verify`)                        | **Ja.** Der API-Endpunkt antwortet, die Einstellung ist pro Repo schaltbar. Ob die Release-Attestation bei privaten persönlichen Repos erzeugt wird, prüft der erste Lauf. | GitHub Docs „Immutable releases“, GA seit 2025-10-28 |
-| Environments                                                                              | Für private Repos nur mit **GitHub Pro** (persönliches Konto).                                                                                                             | GitHub Docs „Managing environments“                  |
-| Environment-Schutzregeln „Required reviewers“ und „Wait timer“                            | **Nein.** Bei Free/Pro/Team nur für öffentliche Repos. Deployment-Branch-/Tag-Policies gehen mit Pro.                                                                      | dto.                                                 |
-| CodeQL, Dependency Review, Secret Scanning mit Push Protection                            | Nur mit GitHub Code Security bzw. Secret Protection (GHAS). Für persönliche Konten nicht buchbar.                                                                          | GitHub Docs                                          |
-| OpenSSF Scorecard (Action)                                                                | Ohne GHAS kein SARIF-Upload, kein Publish. Lokal als CLI möglich.                                                                                                          | scorecard-action README                              |
-| StepSecurity Harden-Runner                                                                | Community Tier **nicht** für private Repos (Enterprise Tier kostenpflichtig).                                                                                              | docs.stepsecurity.io                                 |
-| Sigstore (cosign, gitsign) keyless                                                        | Funktioniert. Signaturen landen aber im **öffentlichen** Rekor-Log, das Fulcio-Zertifikat enthält Repository-Name, Workflow-Pfad, Ref und Commit-SHA.                      | Sigstore-Doku                                        |
-| Rulesets für Branches und Tags                                                            | Ja (auch privat, persönliches Konto).                                                                                                                                      | bestehendes Ruleset belegt es                        |
+| GitHub Artifact Attestations (`actions/attest-build-provenance`, `gh attestation verify`) | **No.** For private repos only with GitHub Enterprise Cloud.                                                                                                              | GitHub Docs "Artifact attestations"                  |
+| Immutable releases including release attestation (`gh release verify`)                        | **Yes.** The API endpoint responds, and the setting can be toggled per repository. Whether the release attestation is created for private personal repositories is checked by the first run. | GitHub Docs "Immutable releases", GA since 2025-10-28 |
+| Environments                                                                              | For private repos only with **GitHub Pro** (personal account).                                                                                                             | GitHub Docs "Managing environments"                  |
+| Environment protection rules "Required reviewers" and "Wait timer"                            | **No.** With Free/Pro/Team only for public repos. Deployment branch/tag policies are available with Pro.                                                                      | ditto                                                 |
+| CodeQL, Dependency Review, Secret Scanning with Push Protection                            | Only with GitHub Code Security or Secret Protection (GHAS). Not available for personal accounts.                                                                          | GitHub Docs                                          |
+| OpenSSF Scorecard (action)                                                                | Without GHAS no SARIF upload, no publish. Possible locally as a CLI.                                                                                                          | scorecard-action README                              |
+| StepSecurity Harden-Runner                                                                | Community tier **not** for private repos (enterprise tier is paid).                                                                                              | docs.stepsecurity.io                                 |
+| Sigstore (cosign, gitsign) keyless                                                        | Works. However, signatures are written to the **public** Rekor log, and the Fulcio certificate contains the repository name, workflow path, ref, and commit SHA.                      | Sigstore docs                                        |
+| Rulesets for branches and tags                                                            | Yes (also for private personal accounts).                                                                                                                                  | existing ruleset proves it                        |
 
-Bereits im Einsatz und weiter genutzt: SonarCloud (SAST/Qualität), Socket Security (Supply-Chain-Prüfung von
-PR-Abhängigkeiten, als Pflicht-Check), `golangci-lint` mit `gosec`, `npm audit` mit Ausnahmeliste, `go-licenses`.
+Already in use and continued: SonarCloud (SAST/quality), Socket Security (supply-chain check of PR dependencies, as a required check), `golangci-lint` with `gosec`, `npm audit` with an exception list, `go-licenses`.
 
-## Optionen
+## Options
 
-### Frage 1: Signatur des Tags
+### Question 1: Signature of the Tag
 
-#### Option T1: gitsign (Sigstore keyless) im Workflow
+#### Option T1: gitsign (Sigstore keyless) in the workflow
 
-- Vorteile: Kein langlebiges Geheimnis. Die Identität ist der Workflow selbst (`…/release.yml@refs/heads/master`).
+- Pros: No long-lived secret. The identity is the workflow itself (`…/release.yml@refs/heads/master`).
   Apache-2.0.
-- Nachteile: GitHub zeigt gitsign-Signaturen **nicht** als „Verified“ (Sigstore-Root nicht im Trust-Store von GitHub,
-  laut gitsign-README weiterhin so). Prüfen geht nur mit `gitsign verify-tag` und erwarteter Identität. Bei privatem
-  Repo landen Repository-Metadaten dauerhaft im öffentlichen Rekor-Log. Zum Pushen des Tags braucht man trotzdem eine
-  Ruleset-Ausnahme.
+- Cons: GitHub does **not** show gitsign signatures as "Verified" (the Sigstore root is not in GitHub's trust store,
+  according to the gitsign README, still the case). Verification works only with `gitsign verify-tag` and an expected
+  identity. For a private repo, repository metadata permanently lands in the public Rekor log. Pushing the tag still
+  requires a ruleset exception.
 
-#### Option T2: SSH-Signaturschlüssel eines dedizierten Bot-Kontos, Push per Deploy-Key
+#### Option T2: SSH signing key of a dedicated bot account, push via deploy key
 
-- Ablauf: Ein Maschinenkonto (z.B. `pulsequorum-release`) hinterlegt einen Ed25519- **Signing Key**. Der private
-  Schlüssel liegt als Environment-Secret. Der Workflow erzeugt `git tag -s` mit `gpg.format=ssh` und dem Tagger auf der
-  Noreply-Adresse des Bots. Gepusht wird über einen eigenen **Deploy-Key mit Schreibrecht**, der im Tag-Ruleset als
-  einziger Bypass-Akteur steht.
-- Vorteile: Badge „Verified“ in GitHub und mit `git verify-tag` (allowed signers) offline prüfbar. Kein öffentliches
-  Log. Der Bot hat keine Repo-Rechte, ein kompromittierter Signierschlüssel kann also weder pushen noch als Projektinhaber
-  signieren. Der Deploy-Key gilt nur für dieses Repository.
-- Nachteile: Zwei langlebige Geheimnisse (Signier- und Deploy-Key) mit Rotation. Ein zusätzliches Konto (laut GitHub-ToS
-  ein kostenloses Maschinenkonto pro Person erlaubt). Ohne Required Reviewers schützt das Secret nur die
-  Deployment-Branch-Policy des Environments.
+- Flow: A machine account (e.g., `pulsequorum-release`) stores an Ed25519 **signing key**. The private key is kept as an
+  environment secret. The workflow runs `git tag -s` with `gpg.format=ssh`, and the tagger is the noreply address of the bot.
+  Pushing happens via a dedicated **deploy key with write access**, which is the only bypass actor in the tag ruleset.
+- Pros: "Verified" badge in GitHub and offline verifiable with `git verify-tag` (allowed signers). No
+  public log. The bot has no repository rights, so a compromised signing key can neither push nor sign as the project owner.
+  The deploy key applies only to this repository.
+- Cons: Two long-lived secrets (signing and deploy key) that need rotation. An additional account (GitHub's ToS
+  allows one free machine account per person). Without required reviewers, the secret is protected only by the
+  deployment branch policy of the environment.
 
-#### Option T3: SSH/GPG-Schlüssel auf Projektinhaber' eigenem Konto als Secret
+#### Option T3: SSH/GPG key on the project owner's own account as a secret
 
-- Vorteile: „Verified“ als `Joinsider`, kein Zusatzkonto.
-- Nachteile: Ein abgeflossener Schlüssel kann **Commits als Projektinhaber** signieren und erfüllt damit die Signaturpflicht
-  auf `master`. Der Schadensradius ist zu groß.
+- Pros: "Verified" as `Joinsider`, no additional account.
+- Cons: A leaked key can **sign commits as the project owner** and thereby satisfy the signature requirement on `master`. The blast radius is too large.
 
-#### Option T4: Tag-Objekt über die REST-/GraphQL-API (GITHUB_TOKEN oder GitHub-App-Token)
+#### Option T4: Tag object via the REST/GraphQL API (GITHUB_TOKEN or GitHub App token)
 
-- Vorteile: Keine eigenen Schlüssel, die Tag-Erzeugung ist trivial.
-- Nachteile: Nach Recherche signiert GitHub **per API erzeugte Tag-Objekte nicht**. Nur Commits über Web/API werden mit
-  dem `web-flow`-Schlüssel signiert. Die API nimmt auch keine Signatur entgegen. Der Tag bliebe „unsigned“ und erfüllt
-  die Anforderung nicht. Ein Spike prüft das im ersten Probelauf (`verification.reason`).
+- Pros: No own keys; creating the tag is trivial.
+- Cons: According to research, GitHub does **not sign tag objects created via the API**. Only commits made via web/API are signed with the `web-flow` key. The API also does not accept a signature. The tag would remain "unsigned" and would not meet the requirement. A spike checks this in the first trial run (`verification.reason`).
 
-#### Option T5: Projektinhaber signiert den Tag lokal, der Workflow reagiert auf den Tag
+#### Option T5: Project owner signs the tag locally, the workflow reacts to the tag
 
-- Vorteile: Stärkste Bindung an eine Person, Hardware-Schlüssel möglich.
-- Nachteile: Widerspricht dem Wunsch nach vollständig automatischem Ablauf per `workflow_dispatch`.
+- Pros: Strongest binding to a person; hardware key possible.
+- Cons: Contradicts the wish for a fully automatic process triggered by `workflow_dispatch`.
 
-### Frage 2: Signatur und Herkunftsnachweis des Releases und Images
+### Question 2: Signature and Provenance of the Release and Image
 
-#### Option S1: GitHub Artifact Attestations (`actions/attest-build-provenance`, SLSA Build L2/L3)
+#### Option S1: GitHub Artifact Attestations (`actions/attest-build-provenance`, SLSA build L2/L3)
 
-- Vorteile: Native Prüfung mit `gh attestation verify`. SLSA Build L3 mit wiederverwendbarem Workflow.
-- Nachteile: Bei privatem Repo nur mit Enterprise Cloud, also **nicht verfügbar**.
+- Pros: Native verification with `gh attestation verify`. SLSA build L3 with a reusable workflow.
+- Cons: For a private repo only with Enterprise Cloud, so **not available**.
 
-#### Option S2: Immutable Releases + cosign keyless (Checksummen-Bundle, Image-Signatur) + BuildKit-SBOM/-Provenance im Image-Index
+#### Option S2: Immutable releases + cosign keyless (checksum bundle, image signature) + BuildKit SBOM/provenance in the image index
 
-- Vorteile: Nur Bordmittel. Die Release-Attestation von GitHub bindet Tag, Commit und alle Assets und läuft bei privaten
-  Repos über GitHubs eigene Sigstore-Instanz. Tag und Assets sind nach der Veröffentlichung unveränderlich,
-  Release-Notes bleiben editierbar. cosign keyless liefert eine Signatur, die man über die Workflow-Identität prüft
-  (`--certificate-identity …release.yml@refs/heads/master`). Diesen Weg nutzt auch GoReleaser selbst. GoReleaser
-  `dockers_v2` hängt SBOMs per Default an (`sbom: true`).
-- Nachteile: cosign keyless schreibt in das öffentliche Rekor-Log (Metadaten des privaten Repos, siehe offene Frage F1).
-  Das ist kein formales SLSA-Provenance-Level.
+- Pros: Only built-in means. GitHub's release attestation binds tag, commit, and all assets, and for private
+  repos runs through GitHub's own Sigstore instance. Tag and assets are immutable after publication;
+  release notes remain editable. cosign keyless provides a signature that is verified via the workflow identity
+  (`--certificate-identity …release.yml@refs/heads/master`). GoReleaser itself uses this path. GoReleaser
+  `dockers_v2` attaches SBOMs by default (`sbom: true`).
+- Cons: cosign keyless writes to the public Rekor log (metadata of the private repo, see open question F1).
+  This is not a formal SLSA provenance level.
 
-#### Option S3: cosign mit Schlüsselpaar (Secret), ohne Transparenz-Log
+#### Option S3: cosign with a key pair (secret), without transparency log
 
-- Vorteile: Nichts öffentlich, unabhängig von Sigstore-Infrastruktur.
-- Nachteile: Langlebiger Schlüssel, Rotation, Verteilung des öffentlichen Schlüssels. Ohne Transparenz-Log keine
-  Erkennung von Missbrauch.
+- Pros: Nothing public; independent of Sigstore infrastructure.
+- Cons: Long-lived key, rotation, distribution of the public key. Without a transparency log, misuse cannot be detected.
 
-#### Option S4: `slsa-framework/slsa-github-generator` (SLSA Build L3)
+#### Option S4: `slsa-framework/slsa-github-generator` (SLSA build L3)
 
-- Vorteile: Echte L3-Provenance auch ohne Enterprise.
-- Nachteile: Bei privaten Repos ist ausdrücklich `private-repository: true` nötig (öffentliches Rekor). Letztes Release
-  v2.1.0 vom Februar 2025, Pflege unsicher. Die Integration mit GoReleaser ist umständlich.
+- Pros: Real L3 provenance even without Enterprise.
+- Cons: For private repos `private-repository: true` is explicitly required (public Rekor). Latest release
+  v2.1.0 from February 2025; maintenance uncertain. Integration with GoReleaser is cumbersome.
 
-### Frage 3: Changelog-Mechanik
+### Question 3: Changelog Mechanism
 
-#### Option C1: GoReleaser `changelog.use: git` mit Conventional-Commit-Gruppen, Release als
-**Draft**, optionale Override-Datei
+#### Option C1: GoReleaser `changelog.use: git` with Conventional Commit groups, release as
+**draft**, optional override file
 
-- Vorteile: Deterministisch, offline, funktioniert auch beim ersten Release ohne Vorgänger-Tag. Die Gruppen folgen den
-  Conventional Commits, die das Projekt ohnehin nutzt (243 von 263 Commits konform). Projektinhaber prüft und editiert den
-  Draft und veröffentlicht ihn per Klick. Notes bleiben auch nach der Veröffentlichung editierbar. Eine Datei
-  `.github/release-notes/vX.Y.Z.md` überschreibt den generierten Text (`--release-notes`).
-- Nachteile: Kein Autor-Login im Text (bei einem Autor irrelevant).
+- Pros: Deterministic, offline, works for the first release without a predecessor tag. The groups follow the
+  Conventional Commits the project already uses (243 of 263 commits compliant). The project owner reviews and edits the draft and publishes it with one click. Notes remain editable even after publication. A file
+  `.github/release-notes/vX.Y.Z.md` overrides the generated text (`--release-notes`).
+- Cons: No author login in the text (irrelevant with a single author).
 
-#### Option C2: `changelog.use: github-native` (GitHub-Generator, Kategorien über `.github/release.yml` und PR-Labels)
+#### Option C2: `changelog.use: github-native` (GitHub generator, categories via `.github/release.yml` and PR labels)
 
-- Vorteile: Standard-Look, PR-Links.
-- Nachteile: Gruppen und Filter von GoReleaser fallen weg. Funktioniert nur mit sauberem Labeling der PRs. Die Commits
-  auf `master` folgen keinem Label-Schema.
+- Pros: Standard look, PR links.
+- Cons: GoReleaser's groups and filters are lost. Works only with clean PR labeling. The commits
+  on `master` follow no label scheme.
 
-#### Option C3: `changelog.use: github` (Compare-API)
+#### Option C3: `changelog.use: github` (compare API)
 
-- Vorteile: Logins der Autoren.
-- Nachteile: Laut GoReleaser-Doku nur, wenn beide Tags auf GitHub existieren. Für `v0.0.1` gibt es keinen Vorgänger.
+- Pros: Author logins.
+- Cons: According to GoReleaser docs, only works if both tags exist on GitHub. There is no predecessor for `v0.0.1`.
 
-#### Option C4: release-please bzw. git-cliff mit `CHANGELOG.md` im Repository
+#### Option C4: release-please or git-cliff with `CHANGELOG.md` in the repository
 
-- Vorteile: Changelog versioniert im Repository.
-- Nachteile: Ein Bot müsste auf `master` committen (Signaturpflicht, PR-Pflicht). release-please ersetzt das manuelle
-  Auslösen durch Release-PRs. Ein weiteres Werkzeug.
+- Pros: Changelog versioned in the repository.
+- Cons: A bot would have to commit to `master` (signature and PR requirements). release-please replaces the manual
+  triggering with release PRs. One more tool.
 
-### Frage 4: Versionierungsschema und Auslösung
+### Question 4: Versioning Scheme and Triggering
 
-#### Option V1: SemVer 0.x, Start `v0.0.1`, manueller `workflow_dispatch` mit `bump` oder expliziter `version`
+#### Option V1: SemVer 0.x, start `v0.0.1`, manual `workflow_dispatch` with `bump` or explicit `version`
 
-- Vorteile: Entspricht dem Wunsch. Die Version wird bewusst gesetzt, die Bump-Logik ist prüfbar. Für `0.x` gilt die
-  SemVer-Regel „alles kann brechen“, deshalb bumpt eine Breaking Change vor 1.0 `minor`.
-- Nachteile: Die Bump-Wahl ist manuell. Der Vorschlag aus den Commits ist nur eine Anzeige.
+- Pros: Matches the wish. The version is set deliberately, and the bump logic is verifiable. For `0.x` the SemVer rule "anything may break" applies, so a breaking change before 1.0 bumps `minor`.
+- Cons: The bump choice is manual. The suggestion from the commits is only a display.
 
-#### Option V2: Automatische Version aus Commits (semantic-release, svu, release-please)
+#### Option V2: Automatic version from commits (semantic-release, svu, release-please)
 
-- Vorteile: Kein Nachdenken über die Nummer.
-- Nachteile: Widerspricht der manuellen Auslösung. Bei Breaking Changes in 0.x springt das Werkzeug ggf. auf 1.0.
+- Pros: No thought about the number.
+- Cons: Contradicts manual triggering. For breaking changes in 0.x, the tool may jump to 1.0.
 
 #### Option V3: CalVer (`2026.11.0`)
 
-- Vorteile: Einfach.
-- Nachteile: Widerspricht ADR 0009 (SemVer), ADR 0018 (Rolling Updates, Versionsvergleich) und dem Wunsch.
+- Pros: Simple.
+- Cons: Contradicts ADR 0009 (SemVer), ADR 0018 (rolling updates, version comparison), and the wish.
 
-## Entscheidung
+## Decision
 
-**T2 + S2 + C1 + V1**, dazu die Workflow-Härtung unten. Im Einzelnen:
+**T2 + S2 + C1 + V1**, plus the workflow hardening below. In detail:
 
-### 1. Versionierung (V1) und Verhältnis zu AP-5.6
+### 1. Versioning (V1) and Relation to AP-5.6
 
-- Erste Version **`v0.0.1`** (technischer Durchstich der Release-Pipeline, nicht produktionsreif). Danach SemVer `0.x`.
-  Breaking Changes erhöhen in `0.x` die **Minor**-Stelle, alles andere die Patch-Stelle.
-- `workflow_dispatch`-Eingaben: `bump` (`patch` | `minor` | `major`, Default `patch`), optional `version` (explizit,
-  z.B. `0.3.0` oder `0.3.0-rc.1`, hat Vorrang), `dry_run` (Boolean, Default `true`).
-- `major` aus `0.x` heraus (also `1.0.0`) ist nur mit expliziter `version: 1.0.0` erlaubt. `bump: major` bricht in `0.x`
-  mit Hinweis ab. So entsteht 1.0.0 nie aus Versehen.
-- **Konflikt mit AP-5.6 („Release 1.0“)**, aufgelöst: `1.0.0` bleibt das Release-Reife-Ziel am Ende von P5 nach Abnahme
-  AS-08 und Namensprüfung O-08. Die `0.x`-Releases davor sind Vorabversionen für Tests und Dogfooding. AP-5.6 bleibt
-  inhaltlich unverändert, die Roadmap erhält (nach Accept) einen Vermerk.
-- Image-Tags (ändert ADR 0009): `X.Y.Z` immer, `X.Y` nur ohne Pre-Release-Suffix, **`latest` erst ab `1.0.0`** und nur
-  ohne Suffix. Ein `latest`, das auf eine `0.x` zeigt, würde Nutzer unbemerkt auf eine Version mit Breaking Changes
-  bringen. GitHub-Releases mit Suffix (`-rc.N`) werden als Pre-Release markiert (`prerelease: auto`).
+- First version **`v0.0.1`** (technical proof of the release pipeline, not production-ready). After that SemVer `0.x`.
+  In `0.x`, breaking changes increase the **minor** number; everything else increases the patch number.
+- `workflow_dispatch` inputs: `bump` (`patch` | `minor` | `major`, default `patch`), optional `version` (explicit,
+  e.g., `0.3.0` or `0.3.0-rc.1`, takes precedence), `dry_run` (boolean, default `true`).
+- `major` from `0.x` (i.e., `1.0.0`) is allowed only with an explicit `version: 1.0.0`. `bump: major` aborts in `0.x`
+  with a note. This way 1.0.0 never happens by accident.
+- **Conflict with AP-5.6 ("Release 1.0"), resolved:** `1.0.0` remains the release-maturity goal at the end of P5, after acceptance
+  AS-08 and name check O-08. The `0.x` releases before that are pre-release versions for testing and dogfooding. AP-5.6 remains unchanged in content; the roadmap receives a note (after acceptance).
+- Image tags (changes ADR 0009): `X.Y.Z` always, `X.Y` only without a pre-release suffix, **`latest` only from `1.0.0`** and only
+  without a suffix. A `latest` pointing to a `0.x` would silently move users to a version with breaking changes.
+  GitHub releases with a suffix (`-rc.N`) are marked as pre-release (`prerelease: auto`).
 
-### 2. Signierter Tag (T2)
+### 2. Signed Tag (T2)
 
-- Dediziertes Maschinenkonto mit Ed25519- **Signing Key**. Tagger: `<bot> <ID+bot@users.noreply.github.com>`.
-- Gepusht wird über einen **Deploy-Key mit Schreibrecht**, der nur im neuen Tag-Ruleset als Bypass steht.
-- **Voraussetzung:** Im Ruleset „Protect main“ wird der Bypass `DeployKey` **entfernt** (B7), bevor der Deploy-Key
-  angelegt wird.
-- Beide privaten Schlüssel liegen als Secrets des Environments `release`. Das Environment erlaubt nur den Branch
-  `master`. Der Workflow schreibt sie nach `$RUNNER_TEMP` (Modus 0600), pinnt die SSH-Host-Keys von GitHub und löscht
-  beide Dateien in einem `always()`-Schritt.
-- Der Tag ist **annotiert und signiert** (`git tag -s`) und zeigt auf den geprüften Commit-SHA. Er wird vor dem Push
-  lokal mit `git verify-tag` gegen eine im Repository versionierte Datei `.github/allowed_signers` geprüft. Nach dem
-  Push prüft der Workflow per API `verification.verified == true`.
-- Wenn ein Tag schon existiert, auf denselben SHA zeigt und gültig signiert ist, überspringt ein erneuter Lauf das
-  Tagging. Sonst bricht der Lauf ab.
+- Dedicated machine account with an Ed25519 **signing key**. Tagger: `<bot> <ID+bot@users.noreply.github.com>`.
+- Pushing happens via a **deploy key with write access**, which is a bypass only in the new tag ruleset.
+- **Prerequisite:** In the ruleset "Protect main", the bypass `DeployKey` is **removed** (B7) before the deploy key
+  is created.
+- Both private keys are stored as secrets of the environment `release`. The environment allows only the branch
+  `master`. The workflow writes them to `$RUNNER_TEMP` (mode 0600), pins GitHub's SSH host keys, and deletes
+  both files in an `always()` step.
+- The tag is **annotated and signed** (`git tag -s`) and points to the verified commit SHA. Before pushing, it is
+  checked locally with `git verify-tag` against a file `.github/allowed_signers` versioned in the repository. After
+  the push, the workflow checks `verification.verified == true` via the API.
+- If a tag already exists, points to the same SHA, and is validly signed, a rerun skips
+  tagging. Otherwise the run aborts.
 
-### 3. Signierter Release und Image (S2)
+### 3. Signed Release and Image (S2)
 
-- **Immutable Releases** im Repository aktivieren. GoReleaser erzeugt den Release als **Draft** (`release.draft: true`,
-  `replace_existing_draft: true`) und lädt alle Assets hoch. Projektinhaber **veröffentlicht den Draft manuell**. Erst dann
-  wird der Release unveränderlich und GitHub erzeugt die Release-Attestation (`gh release verify vX.Y.Z`,
-  `gh release verify-asset …`). Der manuelle Publish-Klick ersetzt die bei privaten Repos fehlenden Required Reviewers
-  als zweites menschliches Gate.
-- **cosign keyless** (cosign v3, Bundle-Format): `checksums.txt` wird mit
-  `cosign sign-blob --bundle checksums.txt.sigstore.json` signiert, jedes Image-Manifest per Digest mit `cosign sign`.
-  Bedingung: Projektinhaber akzeptiert das öffentliche Rekor-Log (offene Frage F1). Ohne diese Zustimmung entfällt cosign bis
-  zur Veröffentlichung des Repos, und Immutable Release plus signierter Tag tragen die Signatur allein.
-- SBOMs: Syft je Archiv (wie heute) plus BuildKit-SBOM im Image-Index (`dockers_v2.sbom: true`, Default).
-  BuildKit-Provenance mit `--provenance=mode=max` wird angehängt. Sie ist unsigniert, die cosign-Signatur des Index
-  deckt sie mit ab.
-- **SLSA-Provenance über `actions/attest-build-provenance` folgt, sobald das Repository öffentlich ist** (dann
-  kostenlos). Bis dahin weder S1 noch S4.
+- Enable **immutable releases** in the repository. GoReleaser creates the release as a **draft** (`release.draft: true`,
+  `replace_existing_draft: true`) and uploads all assets. The project owner **publishes the draft manually**. Only then
+  does the release become immutable and GitHub creates the release attestation (`gh release verify vX.Y.Z`,
+  `gh release verify-asset …`). The manual publish click replaces the required reviewers missing in private repos
+  as a second human gate.
+- **cosign keyless** (cosign v3, bundle format): `checksums.txt` is signed with
+  `cosign sign-blob --bundle checksums.txt.sigstore.json`; each image manifest is signed by digest with `cosign sign`.
+  Condition: the project owner accepts the public Rekor log (open question F1). Without this consent, cosign is omitted
+  until the repo is published, and the immutable release plus signed tag carry the signature alone.
+- SBOMs: Syft per archive (as today) plus BuildKit SBOM in the image index (`dockers_v2.sbom: true`, default).
+  BuildKit provenance with `--provenance=mode=max` is attached. It is unsigned; the cosign signature of the index
+  covers it as well.
+- **SLSA provenance via `actions/attest-build-provenance` follows as soon as the repository is public** (then
+  free of charge). Until then, neither S1 nor S4.
 
 ### 4. Changelog (C1)
 
-- `changelog.use: git`, `sort: asc`. Gruppen: Breaking Changes (`!:` oder `BREAKING CHANGE`), Features, Bug fixes,
-  Security (`fix(security)`, `sec`), Performance, Refactoring, Others. Ausgeschlossen: `docs`, `test`, `chore`, `ci`,
-  `style`, Merge-Commits. Die Vorgängerversion ist der letzte `v*`-Tag, beim ersten Release die gesamte Historie.
-- **Überschreiben**, in absteigender Priorität:
-    1. Existiert `.github/release-notes/vX.Y.Z.md` im getaggten Commit, nutzt GoReleaser sie statt des generierten
-       Textes (`--release-notes`).
-    2. Der Draft ist vor dem Veröffentlichen frei editierbar.
-    3. Auch nach dem Veröffentlichen bleiben Titel und Notes editierbar, Immutable Releases sperren nur Tag und Assets.
-- Kein `CHANGELOG.md` im Repository. Es gibt damit keine Bot-Commits auf `master` und keinen Konflikt mit Signatur- und
-  PR-Pflicht.
-- PRs werden bevorzugt per Squash mit Conventional-Commit-Titel gemergt, damit jede Änderung einen Changelog-Eintrag
-  ergibt (Empfehlung, kein Zwang).
+- `changelog.use: git`, `sort: asc`. Groups: breaking changes (`!:` or `BREAKING CHANGE`), features, bug fixes,
+  security (`fix(security)`, `sec`), performance, refactoring, others. Excluded: `docs`, `test`, `chore`, `ci`,
+  `style`, merge commits. The predecessor version is the last `v*` tag; for the first release, the entire history.
+- **Overriding**, in descending priority:
+    1. If `.github/release-notes/vX.Y.Z.md` exists in the tagged commit, GoReleaser uses it instead of the generated
+       text (`--release-notes`).
+    2. The draft is freely editable before publishing.
+    3. Even after publishing, title and notes remain editable; immutable releases lock only the tag and assets.
+- No `CHANGELOG.md` in the repository. This means no bot commits on `master` and no conflict with the signature and
+  PR requirements.
+- PRs are preferably merged by squash with a Conventional Commit title, so that every change yields a changelog entry
+  (recommendation, not a requirement).
 
-### 5. Release-Workflow (`release.yml`, ersetzt den Tag-Trigger aus ADR 0009)
+### 5. Release Workflow (`release.yml`, replaces the tag trigger from ADR 0009)
 
-Trigger nur `workflow_dispatch`, kein `push: tags` mehr. Ein Tag-Push durch den Deploy-Key würde sonst einen zweiten
-Lauf starten. `permissions: {}` auf Workflow-Ebene, Rechte nur je Job. `concurrency: release`,
+Trigger only `workflow_dispatch`, no more `push: tags`. A tag push by the deploy key would otherwise start a second
+run. `permissions: {}` at workflow level, rights only per job. `concurrency: release`,
 `cancel-in-progress: false`.
 
-| Job          | Rechte                                                  | Aufgabe                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Job          | Permissions                                             | Task                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 |--------------|---------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `prepare`    | `contents: read`, `checks: read`                        | Läuft nur auf `refs/heads/master`. Prüft die Eingaben per Regex (über `env`, nie `${{ }}` in `run`). Ermittelt den letzten Tag und die nächste Version. Verlangt, dass der Commit-SHA dem aktuellen `origin/master` entspricht und dass alle Pflicht-Checks (`go`, `golangci`, `web`, `licenses`, `generate`, `build`) auf diesem SHA grün sind. Gibt `version`, `tag` und `sha` aus und zeigt eine Changelog-Vorschau im Step Summary. |
-| `gates`      | `contents: read`                                        | `govulncheck` (gepinnt) und `npm audit` mit Ausnahmeliste. Befunde blockieren den Release (NFA-SEC-06).                                                                                                                                                                                                                                                                                                                                 |
-| `tag`        | `contents: read`, Environment `release`                 | Erzeugt den signierten Tag nach Abschnitt 2 und pusht ihn per Deploy-Key. Wird bei `dry_run` übersprungen.                                                                                                                                                                                                                                                                                                                              |
-| `goreleaser` | `contents: write`, `packages: write`, `id-token: write` | Checkout des Tags. `goreleaser release --clean` als Draft, Images nach GHCR, cosign-Signaturen. Bei `dry_run`: `goreleaser release --snapshot --clean --skip=publish,sign` und Upload der Artefakte als Workflow-Artefakt.                                                                                                                                                                                                              |
-| `verify`     | `contents: read`, `packages: read`                      | `git verify-tag`, `sha256sum -c`, `cosign verify-blob` und `cosign verify` mit fester Identität `https://github.com/Joinsider/pulsequorum/.github/workflows/release.yml@refs/heads/master` und Issuer `https://token.actions.githubusercontent.com`. Schreibt einen Link auf den Draft ins Step Summary.                                                                                                                             |
+| `prepare`    | `contents: read`, `checks: read`                        | Runs only on `refs/heads/master`. Validates the inputs via regex (through `env`, never `${{ }}` in `run`). Determines the last tag and the next version. Requires that the commit SHA matches the current `origin/master` and that all required checks (`go`, `golangci`, `web`, `licenses`, `generate`, `build`) are green on this SHA. Outputs `version`, `tag`, and `sha` and shows a changelog preview in the step summary. |
+| `gates`      | `contents: read`                                        | `govulncheck` (pinned) and `npm audit` with exception list. Findings block the release (NFA-SEC-06).                                                                                                                                                                                                                                                                                                                                 |
+| `tag`        | `contents: read`, environment `release`                 | Creates the signed tag per section 2 and pushes it via the deploy key. Skipped on `dry_run`.                                                                                                                                                                                                                                                                                                                              |
+| `goreleaser` | `contents: write`, `packages: write`, `id-token: write` | Checkout of the tag. `goreleaser release --clean` as draft, images to GHCR, cosign signatures. On `dry_run`: `goreleaser release --snapshot --clean --skip=publish,sign` and upload of the artifacts as workflow artifacts.                                                                                                                                                                                                              |
+| `verify`     | `contents: read`, `packages: read`                      | `git verify-tag`, `sha256sum -c`, `cosign verify-blob`, and `cosign verify` with the fixed identity `https://github.com/Joinsider/pulsequorum/.github/workflows/release.yml@refs/heads/master` and issuer `https://token.actions.githubusercontent.com`. Writes a link to the draft into the step summary.                                                                                                                             |
 
-### 6. CI-Härtung (`ci.yml` und neue Workflows)
+### 6. CI Hardening (`ci.yml` and new workflows)
 
-- Trigger `push: branches: [master]` (B1), `pull_request`, `merge_group` (für eine spätere Merge Queue). `concurrency`
-  je Ref mit `cancel-in-progress` für PRs.
-- `permissions: {}` auf Workflow-Ebene, je Job das Minimum (meist `contents: read`).
-- Überall `actions/checkout` mit `persist-credentials: false` (B5).
-- Alle Actions per vollständigem Commit-SHA mit Versionskommentar gepinnt. Die Repo-Einstellung „Require actions to be
-  pinned to a full-length commit SHA“ wird aktiviert und die erlaubten Actions auf eine Liste beschränkt (B6).
-- `govulncheck` über `tools/go.mod` (`go tool -modfile=tools/go.mod govulncheck`) statt `@latest` (B2).
-- Neuer Job **`workflow-lint`**: `actionlint` (MIT) und `zizmor` (MIT, Offline-Audits plus `--persona=regular`). Er
-  prüft unter anderem Template-Injection, `pull_request_target`, `persist-credentials`, übermäßige Rechte und ungepinnte
-  Actions. Er wird Pflicht-Check.
-- Neuer Job **`secrets`**: `gitleaks` (MIT) über den PR-Diff bzw. Push, als Ersatz für das bei privaten Repos fehlende
-  Secret Scanning. Ausgeführt als gepinnte Binary mit Checksumme, nicht als `gitleaks-action` (diese verlangt
-  Lizenzschlüssel für Organisationen).
-- Verboten per zizmor-Regel und Review: `pull_request_target`, `workflow_run` mit Checkout fremder Refs,
-  `${{ github.event.* }}` in `run:`-Skripten, Secrets in Jobs ohne Environment.
-- Dependabot: zusätzlich `docker` (Dockerfile, Dockerfile.release), `cooldown: default-days: 7` für alle Ökosysteme,
-  Gruppierung für Actions. Basis-Images werden per Digest gepinnt (`image:tag@sha256:…`, B9).
-- `docker/setup-qemu-action` entfällt im Release, falls `Dockerfile.release` weiter ohne `RUN` auskommt (nur `COPY`,
-  Cross-Kompilat). Das prüft der Dry-Run.
-- `.goreleaser.yaml`: `release.github` auf `Joinsider/pulsequorum` und das Source-Label auf
-  `https://github.com/Joinsider/pulsequorum` korrigieren (B4). Der Image-Name bleibt
-  `ghcr.io/joinsider/pulsequorum` (GHCR verlangt Kleinschreibung, der Paketname darf vom Repo-Namen abweichen).
+- Trigger `push: branches: [master]` (B1), `pull_request`, `merge_group` (for a later merge queue). `concurrency`
+  per ref with `cancel-in-progress` for PRs.
+- `permissions: {}` at workflow level, the minimum per job (usually `contents: read`).
+- Everywhere `actions/checkout` with `persist-credentials: false` (B5).
+- All actions pinned by full commit SHA with a version comment. The repository setting "Require actions to be
+  pinned to a full-length commit SHA" is enabled and the allowed actions are restricted to a list (B6).
+- `govulncheck` via `tools/go.mod` (`go tool -modfile=tools/go.mod govulncheck`) instead of `@latest` (B2).
+- New job **`workflow-lint`**: `actionlint` (MIT) and `zizmor` (MIT, offline audits plus `--persona=regular`). It
+  checks, among other things, template injection, `pull_request_target`, `persist-credentials`, excessive permissions, and unpinned
+  actions. It becomes a required check.
+- New job **`secrets`**: `gitleaks` (MIT) over the PR diff or push, as a replacement for secret scanning, which is missing in private repos. Run as a pinned binary with checksum, not as `gitleaks-action` (which requires a license key for organizations).
+- Forbidden per zizmor rule and review: `pull_request_target`, `workflow_run` with checkout of foreign refs,
+  `${{ github.event.* }}` in `run:` scripts, secrets in jobs without an environment.
+- Dependabot: additionally `docker` (Dockerfile, Dockerfile.release), `cooldown: default-days: 7` for all ecosystems,
+  grouping for actions. Base images are pinned by digest (`image:tag@sha256:…`, B9).
+- `docker/setup-qemu-action` is dropped from the release if `Dockerfile.release` still gets by without `RUN` (only `COPY`,
+  cross-compiled artifact). The dry run verifies this.
+- `.goreleaser.yaml`: correct `release.github` to `Joinsider/pulsequorum` and the source label to
+  `https://github.com/Joinsider/pulsequorum` (B4). The image name stays
+  `ghcr.io/joinsider/pulsequorum` (GHCR requires lowercase; the package name may differ from the repository name).
 
-### 7. Bei Veröffentlichung des Repositorys (vorgemerkt, nicht Teil dieses ADR-Umfangs)
+### 7. When the Repository Is Published (planned, not part of this ADR's scope)
 
-Dann werden aktiviert: CodeQL (Go, JavaScript/TypeScript, Actions), Dependency Review als Pflicht-Check, Secret Scanning
-mit Push Protection, OpenSSF Scorecard mit `publish_results`, Harden-Runner (Community Tier, zunächst
-`egress-policy: audit`, danach `block`), `actions/attest-build-provenance` für Archive und Images, Required Reviewers
-für das Environment `release`. Ein eigener ADR ist dafür nicht nötig, solange er im Rahmen dieses ADRs bleibt.
+Then the following are enabled: CodeQL (Go, JavaScript/TypeScript, Actions), Dependency Review as a required check, secret scanning
+with push protection, OpenSSF Scorecard with `publish_results`, Harden-Runner (community tier, initially
+`egress-policy: audit`, then `block`), `actions/attest-build-provenance` for archives and images, required reviewers
+for the environment `release`. A separate ADR is not needed for this, as long as it stays within the scope of this ADR.
 
-### 8. Lizenzen der Werkzeuge (ADR 0010)
+### 8. Licenses of the Tools (ADR 0010)
 
-Alle Werkzeuge laufen nur in CI und sind nicht Teil des Produkts: GoReleaser OSS (MIT), cosign/gitsign/syft
-(Apache-2.0), actionlint (MIT), zizmor (MIT), gitleaks (MIT), govulncheck (BSD-3-Clause), golangci-lint (GPL-3.0, wie in
-ADR 0009), Harden-Runner (Apache-2.0, Dienst proprietär), Scorecard (Apache-2.0). CodeQL-CLI und -Abfragen stehen unter
-der GitHub CodeQL Terms and Conditions (frei für öffentliche OSS-Repos) und kommen erst bei öffentlichem Repo. Keine
-dieser Lizenzen berührt die Allow-List für Produktabhängigkeiten.
+All tools run only in CI and are not part of the product: GoReleaser OSS (MIT), cosign/gitsign/syft
+(Apache-2.0), actionlint (MIT), zizmor (MIT), gitleaks (MIT), govulncheck (BSD-3-Clause), golangci-lint (GPL-3.0, as in
+ADR 0009), Harden-Runner (Apache-2.0, service proprietary), Scorecard (Apache-2.0). The CodeQL CLI and queries fall under
+the GitHub CodeQL Terms and Conditions (free for public OSS repos) and are only introduced once the repo is public. None of
+these licenses affects the allow list for product dependencies.
 
-### Verhältnis zu ADR 0009
+### Relation to ADR 0009
 
-ADR 0009 bleibt gültig für Werkzeugwahl (GoReleaser), Jobs, Multi-Arch, distroless, SBOM und Makefile als Schnittstelle.
-**Ersetzt** werden: der Trigger „Push auf `main`“ (jetzt `master`), der Release-Trigger „Tags `v*`“ (jetzt
-`workflow_dispatch`), die Image-Tag-Regel für `latest` und die Einstufung der cosign-Signatur als „Kann, P5“ (jetzt
-Muss, vorbehaltlich F1). Nach Accept erhält ADR 0009 den Status-Zusatz „teilweise ersetzt durch 0040“. Der Status bleibt
-`Accepted`, denn ein teilweises Superseding sieht die Statusliste nicht vor.
+ADR 0009 remains valid for the choice of tool (GoReleaser), jobs, multi-arch, distroless, SBOM, and the Makefile as interface.
+**Replaced** are: the trigger "push to `main`" (now `master`), the release trigger "tags `v*`" (now
+`workflow_dispatch`), the image tag rule for `latest`, and the classification of the cosign signature as "Can, P5" (now
+Must, subject to F1). After acceptance, ADR 0009 receives the status addition "partly replaced by 0040". The status remains
+`Accepted`, because the status list does not provide for partial superseding.
 
-## Konsequenzen
+## Consequences
 
-- Positiv:
-    - Releases sind reproduzierbar ausgelöst und nur von `master` mit grünem CI-Stand möglich. Zwei menschliche Schritte
-      (Dispatch, Publish) trennen Build und Veröffentlichung.
-    - Tags sind „Verified“ und unveränderlich, Release-Assets nach der Veröffentlichung ebenfalls. Signaturen und
-      Release-Attestation sind unabhängig von GitHub-UI-Zuständen prüfbar.
-    - Die Workflows sind statisch auf typische Actions-Schwachstellen geprüft (Template-Injection, Rechte, Pins,
-      Credential-Persistenz).
-    - Der Changelog entsteht automatisch und lässt sich auf drei Wegen überschreiben, ohne Commits auf `master`.
-    - Der Wechsel auf ein öffentliches Repository ist vorbereitet (Liste in Abschnitt 7).
-- Negativ / Risiken:
-    - Zwei langlebige SSH-Schlüssel und ein Bot-Konto. Rotation jährlich bzw. bei Verdacht. Ohne Required Reviewers
-      schützt nur die Branch-Policy des Environments die Secrets. Jeder mit Schreibrecht auf `master` kann den
-      Release-Workflow starten, derzeit nur Projektinhaber.
-    - cosign keyless veröffentlicht Repository-Metadaten im öffentlichen Rekor-Log (F1).
-    - Images liegen schon in GHCR, bevor der Draft veröffentlicht ist. Ein verworfener Draft hinterlässt signierte, aber
-      nicht freigegebene Images. Bereinigung per Hand, `latest` ist davon in `0.x` nicht betroffen.
-    - Ein gelöschter Immutable Release blockiert den Tag-Namen dauerhaft. Fehler nach dem Publish heilt nur eine neue
-      Patch-Version.
-    - Ohne Harden-Runner, CodeQL und Secret Scanning bleibt die Abdeckung bei privatem Repo geringer (teilweise
-      ausgeglichen durch SonarCloud, gosec, gitleaks, Socket).
-    - Ob Immutable Releases und Release-Attestation bei privaten persönlichen Repos voll funktionieren, ist erst nach
-      dem ersten echten Release sicher.
-- Folgearbeiten:
-    - Umsetzung nach Accept in der Reihenfolge: Repo-Einstellungen → CI-Härtung → GoReleaser-Korrekturen →
-      Release-Workflow → Dry-Run → `v0.0.1`.
-    - Roadmap: AP-0.9/AP-0.10 schließen, neues AP für diesen ADR, Vermerk an AP-5.6 (`0.x` vor `1.0.0`). ADR-Index
-      ergänzen. ADR 0009 mit Hinweis versehen.
-    - Doku `docs/operations/release.md`: Ablauf, Prüfung (`git verify-tag`, `cosign verify`, `gh release verify`),
-      Schlüsselrotation.
-    - Bei Veröffentlichung des Repositorys: Abschnitt 7 umsetzen.
+- Positive:
+    - Releases are reproducibly triggered and possible only from `master` with a green CI state. Two human steps
+      (dispatch, publish) separate build and publication.
+    - Tags are "Verified" and immutable; release assets are likewise immutable after publication. Signatures and
+      release attestation can be verified independently of GitHub UI states.
+    - The workflows are statically checked for typical Actions weaknesses (template injection, permissions, pins,
+      credential persistence).
+    - The changelog is generated automatically and can be overwritten in three ways, without commits on `master`.
+    - The switch to a public repository is prepared (list in section 7).
+- Negative / risks:
+    - Two long-lived SSH keys and a bot account. Rotation annually or on suspicion. Without required reviewers,
+      only the branch policy of the environment protects the secrets. Anyone with write access to `master` can
+      start the release workflow; currently only the project owner.
+    - cosign keyless publishes repository metadata in the public Rekor log (F1).
+    - Images are already in GHCR before the draft is published. A discarded draft leaves behind signed but
+      unapproved images. Cleanup by hand; `latest` is not affected in `0.x`.
+    - A deleted immutable release blocks the tag name permanently. A fix after publishing can only be healed by a new
+      patch version.
+    - Without Harden-Runner, CodeQL, and secret scanning, coverage remains lower for a private repo (partly
+      offset by SonarCloud, gosec, gitleaks, Socket).
+    - Whether immutable releases and release attestation fully work for private personal repos is certain only after
+      the first real release.
+- Follow-up work:
+    - Implementation after acceptance in this order: repository settings → CI hardening → GoReleaser corrections →
+      release workflow → dry run → `v0.0.1`.
+    - Roadmap: close AP-0.9/AP-0.10, new AP for this ADR, note on AP-5.6 (`0.x` before `1.0.0`). Add to ADR index.
+      Annotate ADR 0009.
+    - Document `docs/operations/release.md`: process, verification (`git verify-tag`, `cosign verify`, `gh release verify`),
+      key rotation.
+    - When the repository is published: implement section 7.
 
-### Manuelle Einstellungen im GitHub-UI (Projektinhaber)
+### Manual Settings in the GitHub UI (Project Owner)
 
-1. **Ruleset „Protect main“**: Bypass `DeployKey` entfernen. Den Admin-Bypass von `always` auf `pull_request` umstellen
-   (nur über PR umgehbar) oder bewusst belassen. Neue Pflicht-Checks `workflow-lint` und `secrets` ergänzen.
-2. **Neues Tag-Ruleset „Protect release tags“**: Ziel `refs/tags/v*`, Regeln *Restrict creations*, *Restrict updates*,
-   *Restrict deletions*, *Block force pushes*. Bypass nur der Release-Deploy-Key (`always`), optional Admin.
-3. **Immutable Releases** aktivieren (Settings → General → Releases → „Enable release immutability“).
-4. **Actions-Einstellungen**: „Require actions to be pinned to a full-length commit SHA“ an. „Allow select actions“ mit
-   Liste (`actions/*`, `docker/*`, `goreleaser/*`, `sigstore/*`, `anchore/*`, `golangci/*`, `zizmorcore/*`).
-   Workflow-Default-Rechte bleiben `read`, „Allow GitHub Actions to create and approve pull requests“ bleibt aus.
-5. **Maschinenkonto** anlegen (z.B. `pulsequorum-release`), 2FA, verifizierte Noreply-Adresse. Einen **SSH Signing
-   Key** hinterlegen. Keine Repo-Rechte vergeben.
-6. **Deploy-Key** („release-tag-push“, *Allow write access*) im Repository anlegen.
-7. **Environment `release`** (benötigt GitHub Pro, F2): Deployment branches „Selected“ → `master`. Secrets
-   `RELEASE_TAG_SIGNING_KEY` und `RELEASE_TAG_DEPLOY_KEY`. Variable `RELEASE_TAGGER` (Name/E-Mail des Bots).
-8. **Merge-Methoden**: optional nur Squash und PR-Titel als Commit-Nachricht.
-9. Nach dem ersten Image-Push: das GHCR-Paket `pulsequorum` mit dem Repository verknüpfen (geschieht per Source-Label)
-   und die Sichtbarkeit prüfen (privat, solange das Repo privat ist).
+1. **Ruleset "Protect main"**: remove bypass `DeployKey`. Change the admin bypass from `always` to `pull_request`
+   (bypassable only via PR) or deliberately leave it. Add new required checks `workflow-lint` and `secrets`.
+2. **New tag ruleset "Protect release tags"**: target `refs/tags/v*`, rules *Restrict creations*, *Restrict updates*,
+   *Restrict deletions*, *Block force pushes*. Bypass only the release deploy key (`always`), optionally admin.
+3. Enable **immutable releases** (Settings → General → Releases → "Enable release immutability").
+4. **Actions settings**: "Require actions to be pinned to a full-length commit SHA" on. "Allow select actions" with a
+   list (`actions/*`, `docker/*`, `goreleaser/*`, `sigstore/*`, `anchore/*`, `golangci/*`, `zizmorcore/*`).
+   Workflow default permissions remain `read`; "Allow GitHub Actions to create and approve pull requests" remains off.
+5. Create a **machine account** (e.g., `pulsequorum-release`), 2FA, verified noreply address. Store an **SSH signing
+   key**. Grant no repository rights.
+6. Create a **deploy key** ("release-tag-push", *Allow write access*) in the repository.
+7. **Environment `release`** (requires GitHub Pro, F2): deployment branches "Selected" → `master`. Secrets
+   `RELEASE_TAG_SIGNING_KEY` and `RELEASE_TAG_DEPLOY_KEY`. Variable `RELEASE_TAGGER` (name/email of the bot).
+8. **Merge methods**: optionally only squash, and PR title as the commit message.
+9. After the first image push: link the GHCR package `pulsequorum` with the repository (happens via the source label)
+   and check the visibility (private, as long as the repo is private).
 
-### Offene Fragen
+### Open Questions
 
-- **F1:** Ist es akzeptabel, dass cosign keyless (öffentliches Rekor) Repository-Name, Workflow-Pfad und Commit-SHAs des
-  noch privaten Repos dauerhaft öffentlich macht? Falls nein: cosign bis zur Veröffentlichung aus, Signatur nur über Tag
-  und Immutable Release.
-- **F2:** Hat das Konto GitHub Pro? Ohne Pro gibt es in privaten Repos keine Environments, die Schlüssel wären dann
-  Repository-Secrets ohne Branch-Bindung (für Fork-PRs und Dependabot weiterhin nicht sichtbar).
-- **F3:** Ein Bot-Konto (T2) oder doch der Schlüssel auf dem eigenen Konto (T3, einfacher, größerer Schadensradius)?
-- **F4:** Sollen `0.x`-Releases auf GitHub generell als Pre-Release markiert werden (nicht nur bei `-rc`)?
-- **F5:** Wird der Go-Modulpfad auf `github.com/joinsider/pulsequorum` umgestellt oder das Repository in
-  `pulsequorum` umbenannt (B10)? Das berührt alle Importpfade und ist ein eigener Schritt.
-- **F6:** Wann soll das Repository öffentlich werden? AGPL §13 und RB-LIC-04 verlangen spätestens bei Weitergabe des
-  Images an Dritte einen erreichbaren Quellcode. Damit hängt Abschnitt 7 zusammen.
+- **F1:** Is it acceptable that cosign keyless (public Rekor) permanently makes the repository name, workflow path, and commit SHAs of the
+  still-private repo public? If not: cosign off until publication, signature only via tag
+  and immutable release.
+- **F2:** Does the account have GitHub Pro? Without Pro there are no environments in private repos; the keys would then be
+  repository secrets without branch binding (still not visible to fork PRs and Dependabot).
+- **F3:** A bot account (T2) or the key on one's own account (T3, simpler, larger blast radius)?
+- **F4:** Should `0.x` releases on GitHub generally be marked as pre-release (not only for `-rc`)?
+- **F5:** Will the Go module path be changed to `github.com/joinsider/pulsequorum`, or the repository renamed to
+  `pulsequorum` (B10)? This affects all import paths and is a separate step.
+- **F6:** When should the repository become public? AGPL §13 and RB-LIC-04 require, at the latest when the
+  image is distributed to third parties, reachable source code. Section 7 is related to this.
 
-## Änderung vom 2026-11-20: lokal signierter Tag und öffentliches Repository
+## Change of 2026-11-20: Locally Signed Tag and Public Repository
 
-Im Chat entschieden (Projektinhaber), nach ADR 0041 (Name Pulsequorum, neues öffentliches Repository). Diese Änderung
-**ersetzt** die Abschnitte 2 und 5, macht Abschnitt 7 zum Bestandteil der Umsetzung und ersetzt die Liste der manuellen
-Einstellungen. Alles andere gilt unverändert.
+Decided in chat (project owner), following ADR 0041 (name Pulsequorum, new public repository). This change
+**replaces** sections 2 and 5, makes section 7 part of the implementation, and replaces the list of manual
+settings. Everything else applies unchanged.
 
-**Signierter Tag: lokal durch den Projektinhaber (statt T2)**
+**Signed tag: locally by the project owner (instead of T2)**
 
-- Wie bei Linux, Node.js, etcd oder Prometheus signiert ein Mensch den Tag auf seinem Rechner; in GitHub liegt kein
-  Signaturschlüssel. Bot-Konto, Deploy-Key und die Secrets `RELEASE_TAG_*` entfallen.
-- `make release BUMP=patch|minor|major` (optional `RELEASE_VERSION=0.3.0-rc.1`) startet `go run ./build/release`:
-  1. prüft: Branch `master`, sauberer Arbeitsbaum, lokaler `master` gleich `origin/master` nach `git fetch`, alle
-     Pflicht-Checks auf diesem SHA grün (per `gh api`), Tag existiert noch nicht;
-  2. berechnet die Version nach Abschnitt 1 (V1);
-  3. erzeugt den Changelog seit dem letzten `v*`-Tag nach Abschnitt 4 und öffnet ihn in `$EDITOR` zum Überarbeiten;
-  4. legt einen **annotierten, signierten** Tag an (`git tag -s`, lokale Git-Konfiguration), prüft ihn mit
-     `git verify-tag` gegen `.github/allowed_signers` und pusht ihn nach Rückfrage.
-- **Changelog überschreiben:** Die Tag-Nachricht *ist* der Changelog. Sie ist damit mitsigniert und wird zum Text des
-  Releases. Zusätzlich bleibt der Draft vor dem Veröffentlichen editierbar, Titel und Notes auch danach. Die Datei
-  `.github/release-notes/vX.Y.Z.md` entfällt.
-- `.github/allowed_signers` enthält den öffentlichen SSH-Signing-Key des Projektinhabers mit der Noreply-Adresse als
-  Prinzipal. Schlüsselwechsel nur per signiertem PR.
+- As with Linux, Node.js, etcd, or Prometheus, a human signs the tag on their own machine; no signing key lives in GitHub. Bot account, deploy key, and the secrets `RELEASE_TAG_*` are dropped.
+- `make release BUMP=patch|minor|major` (optionally `RELEASE_VERSION=0.3.0-rc.1`) starts `go run ./build/release`:
+  1. checks: branch `master`, clean working tree, local `master` equals `origin/master` after `git fetch`, all required checks green on this SHA (via `gh api`), tag does not yet exist;
+  2. computes the version per section 1 (V1);
+  3. generates the changelog since the last `v*` tag per section 4 and opens it in `$EDITOR` for revision;
+  4. creates an **annotated, signed** tag (`git tag -s`, local Git configuration), verifies it with
+     `git verify-tag` against `.github/allowed_signers`, and pushes it after confirmation.
+- **Overriding the changelog:** The tag message *is* the changelog. It is thus co-signed and becomes the text of the
+  release. In addition, the draft remains editable before publishing, and title and notes also afterward. The
+  file `.github/release-notes/vX.Y.Z.md` is dropped.
+- `.github/allowed_signers` contains the public SSH signing key of the project owner with the noreply address as
+  principal. Key change only via a signed PR.
 
-**Release-Workflow (ersetzt Abschnitt 5)**
+**Release workflow (replaces section 5)**
 
-Trigger: `push: tags: ['v*']` für echte Releases, `workflow_dispatch` nur als Probelauf (Snapshot, nichts wird
-veröffentlicht). `permissions: {}` auf Workflow-Ebene, `concurrency: release`, `cancel-in-progress: false`.
+Trigger: `push: tags: ['v*']` for real releases; `workflow_dispatch` only as a trial run (snapshot, nothing is published). `permissions: {}` at workflow level, `concurrency: release`, `cancel-in-progress: false`.
 
-| Job          | Rechte                                                                         | Aufgabe |
+| Job          | Permissions                                                                    | Task |
 |--------------|--------------------------------------------------------------------------------|---------|
-| `verify-tag` | `contents: read`, `checks: read`                                               | Tag-Name ist SemVer, Tag ist annotiert und gegen `.github/allowed_signers` von `origin/master` gültig signiert, getaggter Commit ist Vorfahre von `origin/master`, alle Pflicht-Checks auf dem SHA grün. Gibt `version`, `sha` und die Release-Notes (Tag-Nachricht) aus. |
-| `gates`      | `contents: read`                                                               | `govulncheck` (gepinnt über `tools/go.mod`) und `npm audit` mit Ausnahmeliste (NFA-SEC-06). |
-| `goreleaser` | `contents: write`, `packages: write`, `id-token: write`, `attestations: write` | `goreleaser release --clean --release-notes` als **Draft**, Images nach GHCR, cosign keyless für `checksums.txt` und Images, `actions/attest-build-provenance` für Archive und Images. Probelauf: `--snapshot --skip=publish,sign`, Artefakte als Workflow-Artefakt. |
-| `verify` (Schritt im Job `goreleaser`) | –                                              | `sha256sum -c`, `cosign verify-blob` und `cosign verify` mit fester Identität `https://github.com/Joinsider/pulsequorum/.github/workflows/release.yml@refs/tags/vX.Y.Z`, `gh attestation verify`. Link auf den Draft ins Step Summary. |
+| `verify-tag` | `contents: read`, `checks: read`                                               | Tag name is SemVer; tag is annotated and validly signed against `.github/allowed_signers` from `origin/master`; tagged commit is an ancestor of `origin/master`; all required checks green on the SHA. Outputs `version`, `sha`, and the release notes (tag message). |
+| `gates`      | `contents: read`                                                               | `govulncheck` (pinned via `tools/go.mod`) and `npm audit` with exception list (NFA-SEC-06). |
+| `goreleaser` | `contents: write`, `packages: write`, `id-token: write`, `attestations: write` | `goreleaser release --clean --release-notes` as **draft**, images to GHCR, cosign keyless for `checksums.txt` and images, `actions/attest-build-provenance` for archives and images. Trial run: `--snapshot --skip=publish,sign`, artifacts as workflow artifact. |
+| `verify` (step in job `goreleaser`) | –                                              | `sha256sum -c`, `cosign verify-blob`, and `cosign verify` with the fixed identity `https://github.com/Joinsider/pulsequorum/.github/workflows/release.yml@refs/tags/vX.Y.Z`, `gh attestation verify`. Link to the draft in the step summary. |
 
-- Das Tag-Ruleset erlaubt das Anlegen von `v*`-Tags nur dem Projektinhaber (Repository-Admin); Ändern und Löschen sind
-  für alle gesperrt. Ein fremder Tag würde außerdem an `verify-tag` scheitern.
-- Das Environment `release` bindet den Job `goreleaser` an Tags `v*` (Deployment-Regel „Selected tags“). Es enthält
-  keine Secrets; es dient der Nachvollziehbarkeit der Deployments.
+- The tag ruleset allows creating `v*` tags only for the project owner (repository admin); updating and deleting are
+  blocked for everyone. A foreign tag would also fail at `verify-tag`.
+- The environment `release` binds the job `goreleaser` to tags `v*` (deployment rule "Selected tags"). It contains
+  no secrets; it serves traceability of deployments.
 
-**Öffentliches Repository (Abschnitt 7 wird umgesetzt)**
+**Public repository (section 7 is implemented)**
 
-- CodeQL (Go, JavaScript/TypeScript, Actions), Dependency Review als Pflicht-Check in PRs, OpenSSF Scorecard mit
-  `publish_results`, Secret Scanning mit Push Protection, Build-Attestations. Harden-Runner bleibt vorgemerkt.
-- Die Workflows werden schon im privaten Repository angelegt; CodeQL und Attestations laufen erst nach dem Umschalten
-  auf öffentlich erfolgreich.
+- CodeQL (Go, JavaScript/TypeScript, Actions), Dependency Review as a required check in PRs, OpenSSF Scorecard with
+  `publish_results`, secret scanning with push protection, build attestations. Harden-Runner remains planned.
+- The workflows are already created in the private repository; CodeQL and attestations run successfully only after switching
+  to public.
 
-**Antworten auf die offenen Fragen**
+**Answers to the open questions**
 
-- F1: cosign keyless mit öffentlichem Rekor ist in Ordnung, das Repository wird öffentlich.
-- F2: entfällt (öffentliches Repository: Environments ohne Pro).
-- F3: lokal signierter Tag (siehe oben).
-- F4: `0.x`-Releases werden **nicht** generell als Pre-Release markiert; nur Versionen mit Suffix (`prerelease: auto`).
-- F5: gelöst durch ADR 0041 (Modul `github.com/joinsider/pulsequorum`, Repository `Joinsider/pulsequorum`).
-- F6: nach Prüfung des neuen Repositorys durch den Projektinhaber, vor `v0.0.1`.
+- F1: cosign keyless with public Rekor is acceptable; the repository becomes public.
+- F2: dropped (public repository: environments without Pro).
+- F3: locally signed tag (see above).
+- F4: `0.x` releases are **not** generally marked as pre-release; only versions with a suffix (`prerelease: auto`).
+- F5: resolved by ADR 0041 (module `github.com/joinsider/pulsequorum`, repository `Joinsider/pulsequorum`).
+- F6: after review of the new repository by the project owner, before `v0.0.1`.
 
-**Manuelle Einstellungen im neuen Repository (ersetzt die Liste oben)**
+**Manual settings in the new repository (replaces the list above)**
 
-1. Ruleset „Protect master“: PR-Pflicht, signierte Commits, keine Force-Pushes und Löschungen, Pflicht-Checks `go`,
-   `golangci`, `web`, `licenses`, `generate`, `build`, `workflow-lint`, `secrets`, `dependency-review`. Kein
-   Deploy-Key-Bypass.
-2. Ruleset „Protect release tags“ für `refs/tags/v*`: Restrict creations/updates/deletions, Block force pushes; Bypass
-   nur Repository-Admin für das Anlegen.
-3. Immutable Releases aktivieren.
-4. Actions: SHA-Pinning erzwingen, erlaubte Actions als Liste, Default-Rechte `read`, Actions dürfen keine PRs
-   anlegen/genehmigen; Workflows aus Fork-PRs erst nach Freigabe.
-5. Environment `release` mit Deployment-Regel „Selected tags: `v*`“.
-6. Nach dem Umschalten auf öffentlich: Secret Scanning und Push Protection, private Schwachstellenmeldung, Dependabot
-   Alerts und Security Updates aktivieren; GHCR-Pakete `pulsequorum` auf öffentlich stellen.
+1. Ruleset "Protect master": PR requirement, signed commits, no force pushes and deletions, required checks `go`,
+   `golangci`, `web`, `licenses`, `generate`, `build`, `workflow-lint`, `secrets`, `dependency-review`. No
+   deploy key bypass.
+2. Ruleset "Protect release tags" for `refs/tags/v*`: restrict creations/updates/deletions, block force pushes; bypass
+   only repository admin for creating.
+3. Enable immutable releases.
+4. Actions: enforce SHA pinning, allowed actions as a list, default permissions `read`, actions may not
+   create/approve PRs; workflows from fork PRs only after approval.
+5. Environment `release` with deployment rule "Selected tags: `v*`".
+6. After switching to public: enable secret scanning and push protection, private vulnerability reporting, Dependabot
+   alerts and security updates; set GHCR packages `pulsequorum` to public.
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date       | Status   | By     | Note |
 |------------|----------|--------|-----------|
 | 2026-11-19 | Proposed | Claude |           |
-| 2026-11-20 | Accepted | Projektinhaber | im Chat; vorgezogen vor AP-5.1; F1–F6 werden bei der Umsetzung geklärt |
-| 2026-11-20 | Accepted | Projektinhaber | Änderung im Chat: lokal signierter Tag, öffentliches Repository (Abschnitt „Änderung vom 2026-11-20“) |
+| 2026-11-20 | Accepted | Project owner | in chat; brought forward before AP-5.1; F1–F6 are clarified during implementation |
+| 2026-11-20 | Accepted | Project owner | change in chat: locally signed tag, public repository (section "Change of 2026-11-20") |

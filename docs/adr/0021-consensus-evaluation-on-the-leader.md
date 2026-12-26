@@ -1,124 +1,118 @@
-# ADR 0021: Konsens-Bewertung auf dem Leader in Bewertungsrunden
+# ADR 0021: Consensus Evaluation on the Leader in Evaluation Rounds
 
 |                 |                                                                                              |
 |-----------------|----------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                     |
-| **Datum**       | 2026-11-16                                                                                   |
-| **Entscheider** | Projektinhaber                                                                                     |
-| **Bezug**       | FA-CON-01/02/03/05/06, FA-INC-01, NFA-REL-03, Konzept 7.2 und 9.1 (E2), ADR 0005, 0006, 0017 |
+| **Date**        | 2026-11-16                                                                                   |
+| **Decider**     | Project owner                                                                                     |
+| **References**  | FA-CON-01/02/03/05/06, FA-INC-01, NFA-REL-03, Concept 7.2 and 9.1 (E2), ADR 0005, 0006, 0017 |
 
-## Kontext
+## Context
 
-Bis P2 bewertet jeder Voter nur seine eigenen Ergebnisse (`internal/aggregator`) und schlägt Statuswechsel per
-`SetMonitorState` vor. Mit mehreren zuständigen Nodes widersprechen sich diese Vorschläge; der Konflikt-Check der FSM
-(`expected_status`) verhindert nur das Schlimmste. FA-CON-06 verlangt die Bewertung auf dem Leader, FA-CON-01/02/05 den
-Konsens nach `consensusPolicy` (`majority` | `any` | `all`, im Datenmodell und in der OpenAPI schon vorhanden) mit den
-Status PARTIAL und UNKNOWN.
+Up to P2, each voter evaluates only its own results (`internal/aggregator`) and proposes status changes via
+`SetMonitorState`. With several responsible nodes, these proposals contradict each other; the conflict check of the FSM
+(`expected_status`) only prevents the worst. FA-CON-06 requires the evaluation on the leader, FA-CON-01/02/05 the consensus
+according to `consensusPolicy` (`majority` | `any` | `all`, already present in the data model and in the OpenAPI) with the
+statuses PARTIAL and UNKNOWN.
 
-Offen ist, **was eine Bewertung ist**. Davon hängt FA-CON-03 ab („erst nach `retries + 1` aufeinanderfolgenden negativen
-Bewertungen DOWN“). Randbedingungen:
+Open is **what an evaluation is**. FA-CON-03 depends on this (“DOWN only after `retries + 1` consecutive negative
+evaluations”). Boundary conditions:
 
-- Alle Nodes prüfen einen Monitor zur selben Wanduhrzeit: `Phase(monitorID, interval) + k · interval`
-  (`internal/scheduler`). Heartbeats eines Durchlaufs tragen also fast denselben Zeitstempel.
-- Fremde Heartbeats erreichen den Leader per Push (Best Effort, Sekunden) oder Anti-Entropie (≤ 30 s), eigene sofort.
-- Ein neuer Leader muss den Zählerstand (Retries) aus den replizierten Heartbeats rekonstruieren können (NFA-REL-03),
-  ohne zusätzliche Raft-Schreibvorgänge je Check.
+- All nodes check a monitor at the same wall-clock time: `Phase(monitorID, interval) + k · interval`
+  (`internal/scheduler`). Heartbeats of one run therefore carry almost the same timestamp.
+- Foreign heartbeats reach the leader via push (best effort, seconds) or anti-entropy (≤ 30 s); own ones immediately.
+- A new leader must be able to reconstruct the counter value (retries) from the replicated heartbeats (NFA-REL-03), without
+  additional Raft writes per check.
 
-## Optionen
+## Options
 
-### Option A: Bewertung bei jedem eintreffenden Heartbeat
+### Option A: Evaluation on every incoming heartbeat
 
-- Vorteile: Einfach, minimale Latenz.
-- Nachteile: Mit n Nodes zählen Retries n-mal so schnell; das Ergebnis hängt von der Ankunftsreihenfolge ab, ein neuer
-  Leader kommt zu einem anderen Zählerstand; ein verspäteter Heartbeat kann einen bereits entschiedenen Durchlauf
-  umwerfen.
+- Pros: Simple, minimal latency.
+- Cons: With n nodes, retries count n times as fast; the result depends on the order of arrival; a new leader arrives at a
+  different counter value; a late heartbeat can overturn an already decided run.
 
-### Option B: Bewertungsrunde je Check-Durchlauf (Slot)
+### Option B: Evaluation round per check run (slot)
 
-- Der Leader bewertet jeden Durchlauf k eines Monitors genau einmal, sobald alle zuständigen Nodes für k gemeldet haben,
-  spätestens zu einer Frist.
-- Vorteile: Retries behalten die Bedeutung aus P1 (Anzahl Intervalle). Die Bewertung ist eine reine Funktion der
-  Heartbeats je Slot; ein neuer Leader rechnet dasselbe nach. Keine zusätzlichen Raft-Schreibvorgänge.
-- Nachteile: Erkennung wartet auf den langsamsten Melder bis zur Frist (wenige Sekunden). Slot-Zuordnung hängt an der
-  Phase und bricht bei Intervalländerung neu an.
+- The leader evaluates each run k of a monitor exactly once, as soon as all responsible nodes have reported for k, at the
+  latest at a deadline.
+- Pros: Retries keep their meaning from P1 (number of intervals). The evaluation is a pure function of the heartbeats per
+  slot; a new leader recomputes the same thing. No additional Raft writes.
+- Cons: Detection waits for the slowest reporter up to the deadline (a few seconds). Slot assignment depends on the phase and
+  starts afresh when the interval changes.
 
-### Option C: Jeder Node bewertet lokal, der Leader kombiniert Vorschläge
+### Option C: Each node evaluates locally, the leader combines the proposals
 
-- Vorteile: Lokale Retries wie bisher.
-- Nachteile: Ein Raft-Befehl je Node und Wechsel, doppelte Hysterese (lokal und global), schwer nachvollziehbar;
-  widerspricht FA-CON-06.
+- Pros: Local retries as before.
+- Cons: One Raft command per node and change, double hysteresis (local and global), hard to trace; contradicts FA-CON-06.
 
-## Entscheidung
+## Decision
 
 **Option B.**
 
-**Ort.** Der Aggregator läuft auf jedem Voter, bewertet und schlägt aber nur vor, solange der Node Leader ist (wie der
-Dispatcher, ADR 0014). Follower prüfen und schreiben weiter Heartbeats, bewerten nicht.
+**Location.** The aggregator runs on every voter and evaluates, but proposes only while the node is leader (like the
+dispatcher, ADR 0014). Followers continue to check and write heartbeats, but do not evaluate.
 
-**Eingang.** Die drei Stellen, die Heartbeats speichern (eigener Writer im Scheduler, Replikations-Server,
-Anti-Entropie), melden gespeicherte Heartbeats an einen Beobachter. Der Aggregator hält je Monitor die Heartbeats der
-offenen Slots im Speicher; `metrics.db` liest er nur beim Neuaufbau. Der Beobachter blockiert nie; ein verworfener
-Hinweis wird durch die Frist aufgefangen.
+**Input.** The three places that store heartbeats (own writer in the scheduler, replication server, anti-entropy) report
+stored heartbeats to an observer. The aggregator keeps, per monitor, the heartbeats of the open slots in memory; it reads
+`metrics.db` only when rebuilding. The observer never blocks; a discarded notification is absorbed by the deadline.
 
-**Slot.** `k = floor((ts − phase) / interval)` mit `phase = Phase(monitorID, interval)`. Frist für Slot k:
-`start(k) + timeout + 5 s`, höchstens `start(k) + interval`. Der Slot wird bewertet, sobald jeder zuständige Node einen
-Heartbeat für k geliefert hat, sonst zur Frist. Später eintreffende Heartbeats für k ändern das Ergebnis von k nicht
-mehr, zählen aber als jüngste Meldung des Nodes für k + 1.
+**Slot.** `k = floor((ts − phase) / interval)` with `phase = Phase(monitorID, interval)`. Deadline for slot k:
+`start(k) + timeout + 5 s`, at most `start(k) + interval`. The slot is evaluated as soon as every responsible node has
+delivered a heartbeat for k, otherwise at the deadline. Heartbeats for k that arrive later no longer change the result of k,
+but count as the latest report of the node for k + 1.
 
-**Melder.** Zuständig sind die Nodes der aktuellen Zuweisung (`scheduler.Assigner`, ADR 0017), ab AP-3.2 abzüglich der
-als `unhealthy` ausgeschlossenen (FA-CON-04; Schnittstelle als Filter vorgesehen). Je zuständigem Node zählt sein
-jüngster Heartbeat mit `ts ≤ Ende von Slot k` und `ts > start(k) − 2 · interval`; ältere oder fehlende gelten als
-fehlend (FA-CON-05). Heartbeats nicht zuständiger Nodes zählen nicht.
+**Reporters.** The responsible nodes are the nodes of the current assignment (`scheduler.Assigner`, ADR 0017), from AP-3.2
+minus those excluded as `unhealthy` (FA-CON-04; interface intended as a filter). For each responsible node, its most recent
+heartbeat counts with `ts ≤ end of slot k` and `ts > start(k) − 2 · interval`; older or missing ones count as missing
+(FA-CON-05). Heartbeats of non-responsible nodes do not count.
 
-**Konsens** über die n meldenden Nodes, d davon DOWN, g davon DEGRADED:
+**Consensus** across the n reporting nodes, d of which report DOWN, g of which report DEGRADED:
 
-| Ergebnis           | Bedingung                                         |
+| Result             | Condition                                         |
 |--------------------|---------------------------------------------------|
-| keine Meldung      | n = 0                                             |
-| negativ            | `majority`: d > n/2 · `any`: d ≥ 1 · `all`: d = n |
-| PARTIAL (positiv)  | Regel nicht erfüllt, d ≥ 1                        |
-| DEGRADED (positiv) | d = 0, dieselbe Regel auf g statt d erfüllt       |
-| UP (positiv)       | sonst                                             |
+| no report          | n = 0                                             |
+| negative           | `majority`: d > n/2 · `any`: d ≥ 1 · `all`: d = n |
+| PARTIAL (positive) | rule not met, d ≥ 1                               |
+| DEGRADED (positive) | d = 0, same rule met on g instead of d           |
+| UP (positive)      | otherwise                                         |
 
-Bei `majority` mit 2 Meldern und 1 DOWN ergibt sich also PARTIAL.
+With `majority` and 2 reporters and 1 DOWN, the result is therefore PARTIAL.
 
-**Statuswechsel** wie in P1 (`tracker.next`), nur mit dem Slot-Ergebnis statt des eigenen Ergebnisses: `retries + 1`
-negative Slots → DOWN (davor PENDING), `recoveryThreshold` positive Slots beenden DOWN; PARTIAL, DEGRADED und UP sind
-positive Ergebnisse und wechseln aus UP/PENDING sofort.
+**Status changes** as in P1 (`tracker.next`), only with the slot result instead of the node's own result: `retries + 1`
+negative slots → DOWN (before that PENDING), `recoveryThreshold` positive slots end DOWN; PARTIAL, DEGRADED and UP are
+positive results and switch immediately from UP/PENDING.
 
-- **UNKNOWN:** n = 0 setzt UNKNOWN ohne Retries (die 2-Intervall-Frist ist schon die Hysterese). **Ausnahme:** Aus DOWN
-  und PENDING heraus bleibt der Status bestehen; fehlende Meldungen zählen weder als DOWN noch als Erholung, der
-  Incident bleibt offen. Damit ändert sich die FSM nicht (sie schließt den Incident bei jedem Verlassen von DOWN) und es
-  entsteht kein Recovery-Alert ohne Messung.
-- **Incident:** `AffectedNodes` = die Nodes, die im auslösenden Slot DOWN meldeten; Ursache und Fehlerklasse vom ersten
-  davon nach Node-ID (deterministisch).
-- Wartung, Pause und `expected_status` wie bisher.
+- **UNKNOWN:** n = 0 sets UNKNOWN without retries (the 2-interval deadline is already the hysteresis). **Exception:** From DOWN
+  and PENDING the status remains; missing reports count neither as DOWN nor as recovery; the incident remains open. This way
+  the FSM does not change (it closes the incident whenever DOWN is left) and no recovery alert arises without a measurement.
+- **Incident:** `AffectedNodes` = the nodes that reported DOWN in the triggering slot; cause and error class from the first of
+  them by node ID (deterministic).
+- Maintenance, pause and `expected_status` as before.
 
-**Leaderwechsel.** Ein neuer Leader bewertet erst nach einer Karenz von 10 s (wie die Gesundheit in ADR 0017), damit die
-bei Raft-Ereignissen ausgelöste Anti-Entropie nachliefern kann. Danach baut er je Monitor die Streaks aus den Heartbeats
-aller Nodes seit `since` des aktuellen Status neu auf, Slot für Slot mit denselben Regeln. Fehlen ihm Heartbeats, die
-der alte Leader hatte, kann sein Zählerstand kleiner sein – das verzögert höchstens einen Wechsel, erzeugt aber keinen
-falschen.
+**Leader change.** A new leader evaluates only after a grace period of 10 s (as with health in ADR 0017), so that the
+anti-entropy triggered by Raft events can deliver the missing data. Afterwards it rebuilds the streaks per monitor from the
+heartbeats of all nodes since `since` of the current status, slot by slot with the same rules. If it lacks heartbeats that
+the old leader had, its counter value may be lower – this at most delays a change, but does not produce a wrong one.
 
-**Ohne Quorum** bewertet niemand; das regelt AP-3.5 (Degraded-Modus, FA-ALR-10).
+**Without quorum** nobody evaluates; this is governed by AP-3.5 (degraded mode, FA-ALR-10).
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Ein Wechsel je Monitor und Übergang, unabhängig von der Zahl der Nodes; Retries bleiben verständlich;
-  Leaderwechsel ohne Zustandsverlust und ohne neue Raft-Befehle; Befehlsversion und FSM bleiben unverändert.
-- Negativ / Risiken: Erkennung wartet bis zur Frist auf langsame Melder (bei Standard-Timeout ≈ timeout + 5 s nach
-  Check-Start). Fällt der Push aus, liefert erst die Anti-Entropie (≤ 30 s); bis dahin zählt der Node als fehlend bzw.
-  mit seiner vorigen Meldung. Last auf dem Leader: eine Bewertung je Monitor und Intervall im Speicher. Ein Status kann
-  bei dauerhaft fehlenden Meldungen lange DOWN bleiben – sichtbar über die Selbstüberwachung (AP-3.6).
-- Folgearbeiten: AP-3.2 setzt den Melder-Filter (Selbstgesundheit). AP-3.5 nutzt dieselbe Slot-Bewertung für die
-  Neubewertung nach Quorum-Rückkehr (FA-UPT-07). Die meldenden Nodes je Wechsel brauchen die Alerts für FA-ALR-11
-  (AP-3.5). Tests: Tabellentest aller Regel-Kombinationen (FA-CON-01/02/05), Slot-Zuordnung inkl. Spät-Ankunft,
-  Neuaufbau nach Leaderwechsel, Integrationstest 3 Voter (Ziel für einen Node gesperrt → PARTIAL, für alle → genau ein
-  DOWN).
+- Positive: One change per monitor and transition, independent of the number of nodes; retries remain understandable; leader
+  change without loss of state and without new Raft commands; command version and FSM remain unchanged.
+- Negative / risks: Detection waits until the deadline for slow reporters (with the standard timeout ≈ timeout + 5 s after
+  check start). If the push fails, only the anti-entropy delivers (≤ 30 s); until then the node counts as missing or with its
+  previous report. Load on the leader: one evaluation per monitor and interval in memory. A status can remain DOWN for a long
+  time if reports are permanently missing – visible via self-monitoring (AP-3.6).
+- Follow-up work: AP-3.2 sets the reporter filter (self-health). AP-3.5 uses the same slot evaluation for the re-evaluation
+  after return of quorum (FA-UPT-07). The reporting nodes per change need the alerts for FA-ALR-11 (AP-3.5). Tests: table test
+  of all rule combinations (FA-CON-01/02/05), slot assignment incl. late arrival, rebuild after leader change, integration
+  test with 3 voters (target blocked for one node → PARTIAL, for all → exactly one DOWN).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                    |
+| Date       | Status   | By       | Note                                         |
 |------------|----------|----------|----------------------------------------------|
 | 2026-11-16 | Proposed | Claude   |                                              |
-| 2026-11-16 | Accepted | Projektinhaber | im Chat angenommen, eingetragen durch Claude |
+| 2026-11-16 | Accepted | Project owner | accepted in chat, entered by Claude |

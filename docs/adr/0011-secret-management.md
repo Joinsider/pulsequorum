@@ -1,62 +1,62 @@
-# ADR 0011: Verschlüsselung von Geheimnissen (Envelope Encryption)
+# ADR 0011: Encryption of secrets (envelope encryption)
 
 |                 |                                                                |
 |-----------------|----------------------------------------------------------------|
 | **Status**      | Accepted                                                       |
-| **Datum**       | 2026-10-19                                                     |
-| **Entscheider** | Projektinhaber                                                       |
-| **Bezug**       | FA-SEC-SEC, FA-ALR-09, FA-AUTH-02, FA-PKI-01, O-05, Konzept 15 |
+| **Date**        | 2026-10-19                                                     |
+| **Decider**     | Project owner                                                       |
+| **References**  | FA-SEC-SEC, FA-ALR-09, FA-AUTH-02, FA-PKI-01, O-05, Concept 15 |
 
-## Kontext
+## Context
 
-Kanal-URLs, Webhook-Header, JWT-Signaturschlüssel und der CA-Schlüssel liegen im Raft-Zustand und damit in jeder
-SQLite-Datei, jedem Snapshot und jedem Export. Sie sollen verschlüsselt sein; der Schlüssel muss auf allen Votern
-verfügbar sein und rotiert werden können. AES-GCM mit zufälligen Nonces ist bis ~2³² Verschlüsselungen pro Schlüssel
-sicher – für unser Volumen unkritisch, aber pro Schlüssel zu begrenzen.
+Channel URLs, webhook headers, JWT signing keys and the CA key reside in the Raft state and thus in every
+SQLite file, every snapshot and every export. They shall be encrypted; the key must be available on all voters and must
+be rotatable. AES-GCM with random nonces is safe for up to ~2³² encryptions per key – not critical for our volume, but
+it must be limited per key.
 
-## Optionen (Herkunft des Master-Keys / KEK)
+## Options (origin of the master key / KEK)
 
-### Option A: Extern bereitgestellt (`MASTER_KEY_FILE`/`MASTER_KEY`/später KMS), identisch auf allen Votern
+### Option A: Provided externally (`MASTER_KEY_FILE`/`MASTER_KEY`/later KMS), identical on all voters
 
-- Vorteile: Datenbank-Diebstahl (Volume, Backup) allein gibt keine Geheimnisse preis.
-- Nachteile: Betreiber muss den Schlüssel sicher auf alle Voter verteilen; Verlust = Geheimnisse verloren.
+- Pros: Theft of the database (volume, backup) alone discloses no secrets.
+- Cons: The operator must distribute the key securely to all voters; loss = secrets lost.
 
-### Option B: Beim Bootstrap erzeugt, beim Join über mTLS an neue Voter übertragen, als Datei (0600) im Datenverzeichnis
+### Option B: Generated at bootstrap, transferred to new voters over mTLS at join, stored as a file (0600) in the data directory
 
-- Vorteile: Null Aufwand für Betreiber.
-- Nachteile: Schützt nur Exporte/Snapshots außerhalb des Datenverzeichnisses, nicht ein gestohlenes Volume.
+- Pros: Zero effort for the operator.
+- Cons: Only protects exports/snapshots outside the data directory, not a stolen volume.
 
-## Entscheidung
+## Decision
 
-**Beides, mit Option B als Standard und Option A als empfohlener Härtung:**
+**Both, with option B as the default and option A as the recommended hardening:**
 
-- Ist `MASTER_KEY_FILE` oder `MASTER_KEY` gesetzt, wird dieser KEK verwendet (Option A). Für den kommerziellen Betrieb
-  ist das Pflicht (Startwarnung im Zitadel-Modus, wenn nicht gesetzt).
-- Sonst erzeugt der erste Voter einen KEK in `DATA_DIR/master.key` (0600) und überträgt ihn beim Join verschlüsselt über
-  mTLS (Option B).
-- Der KEK-Fingerprint liegt im Raft-Zustand; ein Voter mit abweichendem KEK verweigert den Start mit klarer Meldung.
+- If `MASTER_KEY_FILE` or `MASTER_KEY` is set, this KEK is used (option A). For commercial operation this is
+  mandatory (startup warning in Zitadel mode if not set).
+- Otherwise the first voter creates a KEK in `DATA_DIR/master.key` (0600) and transfers it encrypted at join
+  over mTLS (option B).
+- The KEK fingerprint is stored in the Raft state; a voter with a deviating KEK refuses to start, with a clear message.
 
-Verfahren:
+Procedure:
 
-- **DEK:** 256-Bit-Datenschlüssel je Epoche, mit dem KEK per AES-256-GCM gewrappt und im Raft-Zustand gespeichert
+- **DEK:** 256-bit data key per epoch, wrapped with the KEK via AES-256-GCM and stored in the Raft state
   (`secret_keys(key_id, wrapped_dek, created_ms, retired_ms)`).
-- **Chiffrat:** `v1 | key_id | nonce(12) | ciphertext+tag`; Additional Data = `<tabelle>/<objekt-id>/<feld>` (verhindert
-  Umkopieren zwischen Datensätzen).
-- **Rotation:** neuer DEK per Raft-Befehl (automatisch jährlich oder manuell); Hintergrundjob verschlüsselt Bestände
-  neu; alter DEK wird nach vollständiger Umschlüsselung stillgelegt. KEK-Rotation: alle DEKs neu wrappen (Admin-CLI).
-- **Nur Standardbibliothek** (`crypto/aes`, `crypto/cipher`, `crypto/rand`).
-- Entschlüsselte Werte nie in Logs (`slog.LogValuer`-Maskierung) und nie in API-Antworten (nur maskiert, z.B.
+- **Ciphertext:** `v1 | key_id | nonce(12) | ciphertext+tag`; additional data = `<table>/<object-id>/<field>` (prevents
+  copying between records).
+- **Rotation:** new DEK via Raft command (automatically yearly or manually); a background job re-encrypts stored data;
+  the old DEK is retired after full re-encryption. KEK rotation: re-wrap all DEKs (admin CLI).
+- **Standard library only** (`crypto/aes`, `crypto/cipher`, `crypto/rand`).
+- Decrypted values never in logs (`slog.LogValuer` masking) and never in API responses (only masked, e.g.
   `telegram://***@telegram?chats=…`).
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Geheimnisse sind in Exporten und Snapshots geschützt; mit externem KEK auch bei Volume-Diebstahl.
-- Negativ: Ohne externen KEK nur begrenzter Schutz (dokumentiert); KEK-Verlust bei Option A ist nicht behebbar.
-- Folgearbeiten: Admin-CLI für KEK-Rotation (P2), KMS-Anbindung (später).
+- Positive: Secrets are protected in exports and snapshots; with an external KEK also in case of volume theft.
+- Negative: Without an external KEK only limited protection (documented); loss of the KEK under option A cannot be remedied.
+- Follow-up work: Admin CLI for KEK rotation (P2), KMS connection (later).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                 |
+| Date       | Status   | By       | Note                                      |
 |------------|----------|----------|-------------------------------------------|
 | 2026-10-19 | Proposed | Claude   |                                           |
-| 2026-10-19 | Accepted | Projektinhaber | im Chat für alle ADRs 0001–0011 bestätigt |
+| 2026-10-19 | Accepted | Project owner | confirmed in chat for all ADRs 0001–0011 |

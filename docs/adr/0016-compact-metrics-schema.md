@@ -1,104 +1,103 @@
-# ADR 0016: Kompaktes Schema für Latenz-Minuten und Rollups
+# ADR 0016: Compact Schema for Latency Minutes and Rollups
 
 |                 |                                                              |
 |-----------------|--------------------------------------------------------------|
 | **Status**      | Accepted                                                     |
-| **Datum**       | 2026-10-22                                                   |
-| **Entscheider** | Projektinhaber                                                     |
-| **Bezug**       | AS-10, FA-UPT-03..06, NFA-PERF-03, PF-23, ADR 0004, ADR 0013 |
+| **Date**        | 2026-10-22                                                   |
+| **Decider**     | Project owner                                                     |
+| **References**  | AS-10, FA-UPT-03..06, NFA-PERF-03, PF-23, ADR 0004, ADR 0013 |
 
-## Kontext
+## Context
 
-Beim Lasttest für AP-1.15 wurde die Speichergröße von `metrics.db` mit erzeugten Daten gemessen (`test/load/gendata`, 50
-Monitore, 10 Tage, 60-s-Intervall, Verdichtung an; Messung über `dbstat`):
+During the load test for AP-1.15, the storage size of `metrics.db` was measured with generated data (`test/load/gendata`, 50
+monitors, 10 days, 60-s interval, consolidation on; measurement via `dbstat`):
 
-| Tabelle inkl. Indizes                                                     | Zeilen  | Bytes je Zeile |
+| Table incl. indexes                                                       | Rows    | Bytes per row  |
 |---------------------------------------------------------------------------|---------|----------------|
-| `latency_minutes` (Tabelle 62 MB, PK-Index 57 MB, Index `minute_ms` 9 MB) | 573.826 | **224**        |
-| `heartbeats` (roh, letzte 48 h)                                           | 148.556 | 320            |
-| `uptime_rollups`                                                          | 25.000  | ≈ 210          |
+| `latency_minutes` (table 62 MB, PK index 57 MB, index `minute_ms` 9 MB)   | 573,826 | **224**        |
+| `heartbeats` (raw, last 48 h)                                             | 148,556 | 320            |
+| `uptime_rollups`                                                          | 25,000  | ≈ 210          |
 
-Hochgerechnet auf AS-10 (1.000 Monitore à 60 s, 30 Tage, ein Node):
+Extrapolated to AS-10 (1,000 monitors at 60 s, 30 days, one node):
 
-- Latenz-Minuten: 1.000 × 28 Tage × 1.440 ≈ 40 Mio. Zeilen × 224 B ≈ **9 GB**
-- Rohdaten 48 h: 2,9 Mio. Zeilen × 320 B ≈ 0,9 GB
-- Stunden-Rollups 30 Tage: ≈ 0,3 GB (nach der Standard-Aufbewahrung von 365 Tagen ≈ 3,7 GB)
+- Latency minutes: 1,000 × 28 days × 1,440 ≈ 40 million rows × 224 B ≈ **9 GB**
+- Raw data 48 h: 2.9 million rows × 320 B ≈ 0.9 GB
+- Hourly rollups 30 days: ≈ 0.3 GB (after the default retention of 365 days ≈ 3.7 GB)
 
-Summe ≈ **10 GB**. AS-10 verlangt ≤ 4 GB je Voter. Die Anforderung ist mit dem heutigen Schema nicht erreichbar.
+Total ≈ **10 GB**. AS-10 requires ≤ 4 GB per voter. The requirement is not achievable with the current schema.
 
-Ursachen:
+Causes:
 
-1. Bei einem 60-s-Intervall erzeugt die Verdichtung (FA-UPT-04) je Heartbeat genau eine Minuten-Zeile – sie verdichtet
-   nichts, sie verschiebt nur.
-2. Jede Zeile trägt `tenant_id`, `monitor_id` und `node_id` als UUID-Text (je 36 Bytes), im Tabellen-B-Baum **und** im
-   Primärschlüssel-Index (Tabelle mit `rowid` plus `sqlite_autoindex`), dazu ein dritter Index auf `minute_ms` für die
-   Aufbewahrung.
-3. `avg_ms`/`p95_ms` sind `REAL` (8 Bytes), obwohl Millisekunden-Ganzzahlen reichen.
+1. At a 60-s interval, consolidation (FA-UPT-04) produces exactly one minute row per heartbeat – it consolidates nothing, it
+   only moves data.
+2. Each row carries `tenant_id`, `monitor_id` and `node_id` as UUID text (36 bytes each), in the table B-tree **and** in the
+   primary-key index (table with `rowid` plus `sqlite_autoindex`), plus a third index on `minute_ms` for retention.
+3. `avg_ms`/`p95_ms` are `REAL` (8 bytes), although integer milliseconds are sufficient.
 
-## Optionen
+## Options
 
-### Option A: Kompaktes Schema (Serien-Schlüssel, WITHOUT ROWID, Ganzzahlen)
+### Option A: Compact schema (series key, WITHOUT ROWID, integers)
 
-- Neue Tabelle `series(id INTEGER PRIMARY KEY, tenant_id, monitor_id, node_id, UNIQUE(monitor_id, node_id))` in
-  `metrics.db`; `latency_minutes` und `uptime_rollups` referenzieren `series_id` (Ganzzahl, 1–3 Bytes) statt dreier
-  UUID-Texte. Die Mandantentrennung bleibt: jede Abfrage löst zuerst `(tenant_id, monitor_id)` → `series_id` auf, die
-  Repository-Methoden erhalten die Tenant-ID weiterhin explizit.
-- `WITHOUT ROWID` mit Primärschlüssel `(series_id, minute_ms)` bzw. `(series_id, bucket, start_ms)`: Die Daten liegen
-  nur einmal im B-Baum.
-- Latenzen als `INTEGER` (ms), Zähler als `INTEGER`.
-- Aufbewahrung ohne eigenen Zeitindex: Löschen je Serie über den Primärschlüssel (`series_id = ? AND minute_ms < ?`) in
-  Batches (FA-UPT-06 bleibt erfüllt).
-- Geschätzt ≈ 40–50 B je Minuten-Zeile → AS-10 ≈ 1,8 GB Minuten + 0,9 GB Rohdaten + 0,1 GB Rollups ≈ **2,8 GB**; Rollups
-  nach einem Jahr ≈ 1 GB.
-- Vorteile: Erfüllt AS-10 ohne Abstriche an Auflösung und Aufbewahrung (FA-UPT-04/05 unverändert). Abfragen werden eher
-  schneller (kleinere Seiten, weniger I/O).
-- Nachteile: Migration von `metrics.db` (Tabellen neu anlegen und umkopieren; vor 1.0 unkritisch). Serien-IDs sind
-  knotenlokal und dürfen nie repliziert werden (Rollups sind ohnehin je Voter berechnet, FA-UPT-03 vergleicht Inhalte,
-  nicht IDs). Eine weitere Indirektion im Code.
+- New table `series(id INTEGER PRIMARY KEY, tenant_id, monitor_id, node_id, UNIQUE(monitor_id, node_id))` in
+  `metrics.db`; `latency_minutes` and `uptime_rollups` reference `series_id` (integer, 1–3 bytes) instead of three UUID
+  texts. Tenant separation remains: every query first resolves `(tenant_id, monitor_id)` → `series_id`; the repository
+  methods continue to receive the tenant ID explicitly.
+- `WITHOUT ROWID` with primary key `(series_id, minute_ms)` or `(series_id, bucket, start_ms)`: the data is stored only once
+  in the B-tree.
+- Latencies as `INTEGER` (ms), counters as `INTEGER`.
+- Retention without its own time index: deletion per series via the primary key (`series_id = ? AND minute_ms < ?`) in
+  batches (FA-UPT-06 remains fulfilled).
+- Estimated ≈ 40–50 B per minute row → AS-10 ≈ 1.8 GB minutes + 0.9 GB raw data + 0.1 GB rollups ≈ **2.8 GB**; rollups
+  after one year ≈ 1 GB.
+- Pros: Meets AS-10 without compromises on resolution and retention (FA-UPT-04/05 unchanged). Queries become rather faster
+  (smaller pages, less I/O).
+- Cons: Migration of `metrics.db` (re-create tables and copy over; before 1.0 not critical). Series IDs are node-local and
+  must never be replicated (rollups are computed per voter anyway; FA-UPT-03 compares contents, not IDs). One more level of
+  indirection in the code.
 
-### Option B: Gestufte Auflösung
+### Option B: Tiered resolution
 
-Minuten-Werte 7 Tage, danach 5-Minuten-Werte bis 30 Tage.
+Minute values for 7 days, then 5-minute values up to 30 days.
 
-- Vorteile: Weniger Zeilen (≈ 17 Mio. statt 40 Mio.).
-- Nachteile: Ändert FA-UPT-04/05 (Pflichtenheft); mit dem heutigen Schema ≈ 3,7 GB + Rohdaten – reicht allein nicht für
-  4 GB. Zusätzlicher Verdichtungsschritt.
+- Pros: Fewer rows (≈ 17 million instead of 40 million).
+- Cons: Changes FA-UPT-04/05 (requirements specification); with the current schema ≈ 3.7 GB + raw data – alone not enough for
+  4 GB. Additional consolidation step.
 
-### Option C: Kürzere Aufbewahrung der Minuten-Werte (z. B. 7 Tage, danach nur Stunden-Rollups)
+### Option C: Shorter retention of minute values (e.g., 7 days, then only hourly rollups)
 
-- Vorteile: Einfach.
-- Nachteile: Ändert FA-UPT-05; Latenzverläufe älter als 7 Tage nur noch stündlich.
+- Pros: Simple.
+- Cons: Changes FA-UPT-05; latency histories older than 7 days only hourly.
 
-### Option D: AS-10-Grenze anheben
+### Option D: Raise the AS-10 limit
 
-- Nachteile: Widerspricht dem Ziel kleiner VPS-Knoten (Pflichtenheft Kap. 3); verschiebt nur das Problem (Rollups
-  wachsen über ein Jahr weiter).
+- Cons: Contradicts the goal of small VPS nodes (requirements specification ch. 3); only shifts the problem (rollups keep
+  growing over a year).
 
-## Entscheidung
+## Decision
 
-Vorgeschlagen: **Option A.** Sie behebt die Ursache (Speicherformat), ohne die fachlichen Anforderungen zu ändern, und
-schafft Reserve für mehrere Nodes je Monitor (P2: Heartbeats aller Nodes werden repliziert, je Node eine Serie). Option
-B bleibt als spätere, konfigurierbare Ergänzung möglich, falls größere Installationen sie brauchen.
+Proposed: **Option A.** It fixes the cause (storage format) without changing the functional requirements, and creates
+headroom for several nodes per monitor (P2: heartbeats of all nodes are replicated, one series per node). Option B remains
+possible as a later, configurable addition if larger installations need it.
 
-Nicht Teil dieses ADR: das Schema von `heartbeats`. Es trägt den Replikationsschlüssel `(node_id, incarnation, seq)`
-(FA-REP-01, ADR 0006); Rohdaten werden nach 48 h verdichtet, ihr Anteil (≈ 0,9 GB bei AS-10) ist tragbar. Eine
-Verschlankung dort wird mit der Heartbeat-Replikation (AP-2.4) betrachtet.
+Not part of this ADR: the schema of `heartbeats`. It carries the replication key `(node_id, incarnation, seq)` (FA-REP-01,
+ADR 0006); raw data is consolidated after 48 h, and its share (≈ 0.9 GB at AS-10) is tolerable. A slimming there will be
+considered with heartbeat replication (AP-2.4).
 
-## Konsequenzen
+## Consequences
 
-- Positiv: AS-10 erreichbar (Schätzung ≈ 2,8 GB); kleinere Datei, schnellere Abfragen, kürzere Retention-Läufe.
-- Negativ / Risiken: Migration bestehender `metrics.db` (Umkopieren, bei großen Installationen Minuten; vor Release 1.0
-  tragbar); die Schätzung muss mit `gendata` bestätigt werden, bevor AS-10 abgenommen wird.
-- Folgearbeiten (als AP-1.17, nach Annahme):
-    - Migration `metrics/00003`: `series`, neue `latency_minutes`/`uptime_rollups` (WITHOUT ROWID, Ganzzahlen),
-      Umkopieren, alte Tabellen löschen, `incremental_vacuum`.
-    - Store: Serien-Auflösung mit Cache, Anpassung von `CompactHeartbeats`, `PutRollups`, `ListRollups`, Retention;
-      gemeinsame Store-Testsuite inkl. Mandanten-Isolation.
-    - AS-10 erneut messen (`gendata` 1.000 × 30 Tage, Retention-Lauf, API-p95).
+- Positive: AS-10 achievable (estimate ≈ 2.8 GB); smaller file, faster queries, shorter retention runs.
+- Negative / risks: Migration of existing `metrics.db` (copying over; for large installations minutes; acceptable before
+  release 1.0); the estimate must be confirmed with `gendata` before AS-10 is accepted.
+- Follow-up work (as AP-1.17, after acceptance):
+    - Migration `metrics/00003`: `series`, new `latency_minutes`/`uptime_rollups` (WITHOUT ROWID, integers), copying over,
+      drop old tables, `incremental_vacuum`.
+    - Store: series resolution with cache, adaptation of `CompactHeartbeats`, `PutRollups`, `ListRollups`, retention; shared
+      store test suite incl. tenant isolation.
+    - Measure AS-10 again (`gendata` 1,000 × 30 days, retention run, API p95).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung         |
+| Date       | Status   | By       | Note              |
 |------------|----------|----------|-------------------|
 | 2026-10-22 | Proposed | Claude   |                   |
-| 2026-10-22 | Accepted | Projektinhaber | im Chat bestätigt |
+| 2026-10-22 | Accepted | Project owner | confirmed in chat |

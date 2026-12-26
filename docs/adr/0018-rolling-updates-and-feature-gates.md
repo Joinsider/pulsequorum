@@ -1,207 +1,199 @@
-# ADR 0018: Rolling Updates – Befehlsversionen, Feature-Gate und Expand/Contract
+# ADR 0018: Rolling Updates – Command Versions, Feature Gate and Expand/Contract
 
 |                 |                                                                                  |
 |-----------------|----------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                         |
-| **Datum**       | 2026-10-23                                                                       |
-| **Entscheider** | Projektinhaber                                                                         |
-| **Bezug**       | FA-CLU-07/12, NFA-PORT-04, NFA-MNT-04, PF-09, ADR 0004, ADR 0005 Nr. 8, ADR 0017 |
+| **Date**        | 2026-10-23                                                                       |
+| **Decider**     | Project owner                                                                         |
+| **References**  | FA-CLU-07/12, NFA-PORT-04, NFA-MNT-04, PF-09, ADR 0004, ADR 0005 No. 8, ADR 0017 |
 
-## Kontext
+## Context
 
-FA-CLU-12 verlangt, dass Voter unterschiedlicher Minor-Versionen gemeinsam laufen. Neue Raft-Befehle dürfen erst
-verwendet werden, wenn alle Voter sie kennen. NFA-PORT-04 verlangt, dass jede Minor-Version von der vorherigen per
-Rolling Update erreichbar ist. ADR 0005 (Nr. 8) legt nur das Prinzip fest: Jeder Node meldet seine Befehlsversion, und
-neue Versionen werden erst verwendet, wenn alle Voter sie unterstützen. Wie das konkret aussieht, ist offen.
+FA-CLU-12 requires that voters of different minor versions run together. New Raft commands may only be used once all voters
+know them. NFA-PORT-04 requires that every minor version can be reached from the previous one via a rolling update. ADR 0005
+(No. 8) defines only the principle: every node reports its command version, and new versions are used only once all voters
+support them. How exactly this works is still open.
 
-Stand nach AP-2.5:
+Status after AP-2.5:
 
-- `CommandVersion = 2` ist die höchste Version, die das Binary anwenden kann. Die FSM hält kontrolliert an, wenn ein
-  Eintrag eine höhere `version` trägt.
-- **Fast alle Befehle tragen `version = CommandVersion`**, nicht die Version, die sie wirklich brauchen (`commands.go`,
-  `sessions.go`, `pki.go`, `Node.ApplyLocal` als Vorgabe). Hebt ein Release `CommandVersion` an, hält jedes ältere
-  Binary schon beim ersten beliebigen Befehl an, nicht erst beim neuen. Ein Rolling Update ist so unmöglich.
-- Jeder Voter meldet `max_command_version` im Node-Register (ADR 0017). Noch liest niemand diesen Wert.
-- Eine Proto-Payload, die ein altes Binary nicht kennt, landet dort als `unsupported`-Ablehnung, beim neuen Binary
-  dagegen wird sie angewendet. Ein neues Feld in einer bekannten Payload ignoriert das alte Binary stillschweigend. In
-  beiden Fällen laufen die Zustände auseinander, ohne dass es jemand merkt. Allein die Versionsprüfung verhindert das.
-- `state.db` wird beim Öffnen per goose migriert, auch nach einem Snapshot-Restore. Ein Snapshot eines neueren Nodes
-  kann Migrationen enthalten, die ein älterer Node nicht kennt.
-- Ein Release mit gemischten Versionen gibt es vor 1.0 nicht (ADR 0017). Es gibt also keinen Bestand, der ohne Gate
-  migriert werden müsste.
+- `CommandVersion = 2` is the highest version the binary can apply. The FSM stops in a controlled manner when an entry
+  carries a higher `version`.
+- **Almost all commands carry `version = CommandVersion`**, not the version they actually need (`commands.go`,
+  `sessions.go`, `pki.go`, `Node.ApplyLocal` as default). If a release raises `CommandVersion`, every older binary already
+  stops at the first arbitrary command, not only at the new one. A rolling update is thus impossible.
+- Every voter reports `max_command_version` in the node registry (ADR 0017). So far, nobody reads this value.
+- A protobuf payload that an old binary does not know ends there as an `unsupported` rejection; the new binary, on the other
+  hand, applies it. An old binary silently ignores a new field in a known payload. In both cases the states diverge without
+  anyone noticing. Only the version check prevents this.
+- `state.db` is migrated by goose when opened, also after a snapshot restore. A snapshot from a newer node may contain
+  migrations that an older node does not know.
+- There is no release with mixed versions before 1.0 (ADR 0017). Therefore there is no existing data that would have to be
+  migrated without a gate.
 
-## Optionen (wo die freigegebene Version herkommt)
+## Options (where the enabled version comes from)
 
-### Option A: Gespeicherte Cluster-Befehlsversion, die nur steigt
+### Option A: Stored cluster command version that only rises
 
-- Der Raft-Zustand enthält eine **aktive Befehlsversion** (`command_level`). Der Leader hebt sie an, sobald alle Voter
-  laut Register eine höhere Version unterstützen. Sie sinkt nie.
-- Vorteile:
-    - Eine Zahl, die alle Nodes gleich sehen. Vorschlagen wird damit zu einer einfachen Prüfung
+- The Raft state contains an **active command version** (`command_level`). The leader raises it as soon as all voters, per
+  the registry, support a higher version. It never decreases.
+- Pros:
+    - One number that all nodes see identically. Proposing thus becomes a simple check
       `version ≤ command_level`.
-    - Downgrades lassen sich erkennen: Ein Binary, dessen `CommandVersion` unter dem gespeicherten Level liegt, startet
-      nicht.
-    - Joins lassen sich prüfen.
-    - Der Wechsel steht im Log und ist in der Admin-UI sichtbar.
-- Nachteile:
-    - Ein zusätzlicher Befehl und eine Hintergrundschleife auf dem Leader.
-    - Ist das Level einmal angehoben, ist kein Rollback auf die alte Version mehr möglich (nur Restore aus Backup).
+    - Downgrades can be detected: a binary whose `CommandVersion` is below the stored level does not start.
+    - Joins can be checked.
+    - The change is in the log and visible in the admin UI.
+- Cons:
+    - One additional command and a background loop on the leader.
+    - Once the level has been raised, no rollback to the old version is possible anymore (only restore from backup).
 
-### Option B: Bei jedem Vorschlag aus dem Register berechnen
+### Option B: Compute from the registry at every proposal
 
-- Minimum der `max_command_version` über alle Voter der aktuellen Raft-Konfiguration.
-- Vorteile: Kein neuer Befehl. Ein Downgrade zurück ist jederzeit möglich, solange kein neuer Befehl geschrieben wurde.
-- Nachteile:
-    - Ein Node, der nach dem Anheben auf ein altes Binary zurückgeht, hält beim nächsten neuen Eintrag an. Das Register
-      zeigt dann noch die alte, hohe Zahl.
-    - Followers sehen eine andere Raft-Konfiguration als der Leader, solange sie hinterherhinken.
-    - Keine eindeutige Grenze für Expand/Contract.
+- Minimum of `max_command_version` across all voters of the current Raft configuration.
+- Pros: No new command. A downgrade back is possible at any time, as long as no new command has been written.
+- Cons:
+    - A node that goes back to an old binary after the raise stops at the next new entry. The registry then still shows the
+      old, high number.
+    - Followers see a different Raft configuration than the leader as long as they lag behind.
+    - No clear boundary for expand/contract.
 
-### Option C: Wie A, aber das Anheben bestätigt ein Admin manuell
+### Option C: As A, but an admin confirms the raise manually
 
-- Vorteile: Der Betreiber kann vor dem „Point of no Return“ noch zurück.
-- Nachteile:
-    - Ein zusätzlicher Bedienschritt bei jedem Update.
-    - Vergisst man ihn, bleiben neue Funktionen stumm aus.
-    - Für Selbsthoster mit kleinen Clustern unnötig.
+- Pros: The operator can still go back before the “point of no return”.
+- Cons:
+    - An additional operating step with every update.
+    - If one forgets it, new functions stay silently disabled.
+    - Unnecessary for self-hosters with small clusters.
 
-## Entscheidung
+## Decision
 
-**Option A**, mit folgenden Festlegungen. Eine manuelle Bestätigung (Option C) kann später als Schalter dazukommen, ohne
-das Modell zu ändern.
+**Option A**, with the following decisions. A manual confirmation (Option C) can be added later as a switch without changing
+the model.
 
-**1. Befehlsversion je Payload**
+**1. Command version per payload**
 
-- Jede Payload hat eine feste **Mindestversion**: die Version, ab der ein Binary sie genau so anwendet. Eine Tabelle im
-  Paket `cluster` ordnet jedem `oneof`-Fall diese Version zu. Alle heutigen Payloads haben Version 1, außer
-  `RegisterNode` und `SetNodeHealth` (2).
-- Der Konstruktor bzw. `Node.Apply` setzt `Command.version` aus dieser Tabelle, nicht aus `CommandVersion`. Ein Test
-  stellt sicher, dass jeder `oneof`-Fall einen Eintrag hat.
-- **Regel für Änderungen:**
-    - Ändert sich, was `Apply` mit einer Payload macht (neues Feld mit Wirkung, andere Validierung, anderes Ergebnis),
-      bekommt sie eine neue Mindestversion. `CommandVersion` steigt mit.
-    - Wird das neue Feld nur optional genutzt, setzt der Konstruktor die höhere Version nur, wenn es gesetzt ist.
-    - Proto-Feldnummern werden nie wiederverwendet.
-- `Apply` behält Code für alle Versionen ab `MinCommandLevel` (siehe 4). Ältere Einträge können im Log oder Snapshot
-  stehen.
+- Each payload has a fixed **minimum version**: the version from which a binary applies it exactly this way. A table in the
+  package `cluster` assigns this version to every `oneof` case. All current payloads have version 1, except
+  `RegisterNode` and `SetNodeHealth` (2).
+- The constructor or `Node.Apply` sets `Command.version` from this table, not from `CommandVersion`. A test ensures that every
+  `oneof` case has an entry.
+- **Rule for changes:**
+    - If what `Apply` does with a payload changes (new field with effect, different validation, different result), it gets a
+      new minimum version. `CommandVersion` rises with it.
+    - If the new field is only used optionally, the constructor sets the higher version only when it is set.
+    - Proto field numbers are never reused.
+- `Apply` keeps code for all versions from `MinCommandLevel` (see 4). Older entries may be in the log or snapshot.
 
-**2. Aktive Befehlsversion im Raft-Zustand**
+**2. Active command version in the Raft state**
 
-- `fsm_meta` bekommt den Schlüssel `command_level`. Er wird in den FSM-Fingerprint aufgenommen.
-- Fehlt der Schlüssel, gilt **2**: Das ist die Basis, das erste Release mit Gate. Alle Befehle mit Version 1 oder 2 sind
-  damit immer erlaubt.
-- Neuer Befehl `SetCommandLevel{level}` (Mindestversion 2). `Apply` übernimmt den Wert nur, wenn er größer ist. Sonst
-  ist es ein Erfolg ohne Schreibzugriff.
-- **Befehle, die das Gate selbst braucht** (`RegisterNode`, `SetCommandLevel`), bleiben dauerhaft auf der Basisversion.
-  Sonst könnte sich ein neuer Node nicht registrieren, und das Level könnte nie steigen.
+- `fsm_meta` gets the key `command_level`. It is included in the FSM fingerprint.
+- If the key is missing, **2** applies: this is the base, the first release with a gate. All commands with version 1 or 2 are
+  therefore always allowed.
+- New command `SetCommandLevel{level}` (minimum version 2). `Apply` takes over the value only if it is greater. Otherwise
+  it is a success without write access.
+- **Commands that the gate itself needs** (`RegisterNode`, `SetCommandLevel`) remain permanently at the base version.
+  Otherwise a new node could not register, and the level could never rise.
 
-**3. Anheben durch den Leader**
+**3. Raising by the leader**
 
-- Eine Schleife auf dem Leader läuft bei Registeränderungen, Konfigurationsänderungen und nach der Wahl, zusätzlich alle
-  30 s.
-- Sie berechnet `ziel = min(max_command_version)` über alle Voter **der aktuellen Raft-Konfiguration**. Ein Voter ohne
-  Registereintrag zählt mit der Basisversion.
-- Ist `ziel > command_level`, schlägt sie `SetCommandLevel(ziel)` vor. Nicht-Voter in der Aufholphase zählen mit, sobald
-  sie in der Konfiguration stehen.
-- Ein Node registriert sich bei jedem Start neu (ADR 0017). Nach dem Update des letzten Voters steigt das Level deshalb
-  innerhalb weniger Sekunden.
+- A loop on the leader runs on registry changes, configuration changes and after an election, additionally every 30 s.
+- It computes `target = min(max_command_version)` across all voters **of the current Raft configuration**. A voter without a
+  registry entry counts with the base version.
+- If `target > command_level`, it proposes `SetCommandLevel(target)`. Non-voters in the catch-up phase count as soon as they
+  are listed in the configuration.
+- A node re-registers at every start (ADR 0017). After the update of the last voter, the level therefore rises within a few
+  seconds.
 
-**4. Prüfungen**
+**4. Checks**
 
-- **Vorschlagen:**
-    - `Node.Apply` lehnt einen Befehl mit `version > command_level` (lokal angewendeter Zustand) ab, bevor er
-      vorgeschlagen oder weitergeleitet wird.
-    - Der Fehler ist `*CommandError{Code: "unsupported"}` mit Hinweis auf das laufende Update. Die API antwortet mit 503
-      und einem Hinweis, dass die Funktion erst nach dem Update aller Voter verfügbar ist.
-    - `ApplyLocal` auf dem Leader prüft zusätzlich `version ≤ CommandVersion` des Leaders. Das schützt, falls ein
-      neuerer Follower an einen älteren Leader weiterleitet.
+- **Proposing:**
+    - `Node.Apply` rejects a command with `version > command_level` (locally applied state) before it is proposed or
+      forwarded.
+    - The error is `*CommandError{Code: "unsupported"}` with a note about the running update. The API responds with 503 and
+      a note that the function becomes available only after all voters have been updated.
+    - `ApplyLocal` on the leader additionally checks `version ≤ CommandVersion` of the leader. This protects against a newer
+      follower forwarding to an older leader.
 - **Join:**
-    - Der Leader lehnt einen Join ab, wenn `node.max_command_version < command_level` ist (`FAILED_PRECONDITION`,
-      „Binary zu alt, mindestens Version …“).
-    - Ein Joiner ohne Angabe zählt als Basisversion.
-- **Start und Downgrade:**
-    - Ein Node, dessen lokaler Zustand `command_level > CommandVersion` hat, startet nicht. Die Fehlermeldung nennt die
-      nötige Version.
-    - Jedes Binary hat zusätzlich `MinCommandLevel`, die älteste Version, deren Befehle es noch anwenden kann. Liegt das
-      Level des Clusters darunter, startet es ebenfalls nicht („Update über mehr als eine Minor-Version, bitte zuerst
-      auf … aktualisieren“).
-    - Das Anhalten der FSM bei unbekannter Version bleibt als letzte Sicherung.
+    - The leader rejects a join if `node.max_command_version < command_level` (`FAILED_PRECONDITION`,
+      “binary too old, at least version …”).
+    - A joiner without a value counts as the base version.
+- **Start and downgrade:**
+    - A node whose local state has `command_level > CommandVersion` does not start. The error message names the required
+      version.
+    - Every binary additionally has `MinCommandLevel`, the oldest version whose commands it can still apply. If the cluster
+      level is below that, it also does not start (“update across more than one minor version, please first update to …”).
+    - Stopping the FSM on an unknown version remains the last safeguard.
 
-**5. Schema (Expand/Contract, NFA-MNT-04)**
+**5. Schema (expand/contract, NFA-MNT-04)**
 
-- **Expand in Release n:**
-    - Neue Tabellen und Spalten, Spalten nur nullable oder mit Default. Keine Änderung der Bedeutung bestehender
-      Spalten.
-    - Release n−1 muss auf dem erweiterten Schema unverändert laufen.
-    - Neue Spalten werden nur von Befehlen beschrieben, die erst nach dem Anheben des Levels erlaubt sind. So schreiben
-      alle Nodes dieselben Werte, und der Fingerprint bleibt gleich.
-    - Backfills laufen als deterministisches SQL in der Migration (nur aus bestehenden Zeilen) oder als Raft-Befehl, nie
-      mit Uhrzeit oder Zufall.
-- **Contract frühestens in Release n+1:**
-    - Erst dann darf entfernt oder umbenannt werden, was n noch liest.
-    - Weil n+1 nur auf ein Cluster mit dem Level von n startet (siehe 4), läuft kein Binary mehr mit, das die alte Form
-      braucht.
+- **Expand in release n:**
+    - New tables and columns; columns only nullable or with a default. No change to the meaning of existing columns.
+    - Release n−1 must run unchanged on the expanded schema.
+    - New columns are written only by commands that are allowed only after the level has been raised. This way all nodes
+      write the same values, and the fingerprint stays the same.
+    - Backfills run as deterministic SQL in the migration (only from existing rows) or as a Raft command, never with clock time
+      or randomness.
+- **Contract no earlier than release n+1:**
+    - Only then may anything that release n still reads be removed or renamed.
+    - Because n+1 starts only on a cluster with the level of n (see 4), no binary still running needs the old form.
 - **Snapshots:**
-    - Ein älteres Binary muss einen Snapshot mit unbekannten, neueren Migrationen öffnen können. goose darf beim Öffnen
-      nicht an Versionen scheitern, die es nicht kennt. Ein Test sichert das ab, die Migrationseinstellungen werden bei
-      Bedarf angepasst.
-    - Ein neueres Binary wendet beim Öffnen fehlende Migrationen an (heutiges Verhalten).
-- Für `metrics.db` (lokal, nicht repliziert) gilt dieselbe Expand/Contract-Regel, damit ein Node auf die vorherige
-  Minor-Version zurück kann, solange das Level nicht angehoben ist.
+    - An older binary must be able to open a snapshot with unknown, newer migrations. goose must not fail on opening due to
+      versions it does not know. A test secures this; the migration settings are adjusted as needed.
+    - A newer binary applies missing migrations when opening (current behavior).
+- The same expand/contract rule applies to `metrics.db` (local, not replicated), so that a node can return to the previous
+  minor version as long as the level has not been raised.
 
-**6. Andere Verträge**
+**6. Other contracts**
 
-- **gRPC zwischen Nodes:**
-    - Neue RPCs liefern auf älteren Nodes `Unimplemented`. Der Aufrufer behandelt das als „noch nicht verfügbar“, nicht
-      als Fehler des Peers.
-    - Neue Felder sind optional.
-- **REST-API und SPA:** Neue Felder sind optional (wie bisher). Während eines Updates kann ein Load-Balancer Anfragen
-  auf verschiedene Versionen verteilen. Die SPA muss mit fehlenden neuen Feldern umgehen.
+- **gRPC between nodes:**
+    - New RPCs return `Unimplemented` on older nodes. The caller treats this as “not yet available”, not as an error of the
+      peer.
+    - New fields are optional.
+- **REST API and SPA:** New fields are optional (as before). During an update, a load balancer may distribute requests across
+  different versions. The SPA must handle missing new fields.
 
-**7. Sichtbarkeit**
+**7. Visibility**
 
-- Die Admin-API zeigt die aktive Befehlsversion des Clusters und je Node `maxCommandVersion`.
-- Liegt mindestens ein Voter unter der höchsten gemeldeten Version, zeigt sie zusätzlich den Hinweis „Update läuft“.
-- Ein Systemalert bei dauerhaft gemischten Versionen kommt mit AP-3.6.
+- The admin API shows the active command version of the cluster and, per node, `maxCommandVersion`.
+- If at least one voter is below the highest reported version, it additionally shows the note “update in progress”.
+- A system alert for permanently mixed versions comes with AP-3.6.
 
 **8. Tests (PF-09)**
 
-- Die maximale Befehlsversion eines Nodes lässt sich nur in Tests überschreiben (`cluster.Config`).
-- Ein Integrationstest mit 3 Votern prüft:
-    - Ein Testbefehl mit Version 3 wird abgelehnt, solange ein Node nur 2 kann.
-    - Nach dem „Update“ dieses Nodes (Neustart mit 3) steigt das Level, und der Befehl wird angewendet.
-    - Ein Neustart mit 2 danach scheitert mit klarer Meldung.
-    - Ein Join mit 2 wird abgelehnt.
-- Ein echter Binary-Test n → n+1 (vorheriges Release-Tag bauen, Voter für Voter tauschen) kommt in die Release-Pipeline,
-  sobald es ein erstes Release gibt.
+- A node's maximum command version can only be overridden in tests (`cluster.Config`).
+- An integration test with 3 voters checks:
+    - A test command with version 3 is rejected as long as one node can only do 2.
+    - After the “update” of this node (restart with 3), the level rises and the command is applied.
+    - A restart with 2 afterwards fails with a clear message.
+    - A join with 2 is rejected.
+- A real binary test n → n+1 (build the previous release tag, swap voters one by one) is added to the release pipeline as soon
+  as there is a first release.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Rolling Updates ohne Anhalten alter Nodes.
-    - Neue Funktionen schalten sich automatisch frei, sobald alle Voter aktualisiert sind.
-    - Downgrades und übersprungene Minor-Versionen werden beim Start mit klarer Meldung abgefangen, statt erst in der
-      FSM.
-    - Eine eindeutige Grenze, ab wann Contract-Migrationen erlaubt sind.
-- **Negativ / Risiken:**
-    - Nach dem Anheben des Levels ist ein Rollback nur über ein Backup möglich. Das muss in der Betriebsdoku deutlich
-      stehen.
-    - Disziplin bei jeder Änderung an `Apply`: Eine vergessene neue Mindestversion führt wieder zu stillen Abweichungen.
-      Gegenmittel sind der Tabellentest je `oneof`-Fall, ein Review-Punkt in der PR-Vorlage und der
-      Fingerprint-Vergleich (AP-3.6).
-    - Während eines Updates antworten neue Funktionen mit 503.
-- **Abgrenzung:** Probes melden keine Befehlsversion, weil sie keine Raft-Befehle anwenden. Ihre Kompatibilität regelt
-  der Probe-Vertrag (P5).
-- **Folgearbeiten:**
-    - Betriebsdoku „Update eines Clusters“ (AP-2.6).
-    - PR-Vorlage mit Prüfpunkt „Apply geändert → Mindestversion“.
-    - Binary-Upgrade-Test in der Release-Pipeline.
-    - Systemalert bei gemischten Versionen (AP-3.6).
-    - Optional ein Admin-Schalter, der das Anheben zurückhält (Option C).
+- **Positive:**
+    - Rolling updates without stopping old nodes.
+    - New functions are enabled automatically as soon as all voters are updated.
+    - Downgrades and skipped minor versions are caught at startup with a clear message, instead of only in the FSM.
+    - A clear boundary for when contract migrations are allowed.
+- **Negative / risks:**
+    - After the level has been raised, a rollback is possible only via a backup. This must be clearly stated in the
+      operations documentation.
+    - Discipline with every change to `Apply`: a forgotten new minimum version again leads to silent divergence.
+      Countermeasures are the table test per `oneof` case, a review point in the PR template and the fingerprint comparison
+      (AP-3.6).
+    - During an update, new functions respond with 503.
+- **Scope:** Probes do not report a command version, because they do not apply Raft commands. Their compatibility is governed
+  by the probe contract (P5).
+- **Follow-up work:**
+    - Operations documentation “Updating a cluster” (AP-2.6).
+    - PR template with a checkpoint “Apply changed → minimum version”.
+    - Binary upgrade test in the release pipeline.
+    - System alert for mixed versions (AP-3.6).
+    - Optionally an admin switch that holds back the raise (Option C).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung         |
+| Date       | Status   | By       | Note              |
 |------------|----------|----------|-------------------|
 | 2026-10-23 | Proposed | Claude   |                   |
-| 2026-10-23 | Accepted | Projektinhaber | im Chat bestätigt |
+| 2026-10-23 | Accepted | Project owner | confirmed in chat |

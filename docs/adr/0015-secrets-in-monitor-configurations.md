@@ -1,123 +1,119 @@
-# ADR 0015: Geheimnisse in Monitor-Konfigurationen
+# ADR 0015: Secrets in Monitor Configurations
 
 |                 |                                                                                      |
 |-----------------|--------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                             |
-| **Datum**       | 2026-10-21                                                                           |
-| **Entscheider** | Projektinhaber                                                                             |
-| **Bezug**       | FA-SEC-SEC, NFA-SEC-02, FA-API-06, FA-MON-*, FA-PRB-01, ADR 0004, ADR 0011, ADR 0014 |
+| **Date**        | 2026-10-21                                                                           |
+| **Decider**     | Project owner                                                                             |
+| **References**  | FA-SEC-SEC, NFA-SEC-02, FA-API-06, FA-MON-*, FA-PRB-01, ADR 0004, ADR 0011, ADR 0014 |
 
-## Kontext
+## Context
 
-Bei der Umsetzung des Frontends (AP-1.14) fiel auf: Zugangsdaten in Monitor-Konfigurationen werden weder verschlüsselt
-noch maskiert.
+During the implementation of the frontend (AP-1.14) it became apparent that credentials in monitor configurations are
+neither encrypted nor masked.
 
-- Der HTTP-Checker kennt `auth.password` und `auth.token` (im Typ-Schema als `writeOnly` markiert) und frei wählbare
-  `headers`, in denen typischerweise `Authorization`, `X-Api-Key` o. Ä. stehen.
-- Die Konfiguration liegt als JSON im Raft-Log, in `state.db`, in jedem Snapshot und künftig in jedem Export im
-  Klartext.
-- `GET /monitors`, `GET /monitors/{id}` und das Klonen liefern sie unverändert aus – an **alle** Rollen des Mandanten,
-  auch `tenant-viewer`.
-- FA-SEC-SEC und ADR 0011 zählen nur Kanal-URLs, Webhook-Header und Signaturschlüssel auf; für Monitore gibt es keine
-  Regel. Mit den Typen aus P6 (SMTP/IMAP, Datenbanken, MQTT) kommen weitere Passwörter hinzu.
+- The HTTP checker knows `auth.password` and `auth.token` (marked as `writeOnly` in the type schema) and freely selectable
+  `headers`, which typically contain `Authorization`, `X-Api-Key` or similar.
+- The configuration is stored as JSON in the Raft log, in `state.db`, in every snapshot and, in the future, in every export,
+  in plaintext.
+- `GET /monitors`, `GET /monitors/{id}` and cloning return them unchanged – to **all** roles of the tenant, including
+  `tenant-viewer`.
+- FA-SEC-SEC and ADR 0011 list only channel URLs, webhook headers and signing keys; for monitors there is no rule. With the
+  types from P6 (SMTP/IMAP, databases, MQTT), further passwords are added.
 
-Randbedingungen:
+Boundary conditions:
 
-- Jeder Voter führt Checks aus und braucht den Klartext zur Laufzeit; alle Voter haben denselben KEK und die DEKs (ADR
-  0011).
-- Die FSM bleibt deterministisch und kennt keinen Klartext (wie bei Kanälen, ADR 0014).
-- Die Konfiguration ist typabhängig und wird über das JSON-Schema des Typs beschrieben (FA-API-06); die UI erzeugt ihre
-  Formulare daraus.
-- Probes (P5) erhalten Konfigurationen über mTLS (ADR 0006).
+- Every voter runs checks and needs the plaintext at runtime; all voters have the same KEK and the DEKs (ADR 0011).
+- The FSM remains deterministic and knows no plaintext (as with channels, ADR 0014).
+- The configuration is type-dependent and is described via the JSON schema of the type (FA-API-06); the UI generates its
+  forms from it.
+- Probes (P5) receive configurations via mTLS (ADR 0006).
 
-## Optionen
+## Options
 
-### Option A: Feldweise Verschlüsselung, gesteuert über das Typ-Schema
+### Option A: Field-wise encryption, controlled via the type schema
 
-Jedes Feld, das im Schema des Typs als `writeOnly: true` markiert ist, gilt als Geheimnis. Die API zieht diese Werte vor
-dem Raft-Vorschlag aus der Konfiguration heraus, verschlüsselt sie einzeln (ADR 0011, AAD
-`monitors/<id>/config<JSON-Pointer>`) und legt sie in einer eigenen Map `secrets` (JSON-Pointer → Chiffrat) ab. In
-`config` bleibt nur der Platzhalter `***`.
+Every field that is marked as `writeOnly: true` in the schema of the type counts as a secret. The API extracts these values
+from the configuration before the Raft proposal, encrypts them individually (ADR 0011, AAD
+`monitors/<id>/config<JSON-Pointer>`) and stores them in a separate map `secrets` (JSON pointer → ciphertext). Only the
+placeholder `***` remains in `config`.
 
-- Vorteile: Funktioniert für alle heutigen und künftigen Typen, indem das Schema Felder markiert. Nicht geheime Felder
-  bleiben lesbar (Anzeige des Ziels, Filter, Suche). Gleiches Muster wie bei Kanälen (verschlüsselt + maskiert +
-  „Maske = unverändert lassen“).
-- Nachteile: Etwas Code für das Zerlegen/Zusammensetzen über JSON-Pointer. Geheimnisse in nicht markierten Feldern (z.
-  B. Token in der Query der URL) sind nicht erfasst.
+- Pros: Works for all current and future types, because the schema marks fields. Non-secret fields remain readable (display
+  of the target, filters, search). Same pattern as for channels (encrypted + masked + “Keep” / “Replace”).
+- Cons: Some code for decomposing/reassembling via JSON pointers. Secrets in unmarked fields (e.g., a token in the URL query)
+  are not covered.
 
-### Option B: Ganze Konfiguration verschlüsseln
+### Option B: Encrypt the whole configuration
 
-`config` wird als Ganzes ein Chiffrat; die API entschlüsselt für jede Antwort und maskiert dann doch wieder nach Schema.
+`config` becomes a single ciphertext as a whole; the API decrypts for every response and then masks again according to the
+schema.
 
-- Vorteile: Auch Geheimnisse in nicht markierten Feldern sind at rest geschützt.
-- Nachteile: Jede Liste erfordert Entschlüsselung aller Monitore. Ziel-Anzeige, Suche und künftige SQL-Filter auf die
-  Konfiguration gehen nicht ohne Entschlüsselung. Die Maskierung in der API braucht trotzdem die Schema-Markierung.
-  Größere Änderung an Store und Migration.
+- Pros: Secrets in unmarked fields are also protected at rest.
+- Cons: Every list requires decryption of all monitors. Target display, search and future SQL filters on the configuration
+  are not possible without decryption. Masking in the API still needs the schema marking. Larger change to store and
+  migration.
 
-### Option C: Nur maskieren, nicht verschlüsseln
+### Option C: Mask only, do not encrypt
 
-- Vorteile: Klein.
-- Nachteile: Verfehlt FA-SEC-SEC (Raft-Log, Snapshots, Exporte, gestohlene Volumes bleiben im Klartext). Nicht
-  konsistent mit Kanälen.
+- Pros: Small.
+- Cons: Misses FA-SEC-SEC (Raft log, snapshots, exports, stolen volumes remain in plaintext). Not consistent with channels.
 
-### Option D: Konfiguration nur für `tenant-editor` und höher ausliefern
+### Option D: Deliver the configuration only to `tenant-editor` and higher
 
-- Nachteile: Löst weder den Schutz at rest noch die Anzeige für Editoren (die sollen Passwörter auch nicht zurücklesen
-  können).
+- Cons: Solves neither protection at rest nor display for editors (who should not be able to read passwords back either).
 
-## Entscheidung
+## Decision
 
-**Option A**, ergänzt um zwei Festlegungen zu nicht markierten Feldern:
+**Option A**, supplemented by two decisions on unmarked fields:
 
-1. **Kennzeichnung:** Geheim ist jedes Feld, das im Typ-Schema `writeOnly: true` trägt – auch innerhalb von
-   `additionalProperties` (Map-Werte) und `items` (Array-Elemente). Der HTTP-Checker markiert zusätzlich **alle
-   Header-Werte** als `writeOnly`, weil dort üblicherweise Zugangsdaten stehen (wie bei Webhook-Headern, ADR 0014). Ein
-   Plugin-Test prüft, dass jeder Typ mit Feldern namens `password`, `token`, `secret`, `apiKey` diese markiert.
-2. **URLs mit Zugangsdaten:** Ein `userinfo`-Teil mit Passwort (`https://user:pass@host`) wird bei der Validierung mit
-   422 abgelehnt und auf das `auth`-Objekt verwiesen. Tokens in Query-Parametern lassen sich nicht zuverlässig erkennen;
-   die UI weist beim URL-Feld darauf hin (dokumentierte Grenze).
-3. **Speicherung:** `MonitorDocument` erhält `secrets map[string]string` (JSON-Pointer → Chiffrat `v1|key_id|…`, AAD
-   `monitors/<monitor-id>/config<pointer>`). Spalte `monitors.secrets_json` in `state.db` (Migration). In `config` steht
-   an diesen Stellen der Platzhalter `***`. Die FSM lehnt Dokumente ab, deren `secrets` Werte ohne Chiffrat-Präfix
-   enthalten (wie bei Kanälen); das Herauslösen geschieht in der API vor dem Vorschlag, der Klartext erreicht das
-   Raft-Log nicht.
-4. **API-Semantik (wie Kanäle):** Antworten enthalten an geheimen Stellen `***`. Bei `PUT` bedeutet ein fehlendes Feld
-   oder der Wert `***` „gespeichertes Geheimnis behalten“, sofern Typ und Pfad gleich bleiben; ein anderer Wert ersetzt
-   es; Typwechsel verwirft alle Geheimnisse. Ein leerer String löscht das Feld. Beim Klonen werden die Geheimnisse
-   entschlüsselt und mit der AAD der neuen ID neu verschlüsselt.
-5. **Laufzeit:** Scheduler und On-Demand-Test erhalten die zusammengesetzte Konfiguration über eine Funktion im Paket
-   der API/Secrets-Schicht (`ResolveConfig(monitor) (json.RawMessage, error)`), die entschlüsselt und an den Pointern
-   einsetzt. Der Klartext lebt nur im Speicher während des Checks; Checker-Meldungen und Logs geben ihn nicht aus
-   (Test). Probes (P5) erhalten die aufgelöste Konfiguration vom Voter über mTLS und speichern sie nicht.
-6. **Bestand:** Ein einmaliger Leader-Job beim Start schreibt Monitore mit Klartext-Geheimnissen über normale
-   `PutEntity`-Befehle in das neue Format um (idempotent). Ältere Raft-Log-Einträge und Snapshots enthalten den
-   Klartext, bis sie kompaktiert sind; die Release-Notes empfehlen, betroffene Zugangsdaten danach zu rotieren.
-7. **Rotation:** Monitor-Geheimnisse werden vom Neuverschlüsselungs-Job bei DEK-Rotation (ADR 0011) mit erfasst.
-8. **Pflichtenheft:** FA-SEC-SEC wird um „Zugangsdaten in Monitor-Konfigurationen (Felder mit `writeOnly` im
-   Typ-Schema)“ ergänzt; FA-API-06 um die Maskierungs- und Behalten-Semantik.
+1. **Marking:** A field is secret if it carries `writeOnly: true` in the type schema – also within `additionalProperties`
+   (map values) and `items` (array elements). The HTTP checker additionally marks **all header values** as `writeOnly`,
+   because credentials usually appear there (as with webhook headers, ADR 0014). A plugin test checks that every type with
+   fields named `password`, `token`, `secret`, `apiKey` marks them.
+2. **URLs with credentials:** A `userinfo` part with a password (`https://user:pass@host`) is rejected during validation with
+   422 and refers to the `auth` object. Tokens in query parameters cannot be reliably detected; the UI points this out in the
+   URL field (documented limit).
+3. **Storage:** `MonitorDocument` receives `secrets map[string]string` (JSON pointer → ciphertext `v1|key_id|…`, AAD
+   `monitors/<monitor-id>/config<pointer>`). Column `monitors.secrets_json` in `state.db` (migration). In `config`, the
+   placeholder `***` stands at these positions. The FSM rejects documents whose `secrets` contain values without a
+   ciphertext prefix (as with channels); the extraction takes place in the API before the proposal, so the plaintext never
+   reaches the Raft log.
+4. **API semantics (as with channels):** Responses contain `***` at secret positions. On `PUT`, a missing field or the value
+   `***` means “keep the stored secret”, provided type and path remain the same; another value replaces it; a change of type
+   discards all secrets. An empty string deletes the field. When cloning, the secrets are decrypted and re-encrypted with the
+   AAD of the new ID.
+5. **Runtime:** The scheduler and the on-demand test receive the assembled configuration via a function in the package of the
+   API/secrets layer (`ResolveConfig(monitor) (json.RawMessage, error)`), which decrypts and inserts the values at the
+   pointers. The plaintext lives only in memory during the check; checker messages and logs do not output it (test). Probes
+   (P5) receive the resolved configuration from the voter via mTLS and do not store it.
+6. **Existing data:** A one-time leader job at startup rewrites monitors with plaintext secrets into the new format via
+   normal `PutEntity` commands (idempotent). Older Raft log entries and snapshots contain the plaintext until they are
+   compacted; the release notes recommend rotating the affected credentials afterwards.
+7. **Rotation:** Monitor secrets are included by the re-encryption job during DEK rotation (ADR 0011).
+8. **Requirements specification:** FA-SEC-SEC is supplemented with “Credentials in monitor configurations (fields with
+   `writeOnly` in the type schema)”; FA-API-06 with the masking and keep semantics.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Zugangsdaten von Checks sind at rest verschlüsselt und werden keiner Rolle mehr angezeigt; ein Mechanismus
-  für alle künftigen Typen; Verhalten konsistent mit Benachrichtigungskanälen und damit in der UI gleich bedienbar.
-- Negativ / Risiken: Jeder Check-Lauf mit Geheimnissen kostet eine AES-GCM-Entschlüsselung (vernachlässigbar; bei Bedarf
-  Cache je Monitor-Revision im Speicher). Schema-Pflege wird sicherheitsrelevant: ein nicht markiertes Feld bleibt
-  Klartext (abgefedert durch den Plugin-Test). Geheimnisse in URL-Query-Parametern bleiben ungeschützt. Altbestand im
-  Raft-Log bis zur Kompaktierung.
-- Folgearbeiten (nach Annahme, als eigenes Arbeitspaket in P1 vor AP-1.15):
-    - Backend: Schema-Walker (Pointer der `writeOnly`-Felder), Herauslösen/Einsetzen, `secrets` in `MonitorDocument` +
-      Migration, FSM-Prüfung, PUT/Clone-Semantik, `ResolveConfig` in Scheduler und Test-Endpunkt, Bestandsmigration,
-      Tests (Isolation, kein Klartext in Antworten/Logs/Raft-Log, Behalten/Ersetzen/Löschen, Typwechsel, Klonen).
-      Sicherheitscode → Hauptagent.
-    - HTTP-Checker: Header-Werte als `writeOnly`, Ablehnung von `userinfo` mit Passwort.
-    - OpenAPI: Beschreibung der Maskierung bei `MonitorInput.config`/`Monitor.config`.
-    - Frontend: Monitor-Editor behandelt `***` wie der Kanal-Editor („Ersetzen“-Aktion, unverändert = weglassen), auch
-      für Map-Werte (Header).
-    - Pflichtenheft FA-SEC-SEC, FA-API-06; Hinweis in den Release-Notes.
+- Positive: Check credentials are encrypted at rest and are no longer shown to any role; one mechanism for all future types;
+  behavior consistent with notification channels and therefore operated the same way in the UI.
+- Negative / risks: Every check run with secrets costs one AES-GCM decryption (negligible; if needed, cache per monitor
+  revision in memory). Schema maintenance becomes security-relevant: an unmarked field remains plaintext (mitigated by the
+  plugin test). Secrets in URL query parameters remain unprotected. Legacy data in the Raft log remains until compaction.
+- Follow-up work (after acceptance, as a separate work package in P1 before AP-1.15):
+    - Backend: schema walker (pointers of the `writeOnly` fields), extraction/insertion, `secrets` in `MonitorDocument` +
+      migration, FSM check, PUT/clone semantics, `ResolveConfig` in the scheduler and test endpoint, data migration,
+      tests (isolation, no plaintext in responses/logs/Raft log, keep/replace/delete, type change, cloning).
+      Security code → main agent.
+    - HTTP checker: header values as `writeOnly`, rejection of `userinfo` with password.
+    - OpenAPI: description of the masking for `MonitorInput.config`/`Monitor.config`.
+    - Frontend: monitor editor treats `***` like the channel editor (“Replace” action, unchanged = omit), also for map values
+      (headers).
+    - Requirements specification FA-SEC-SEC, FA-API-06; note in the release notes.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung         |
+| Date       | Status   | By       | Note              |
 |------------|----------|----------|-------------------|
 | 2026-10-21 | Proposed | Claude   |                   |
-| 2026-10-22 | Accepted | Projektinhaber | im Chat bestätigt |
+| 2026-10-22 | Accepted | Project owner | confirmed in chat |

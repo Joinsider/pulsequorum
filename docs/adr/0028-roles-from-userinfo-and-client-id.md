@@ -1,120 +1,100 @@
-# ADR 0028: Rollen aus `/userinfo` und `client_id` als Ersatz für `azp`
+# ADR 0028: Roles from `/userinfo` and `client_id` as a replacement for `azp`
 
 |                 |                                                       |
 |-----------------|-------------------------------------------------------|
 | **Status**      | Accepted                                              |
-| **Datum**       | 2026-11-17                                            |
-| **Entscheider** | Projektinhaber                                              |
-| **Bezug**       | ADR 0027, FA-AUTH-05..07, FA-AUTH-09, PF-31, RFC 9068 |
+| **Date**        | 2026-11-17                                            |
+| **Decider**     | Project owner                                         |
+| **References**  | ADR 0027, FA-AUTH-05..07, FA-AUTH-09, PF-31, RFC 9068 |
 
-## Kontext
+## Context
 
-ADR 0027 setzt voraus, dass jeder OIDC-Anbieter Rollen oder Gruppen in das Access-Token schreibt und dass das Token ein
-`azp` trägt. Die Tests gegen echte Anbieter (Keycloak 26.8.2, PocketID v2.19.3) zeigen, dass das nicht für alle gilt.
+ADR 0027 assumes that every OIDC provider writes roles or groups into the access token and that the token carries an `azp`. The tests against real providers (Keycloak 26.8.2, PocketID v2.19.3) show that this does not hold for everyone.
 
-Was PocketID v2.19.3 tatsächlich tut (Quelle: Quelltext, Tag v2.19.3 und Fork `pocket-id/fosite` v1.4.3):
+What PocketID v2.19.3 actually does (source: source code, tag v2.19.3 and fork `pocket-id/fosite` v1.4.3):
 
-- **Format:** Access-Tokens sind JWTs nach RFC 9068 (`typ: at+jwt`, RS256).
-- **Claims:** Das Token enthält `iss`, `sub`, `aud` (Client-ID und APP_URL), `client_id`, `exp`, `iat`, `jti`, `scope`
-  und `scp`.
-- **Kein `azp`:** Stattdessen setzt PocketID `client_id`, den Claim, den RFC 9068 dafür vorsieht.
-- **Keine Gruppen und keine eigenen Claims im Access-Token:** `groups` steht nur im ID-Token und unter `/userinfo`.
-- **Gruppen-Beschränkung:** Ein Client lässt sich auf Gruppen beschränken („Allowed user groups“). PocketID prüft das
-  bei der Ausgabe des Tokens.
+- **Format:** Access tokens are JWTs according to RFC 9068 (`typ: at+jwt`, RS256).
+- **Claims:** The token contains `iss`, `sub`, `aud` (client ID and APP_URL), `client_id`, `exp`, `iat`, `jti`, `scope` and `scp`.
+- **No `azp`:** Instead, PocketID sets `client_id`, the claim that RFC 9068 provides for this purpose.
+- **No groups and no custom claims in the access token:** `groups` appears only in the ID token and under `/userinfo`.
+- **Group restriction:** A client can be restricted to groups ("Allowed user groups"). PocketID checks this when issuing the token.
 
-Folgen für ADR 0027:
+Consequences for ADR 0027:
 
-- Mit dem Standard `OIDC_REQUIRE_AZP=true` wird jedes PocketID-Token abgelehnt. Mit `false` wird gar kein Client
-  geprüft.
-- Das Profil `generic` findet keinen Rollen-Claim. Jeder Nutzer bekommt deshalb 403.
+- With the default `OIDC_REQUIRE_AZP=true`, every PocketID token is rejected. With `false`, no client is checked at all.
+- The profile `generic` finds no role claim. Every user therefore gets 403.
 
-Zitadel v4.20.3 setzt bei Machine- und SPA-Tokens ebenfalls nur `client_id` und kein `azp` (gemessen im Test unter
-`deploy/oidc-dev/zitadel`). Andere verbreitete Anbieter verhalten sich ähnlich. Rollen nur im ID-Token oder unter
-`/userinfo` sind häufig.
+Zitadel v4.20.3 likewise sets only `client_id` and no `azp` for machine and SPA tokens (measured in the test under `deploy/oidc-dev/zitadel`). Other common providers behave similarly. Roles only in the ID token or under `/userinfo` are common.
 
-## Optionen
+## Options
 
-### Frage 1: `client_id` (RFC 9068)
+### Question 1: `client_id` (RFC 9068)
 
-**Option 1A:** `client_id` wird wie `azp` behandelt. Fehlt `azp`, muss `client_id` in `OIDC_CLIENT_IDS` stehen. Sind
-beide vorhanden und verschieden, wird das Token abgelehnt.
+**Option 1A:** `client_id` is treated like `azp`. If `azp` is missing, `client_id` must be in `OIDC_CLIENT_IDS`. If both are present and differ, the token is rejected.
 
-- Vorteile: Entspricht dem Standard für JWT-Access-Tokens. Die Prüfung des Clients bleibt für PocketID und andere
-  Anbieter nach RFC 9068 erhalten.
-- Nachteile: keine.
+- Pros: Corresponds to the standard for JWT access tokens. The client check remains intact for PocketID and other providers according to RFC 9068.
+- Cons: None.
 
-**Option 1B:** keine Änderung. PocketID läuft dann nur mit `OIDC_REQUIRE_AZP=false`, also ganz ohne Prüfung des Clients.
+**Option 1B:** no change. PocketID would then run only with `OIDC_REQUIRE_AZP=false`, i.e. without any client check at all.
 
-### Frage 2: Rollen, wenn das Access-Token keine enthält
+### Question 2: Roles when the access token contains none
 
-**Option 2A: Rollen aus `/userinfo` (`OIDC_ROLES_SOURCE=userinfo`, opt-in).**
+**Option 2A: Roles from `/userinfo` (`OIDC_ROLES_SOURCE=userinfo`, opt-in).**
 
-- **Ablauf:** Das Token wird wie bisher geprüft. Danach ruft der Voter mit diesem Token den `userinfo_endpoint` aus der
-  Discovery auf und liest den Rollen-Claim, z.B. `groups`.
-- **Cache:** Das Ergebnis wird je Token-Hash bis `exp` zwischengespeichert, im Speicher und mit Größenbegrenzung. Pro
-  Token gibt es also höchstens einen Aufruf je Voter.
-- **Prüfung:** Das `sub` der Antwort muss dem `sub` des Tokens entsprechen.
-- **Ausfall:** Ist der IdP nicht erreichbar und das Token nicht im Cache, folgt `503`.
-- Vorteile: Funktioniert mit jedem Anbieter, der Gruppen nur unter `/userinfo` liefert. Rollen bleiben feingranular. Den
-  Anzeigenamen gibt es dabei gleich mit.
-- Nachteile: Bei jedem neuen Token läuft ein Aufruf beim IdP im Anfragepfad. Damit weicht der Modus von „kein Aufruf pro
-  Anfrage“ ab, wenn auch nur pro Token. FA-AUTH-07 gilt nur noch eingeschränkt: Tokens, die schon im Cache sind, laufen
-  weiter, neue Tokens während eines Ausfalls nicht. Neue Tokens kann der IdP in dieser Zeit aber ohnehin nicht
-  ausstellen. Ausnahme ist ein Token, das kurz vor dem Ausfall ausgestellt wurde. Etwas mehr Code.
+- **Flow:** The token is verified as before. Afterwards the voter calls the `userinfo_endpoint` from the discovery with this token and reads the role claim, e.g. `groups`.
+- **Cache:** The result is cached per token hash until `exp`, in memory and with a size limit. Per token there is therefore at most one call per voter.
+- **Check:** The `sub` of the response must match the `sub` of the token.
+- **Failure:** If the IdP is unreachable and the token is not in the cache, `503` follows.
+- Pros: Works with every provider that supplies groups only under `/userinfo`. Roles remain fine-grained. The display name comes along with it.
+- Cons: With every new token, a call to the IdP sits in the request path. The mode thus deviates from "no call per request", although only per token. FA-AUTH-07 applies only in a limited way: tokens already in the cache keep working, new tokens during an outage do not. However, the IdP cannot issue new tokens during that time either. The exception is a token issued shortly before the outage. Somewhat more code.
 
-**Option 2B: feste Rolle (`OIDC_DEFAULT_ROLE`).**
+**Option 2B: fixed role (`OIDC_DEFAULT_ROLE`).**
 
-- **Ablauf:** Fehlt der Rollen-Claim, bekommt jedes gültige Token dieses Clients die konfigurierte Rolle. Wer überhaupt
-  hinein darf, regelt der IdP, bei PocketID über „Allowed user groups“.
-- Vorteile: Kein Aufruf zur Laufzeit, sehr einfach, und FA-AUTH-07 gilt voll.
-- Nachteile: Alle Nutzer haben dieselbe Rolle. Für mehrere Rollen bräuchte es mehrere Clients, die die SPA nicht
-  unterstützt. Ein Fehler in der Gruppen-Beschränkung beim IdP öffnet den Zugang mit dieser Rolle.
+- **Flow:** If the role claim is missing, every valid token of this client gets the configured role. Who may get in at all is decided by the IdP, with PocketID via "Allowed user groups".
+- Pros: No call at runtime, very simple, and FA-AUTH-07 applies fully.
+- Cons: All users have the same role. For several roles, several clients would be needed, which the SPA does not support. An error in the group restriction at the IdP opens access with this role.
 
-**Option 2C: Rollen im Cluster vergeben.**
+**Option 2C: assign roles in the cluster.**
 
-- **Ablauf:** Rollen werden je `sub` im Raft-Zustand gepflegt. Ein Admin vergibt sie in der UI.
-- Vorteile: Unabhängig vom IdP.
-- Nachteile: Neue Nutzerverwaltung neben dem IdP. Widerspricht Option 4A aus ADR 0027. Deutlich mehr Aufwand, und die
-  Frage, wie der erste Admin entsteht, stellt sich erneut.
+- **Flow:** Roles are maintained per `sub` in the Raft state. An admin assigns them in the UI.
+- Pros: Independent of the IdP.
+- Cons: New user management alongside the IdP. Contradicts option 4A from ADR 0027. Considerably more effort, and the question of how the first admin comes into being arises again.
 
-## Entscheidung
+## Decision
 
-Vorschlag: **1A und 2A, zusätzlich 2B als einfache Alternative.**
+Proposal: **1A and 2A, additionally 2B as a simple alternative.**
 
-- **Rollenquelle:** `OIDC_ROLES_SOURCE` mit `access_token` (Standard, Verhalten wie bisher) oder `userinfo`.
-- **Feste Rolle:** `OIDC_DEFAULT_ROLE` ist optional und greift nur, wenn die gewählte Quelle keine gültige Rolle
-  liefert. `platform-admin` ist als feste Rolle **nicht** erlaubt.
-- **Begründung:** Mit 2A funktioniert PocketID mit echten Rollen. Mit 2B kann ein einzelner Betreiber ohne Gruppenpflege
-  starten. 1A ist der Standard nach RFC 9068 und schwächt nichts ab.
+- **Role source:** `OIDC_ROLES_SOURCE` with `access_token` (default, behavior as before) or `userinfo`.
+- **Fixed role:** `OIDC_DEFAULT_ROLE` is optional and applies only if the chosen source delivers no valid role. `platform-admin` is **not** allowed as a fixed role.
+- **Rationale:** With 2A, PocketID works with real roles. With 2B, a single operator can start without group maintenance. 1A is the standard according to RFC 9068 and weakens nothing.
 
-**Details zu 2A:**
+**Details for 2A:**
 
-- `userinfo_endpoint` kommt aus der Discovery, die schon den Issuer prüft. Es gelten dieselben Regeln wie für JWKS: nur
-  HTTPS (außer bei `OIDC_INSECURE_HTTP`), keine Weiterleitungen, Antworten höchstens 64 KiB, Timeout 5 s.
-- Den Aufruf gibt es erst nach vollständiger Prüfung des Tokens. Ungültige Tokens erzeugen also keinen Aufruf beim IdP.
-- Gleichzeitige Anfragen mit demselben Token teilen sich einen Aufruf. Der Cache hält höchstens 10 000 Einträge.
-- Weicht `sub` ab, wird das Token abgelehnt.
-- `401` und `403` von `/userinfo` führen zu `401`. Netzwerkfehler führen zu `503`.
-- Die Zahl der `userinfo`-Aufrufe und der Fehlschläge wird als Metrik gezählt.
+- `userinfo_endpoint` comes from the discovery, which already checks the issuer. The same rules apply as for JWKS: HTTPS only (except with `OIDC_INSECURE_HTTP`), no redirects, responses at most 64 KiB, timeout 5 s.
+- The call happens only after the token has been fully verified. Invalid tokens therefore produce no call to the IdP.
+- Concurrent requests with the same token share one call. The cache holds at most 10,000 entries.
+- If `sub` differs, the token is rejected.
+- `401` and `403` from `/userinfo` lead to `401`. Network errors lead to `503`.
+- The number of `userinfo` calls and failures is counted as a metric.
 
-**Gilt nur für das Profil `generic`.** Bei Zitadel bleiben die Rollen im Access-Token, das ändert sich nicht.
+**Applies only to profile `generic`.** With Zitadel the roles remain in the access token; this does not change.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - PocketID und ähnliche Anbieter sind nutzbar.
-    - Die Prüfung des Clients bleibt auch für Anbieter nach RFC 9068 erhalten.
-- **Negativ / Risiken:**
-    - Mit `userinfo` hängt die erste Anfrage mit jedem neuen Token am IdP.
-    - Die feste Rolle verlagert die Zugangskontrolle ganz zum IdP. Das muss die Doku deutlich sagen.
-- **Folgearbeiten:**
-    - Doku `docs/operations/oidc.md` mit einem PocketID-Abschnitt, der gegen eine echte Instanz geprüft ist.
-    - Claim-Fixture aus PocketID.
-    - Den Anzeigenamen in der SPA aus dem ID-Token zeigen statt `sub` (Befund aus dem Keycloak-Test).
+- **Positive:**
+    - PocketID and similar providers are usable.
+    - The client check remains intact for providers according to RFC 9068.
+- **Negative / risks:**
+    - With `userinfo`, the first request with every new token depends on the IdP.
+    - The fixed role shifts access control entirely to the IdP. The documentation must say this clearly.
+- **Follow-up work:**
+    - Documentation `docs/operations/oidc.md` with a PocketID section that is verified against a real instance.
+    - Claim fixture from PocketID.
+    - Show the display name in the SPA from the ID token instead of `sub` (finding from the Keycloak test).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                           |
-|------------|----------|----------|---------------------------------------------------------------------|
-| 2026-11-17 | Proposed | Claude   | Befund aus dem Test gegen PocketID v2.19.3 und Keycloak 26.8.2      |
-| 2026-11-17 | Accepted | Projektinhaber | im Chat angenommen („Ja ADR 28 annehmen“), eingetragen durch Claude |
+| Date       | Status   | By             | Note                                                                 |
+|------------|----------|----------------|----------------------------------------------------------------------|
+| 2026-11-17 | Proposed | Claude         | finding from the test against PocketID v2.19.3 and Keycloak 26.8.2   |
+| 2026-11-17 | Accepted | Project owner  | accepted in the chat ("Yes, accept ADR 28"), entered by Claude       |

@@ -1,133 +1,130 @@
-# ADR 0017: Zuweisung von Monitoren an Nodes, Node-Register und Node-Gesundheit
+# ADR 0017: Assignment of Monitors to Nodes, Node Registry and Node Health
 
 |                 |                                                                             |
 |-----------------|-----------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                    |
-| **Datum**       | 2026-10-23                                                                  |
-| **Entscheider** | Projektinhaber                                                                    |
-| **Bezug**       | FA-SCH-01/02/06, FA-CHK-31, FA-CLU-07/12, E1, E11, ADR 0005, ADR 0012 A3/A9 |
+| **Date**        | 2026-10-23                                                                  |
+| **Decider**     | Project owner                                                                    |
+| **References**  | FA-SCH-01/02/06, FA-CHK-31, FA-CLU-07/12, E1, E11, ADR 0005, ADR 0012 A3/A9 |
 
-## Kontext
+## Context
 
-Seit AP-2.2 gibt es Cluster mit mehreren Votern, aber jeder Voter prüft jeden Monitor (`Reconcile` ignoriert
-`assignment`). AP-2.5 soll die Modi aus E1 umsetzen:
+Since AP-2.2 there are clusters with several voters, but every voter checks every monitor (`Reconcile` ignores
+`assignment`). AP-2.5 is to implement the modes from E1:
 
-- `all`: alle fähigen Nodes,
-- `count: k`: k Nodes per Consistent Hashing über die **gesunden, fähigen** Nodes; fällt einer aus, übernimmt
-  deterministisch der nächste, innerhalb von 2 Intervallen (FA-SCH-02),
-- `nodes: [...]`: nur die genannten Nodes.
+- `all`: all capable nodes,
+- `count: k`: k nodes via consistent hashing across the **healthy, capable** nodes; if one fails, the next one takes over
+  deterministically, within 2 intervals (FA-SCH-02),
+- `nodes: [...]`: only the named nodes.
 
-Dafür fehlen zwei Dinge im replizierten Zustand:
+Two things are missing for this in the replicated state:
 
-1. **Fähigkeiten (Capabilities).** Ein Node ohne funktionierendes ICMP darf keine ICMP-Monitore bekommen (FA-CHK-31).
-   Die Fähigkeit ermittelt jeder Node beim Start selbst; die anderen Nodes kennen sie bisher nicht. Der Proto-Vertrag
-   enthält `RegisterNode`/`NodeInfo` mit `capabilities`, die FSM wendet den Befehl aber noch nicht an.
-2. **Gesundheit.** Damit `count: k` deterministisch ist, müssen alle Nodes dieselbe Menge gesunder Nodes sehen. Weicht
-   die Sicht ab, prüfen zeitweise zu viele oder zu wenige Nodes einen Monitor.
+1. **Capabilities.** A node without working ICMP must not receive ICMP monitors (FA-CHK-31). Each node determines the
+   capability itself at startup; the other nodes have not known it so far. The protocol contract contains
+   `RegisterNode`/`NodeInfo` with `capabilities`, but the FSM does not yet apply the command.
+2. **Health.** For `count: k` to be deterministic, all nodes must see the same set of healthy nodes. If the views differ,
+   too many or too few nodes check a monitor for a while.
 
-Randbedingungen: `Apply` ist deterministisch (FA-CLU-07). Ein Binary, das eine unbekannte Payload anwendet, lehnt sie
-heute mit `unsupported` ab, ein neueres Binary wendet sie an: Die Zustände würden auseinanderlaufen. Feature-Gates für
-gemischte Versionen kommen erst mit AP-2.6.
+Boundary conditions: `Apply` is deterministic (FA-CLU-07). A binary that receives an unknown payload currently rejects it
+with `unsupported`; a newer binary applies it: the states would diverge. Feature gates for mixed versions only come with
+AP-2.6.
 
-## Optionen (Gesundheit für `count: k`)
+## Options (Health for `count: k`)
 
-### Option A: Leader schreibt die Gesundheit in den Raft-Zustand
+### Option A: The leader writes health into the Raft state
 
-- Der Leader beobachtet die Follower über Raft (`FailedHeartbeatObservation`/`ResumedHeartbeatObservation`,
-  `LastContact` je Follower) und schreibt Zustandswechsel als Befehl `SetNodeHealth` ins Log. Alle Nodes berechnen die
-  Zuweisung aus demselben Zustand.
-- Vorteile: Alle Nodes haben dieselbe Sicht, die Zuweisung ist überall identisch. Wechsel sind im Log nachvollziehbar
-  (Audit, Admin-UI). Kein zusätzlicher Netzverkehr.
-- Nachteile: Gesundheit bedeutet „für den Leader erreichbar“, nicht „hat Internet“ (das ist FA-CON-04, P3). Schreibt nur
-  bei Wechseln, braucht aber Hysterese gegen Flattern. Ohne Quorum ändert sich nichts mehr – dann laufen die Checks mit
-  der letzten Zuweisung weiter, was gewollt ist.
+- The leader observes the followers via Raft (`FailedHeartbeatObservation`/`ResumedHeartbeatObservation`, `LastContact`
+  per follower) and writes state changes as a `SetNodeHealth` command into the log. All nodes compute the assignment from
+  the same state.
+- Pros: All nodes have the same view, the assignment is identical everywhere. Changes are traceable in the log (audit,
+  admin UI). No additional network traffic.
+- Cons: Health means “reachable for the leader”, not “has internet” (that is FA-CON-04, P3). Writes only on changes, but
+  needs hysteresis against flapping. Without quorum nothing changes anymore – then the checks continue with the last
+  assignment, which is intended.
 
-### Option B: Jeder Node bewertet die Peers selbst
+### Option B: Each node evaluates its peers itself
 
-- Etwa über die Aktualität der replizierten Heartbeat-Ströme oder eigene Pings.
-- Vorteile: Keine Raft-Schreibvorgänge, funktioniert ohne Quorum.
-- Nachteile: Sichten weichen bei Teil-Partitionen ab, `count: k` wird dann doppelt oder gar nicht geprüft. Nicht
-  deterministisch, schwer zu testen.
+- For example via the recency of the replicated heartbeat streams or own pings.
+- Pros: No Raft writes, works without quorum.
+- Cons: Views diverge during partial partitions, so `count: k` is then checked twice or not at all. Not deterministic, hard
+  to test.
 
-### Option C: Nur die Raft-Mitgliedschaft zählt
+### Option C: Only Raft membership counts
 
-- Vorteile: Am einfachsten.
-- Nachteile: Ein ausgefallener Voter bleibt Mitglied (FA-CLU-08: nie automatisch entfernen). Seine Monitore würden nie
-  übernommen. Verfehlt FA-SCH-02.
+- Pros: Simplest.
+- Cons: A failed voter remains a member (FA-CLU-08: never remove automatically). Its monitors would never be taken over.
+  Misses FA-SCH-02.
 
-## Entscheidung
+## Decision
 
-**Option A**, mit folgenden Festlegungen:
+**Option A**, with the following decisions:
 
-**Node-Register (Raft, Datenklasse A)**
+**Node registry (Raft, data class A)**
 
-- Neue Tabelle `nodes` in `state.db`: Node-ID, Name, Rolle, Fähigkeiten, Labels, Region, Version, `max_command_version`,
-  `healthy`, `health_changed_ms`. Teil des Snapshots.
-- `RegisterNode` wird angewendet (Upsert). Jeder Voter registriert sich nach dem Start und erneut, wenn sich seine Daten
-  ändern (Version, Fähigkeiten). Den Befehl schickt der Node selbst; als Follower leitet er ihn an den Leader weiter
-  (AP-2.3). Eine Prüfung, dass die Node-ID zum Absender passt, gibt es nicht: Weiterleiten dürfen nur Voter, und ein
-  Voter darf ohnehin jeden Befehl vorschlagen.
-- Fähigkeiten in P2: `icmp`, wenn der ICMP-Selbsttest beim Start gelingt (FA-CHK-31). Weitere (z.B. `ipv6`) kommen mit
-  ihren Checkern.
-- Entfernen eines Nodes (`RevokeNode`) löscht auch seinen Registereintrag.
+- New table `nodes` in `state.db`: node ID, name, role, capabilities, labels, region, version, `max_command_version`,
+  `healthy`, `health_changed_ms`. Part of the snapshot.
+- `RegisterNode` is applied (upsert). Each voter registers after startup and again whenever its data changes (version,
+  capabilities). The node sends the command itself; as a follower it forwards it to the leader (AP-2.3). There is no check
+  that the node ID matches the sender: only voters may forward, and a voter may propose any command anyway.
+- Capabilities in P2: `icmp`, if the ICMP self-test at startup succeeds (FA-CHK-31). Others (e.g., `ipv6`) come with their
+  checkers.
+- Removing a node (`RevokeNode`) also deletes its registry entry.
 
-**Gesundheit**
+**Health**
 
-- Neuer Befehl `SetNodeHealth{node_id, healthy}`, den nur der Leader vorschlägt, und nur bei Wechseln. Der Zeitstempel
-  kommt wie üblich aus `issued_at_ms`.
-- Ungesund: der Leader hat seit **10 s** (= 10 × `HeartbeatTimeout` im Standard) keinen erfolgreichen Kontakt zum
-  Follower. Wieder gesund: der Follower antwortet seit **10 s** ohne Unterbrechung. Die Hysterese verhindert Flattern
-  bei kurzen Aussetzern.
-- Ein neuer Leader gleicht nach der Wahl einmal ab: Er markiert sich selbst als gesund und setzt Follower, zu denen er
-  Kontakt hat bzw. keinen hat, nach denselben Fristen.
-- Ein neu registrierter Node gilt als gesund.
+- New command `SetNodeHealth{node_id, healthy}`, which only the leader proposes, and only on changes. The timestamp comes,
+  as usual, from `issued_at_ms`.
+- Unhealthy: the leader has had no successful contact with the follower for **10 s** (= 10 × `HeartbeatTimeout` by default).
+  Healthy again: the follower has responded without interruption for **10 s**. The hysteresis prevents flapping on short
+  interruptions.
+- After an election, a new leader reconciles once: it marks itself as healthy and sets followers, with which it has or
+  has no contact, according to the same deadlines.
+- A newly registered node counts as healthy.
 
-**Zuweisung (Paket `scheduler`, rein funktional und deterministisch)**
+**Assignment (package `scheduler`, purely functional and deterministic)**
 
-- Kandidaten sind die Voter aus dem Register (Probes folgen in P5), gefiltert nach der Fähigkeit, die der Monitortyp
-  verlangt (`checker.CapabilityRequirer`).
-- `all`: alle fähigen Kandidaten, unabhängig von der Gesundheit. Ein ungesunder Node prüft weiter; ob seine Ergebnisse
-  zählen, entscheidet die Konsens-Bewertung (P3).
-- `count: k`: **Rendezvous-Hashing** (Highest Random Weight) über die gesunden, fähigen Kandidaten. Gewicht = erste 8
-  Byte von SHA-256 (`monitor_id` + `\x00` + `node_id`); die k höchsten Gewichte gewinnen, bei Gleichstand entscheidet
-  die Node-ID. Gibt es weniger als k gesunde Kandidaten, prüfen alle gesunden. Rendezvous statt Ring, weil es ohne
-  virtuelle Knoten gleichmäßig verteilt und beim Ausfall eines Nodes nur dessen Monitore verschiebt.
-- `nodes: [...]`: die genannten Nodes, wenn sie fähig sind, unabhängig von der Gesundheit (der Nutzer hat sie bewusst
-  gebunden, E11).
-- Jeder Node berechnet die Zuweisung bei jedem `Reconcile` aus dem lokalen `state.db` und plant nur Monitore, die ihm
-  zugewiesen sind. Ändert sich Register oder Gesundheit, signalisiert die FSM wie bei jeder Zustandsänderung, die
-  Zuweisung wirkt also nach dem Anwenden des Eintrags (FA-SCH-06).
-- Ein Single-Voter-Cluster ohne Registereintrag (vor dem ersten `RegisterNode`) plant wie bisher alles.
+- Candidates are the voters from the registry (probes follow in P5), filtered by the capability required by the monitor
+  type (`checker.CapabilityRequirer`).
+- `all`: all capable candidates, regardless of health. An unhealthy node keeps checking; whether its results count is
+  decided by consensus evaluation (P3).
+- `count: k`: **rendezvous hashing** (highest random weight) across the healthy, capable candidates. Weight = first 8 bytes
+  of SHA-256 (`monitor_id` + `\x00` + `node_id`); the k highest weights win; in case of a tie, the node ID decides. If there
+  are fewer than k healthy candidates, all healthy nodes check. Rendezvous instead of a ring, because without virtual nodes
+  it distributes evenly and, when a node fails, moves only its monitors.
+- `nodes: [...]`: the named nodes, if they are capable, regardless of health (the user has bound them deliberately, E11).
+- Each node computes the assignment at every `Reconcile` from the local `state.db` and schedules only the monitors assigned
+  to it. If the registry or health changes, the FSM signals as with every state change, so the assignment takes effect after
+  the entry has been applied (FA-SCH-06).
+- A single-voter cluster without a registry entry (before the first `RegisterNode`) schedules everything as before.
 
-**Zeitbudget für die Übernahme (FA-SCH-02)**: Erkennung 10 s + Commit + Reconcile < 15 s, danach startet der
-übernehmende Node den Monitor mit seinem normalen Jitter innerhalb eines Intervalls. Das liegt bei jedem Intervall ≥ 20
-s innerhalb von 2 Intervallen.
+**Time budget for takeover (FA-SCH-02):** detection 10 s + commit + reconcile < 15 s, after which the taking-over node starts
+the monitor with its normal jitter within one interval. For every interval ≥ 20 s, this lies within 2 intervals.
 
-**Befehlsversion**: `RegisterNode` und `SetNodeHealth` tragen `version = 2`, `CommandVersion` steigt auf 2. Ein älteres
-Binary hält beim ersten solchen Eintrag kontrolliert an (bestehendes Verhalten der FSM), statt still abzuweichen. Bis
-die Feature-Gates aus AP-2.6 da sind, müssen alle Voter auf dieselbe Version aktualisiert werden; einen Release mit
-gemischten Versionen gibt es vor 1.0 nicht.
+**Command version:** `RegisterNode` and `SetNodeHealth` carry `version = 2`; `CommandVersion` rises to 2. An older binary
+stops in a controlled manner at the first such entry (existing FSM behavior) instead of silently diverging. Until the feature
+gates from AP-2.6 are in place, all voters must be updated to the same version; there is no release with mixed versions
+before 1.0.
 
-**API**: Die Node-Liste (`GET /api/v1/cluster/nodes`) zeigt zusätzlich Fähigkeiten, Gesundheit und Version (optionale
-Felder, rückwärtskompatibel). Beim Anlegen oder Ändern eines Monitors mit `nodes: [...]` lehnt die API Node-IDs, die
-nicht im Register stehen, mit 422 ab.
+**API:** The node list (`GET /api/v1/cluster/nodes`) additionally shows capabilities, health and version (optional fields,
+backward compatible). When creating or changing a monitor with `nodes: [...]`, the API rejects node IDs that are not in the
+registry with 422.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Deterministische, überall gleiche Zuweisung; Übernahme ohne manuelles Eingreifen; ICMP-Monitore landen nur
-  auf fähigen Nodes; Gesundheitswechsel sind im Log und in der Admin-UI sichtbar.
-- Negativ / Risiken: „Gesund“ heißt in P2 nur „für den Leader erreichbar“. Ein Node mit gestörtem Internetzugang bleibt
-  gesund, bis FA-CON-04 (P3) ihn ausschließt. Schreibvorgänge im Raft-Log bei jedem Gesundheitswechsel (selten, wegen
-  Hysterese). Ein Node, der nur vom Leader getrennt ist, gilt als ungesund, obwohl er die Ziele erreicht – seine `count`
-  -Monitore wandern ab, `all`/`nodes` laufen weiter.
-- Abgrenzung: Diese ADR legt nur fest, **wer** prüft. Wie die Ergebnisse mehrerer Nodes zu einem Status werden, bleibt
-  Konsens-Bewertung (AP-3.1). Bis dahin bewertet weiter jeder Node seine eigenen Ergebnisse.
-- Folgearbeiten: Feature-Gates (AP-2.6) prüfen künftig `max_command_version` aus dem Register; Probes im Register (P5);
-  Zuweisung über Labels (P6); Systemalert bei ungesundem Node (AP-3.6).
+- Positive: Deterministic assignment that is identical everywhere; takeover without manual intervention; ICMP monitors land
+  only on capable nodes; health changes are visible in the log and in the admin UI.
+- Negative / risks: “Healthy” in P2 only means “reachable for the leader”. A node with disturbed internet access remains
+  healthy until FA-CON-04 (P3) excludes it. Writes to the Raft log on every health change (rare, due to hysteresis). A node
+  that is only cut off from the leader counts as unhealthy, although it reaches the targets – its `count` monitors migrate
+  away, `all`/`nodes` continue to run.
+- Scope: This ADR only defines **who** checks. How the results of several nodes become one status remains consensus
+  evaluation (AP-3.1). Until then, each node continues to evaluate its own results.
+- Follow-up work: feature gates (AP-2.6) will in future check `max_command_version` from the registry; probes in the registry
+  (P5); assignment via labels (P6); system alert for an unhealthy node (AP-3.6).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung         |
+| Date       | Status   | By       | Note              |
 |------------|----------|----------|-------------------|
 | 2026-10-23 | Proposed | Claude   |                   |
-| 2026-10-23 | Accepted | Projektinhaber | im Chat bestätigt |
+| 2026-10-23 | Accepted | Project owner | confirmed in chat |

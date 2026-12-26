@@ -1,264 +1,207 @@
-# ADR 0029: Mandantenverwaltung, Pläne, Limits und Auto-Provisionierung
+# ADR 0029: Tenant management, plans, limits and auto-provisioning
 
 |                 |                                                                                                     |
 |-----------------|-----------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                            |
-| **Datum**       | 2026-11-17                                                                                          |
-| **Entscheider** | Projektinhaber                                                                                            |
-| **Bezug**       | FA-TEN-01..05, NFA-SEC-02, AS-06, Konzept Kap. 12.5 und E21, ADR 0004, 0011, 0016, 0018, 0025, 0027 |
+| **Date**        | 2026-11-17                                                                                          |
+| **Decider**     | Project owner                                                                                       |
+| **References**  | FA-TEN-01..05, NFA-SEC-02, AS-06, Concept ch. 12.5 and E21, ADR 0004, 0011, 0016, 0018, 0025, 0027 |
 
-## Kontext
+## Context
 
-Mit AP-4.1 (ADR 0027) gibt es mehrere Mandanten im Profil `zitadel` mit `OIDC_TENANCY=multi`. Mandanten lassen sich aber
-noch nicht verwalten:
+With AP-4.1 (ADR 0027) there are several tenants in profile `zitadel` with `OIDC_TENANCY=multi`. However, tenants cannot be managed yet:
 
-- **FA-TEN-03:** Ein `platform-admin` legt Mandanten an, sperrt und löscht sie (mit Datenlöschung) und setzt Plan und
-  Limits. Beim ersten Login einer neuen Zitadel-Organisation wird der Mandant automatisch angelegt. Das ist abschaltbar
-  und gilt nur für `zitadel` mit `multi`.
-- **FA-TEN-04:** Limits je Plan für Monitore, kürzestes Intervall, Statusseiten, private Probes und Kanäle. Eine
-  Überschreitung ergibt `403` mit verständlicher Meldung.
+- **FA-TEN-03:** A `platform-admin` creates, suspends and deletes tenants (with data deletion) and sets plan and limits. At the first login of a new Zitadel organization, the tenant is created automatically. This can be switched off and applies only to `zitadel` with `multi`.
+- **FA-TEN-04:** Limits per plan for monitors, shortest interval, status pages, private probes and channels. Exceeding a limit results in `403` with an understandable message.
 
-Was es heute gibt:
+What exists today:
 
-- Tabelle `tenants` mit `plan`, `limits_json` und `suspended` seit der ersten Migration. Ausgewertet wird davon nur
-  `suspended` (OIDC-Verifier und WebSocket).
-- Mandanten entstehen nur über `PutEntity` (Bootstrap von `default` und `_system`). `PutEntity` prüft die Org-ID nicht
-  wie `BindTenantOrg` und überschreibt bei jedem Aufruf `created_ms`.
-- `Zitadel.Map` antwortet bei unbekannter Organisation `403` „organization is not provisioned“. `Map` läuft auf jedem
-  Node im Anfragepfad. Schreibbefehle eines Followers leitet `Node.Apply` an den Leader weiter.
-- `state.db` wird über Raft repliziert. Fast alle mandantenbezogenen Tabellen hängen per `ON DELETE CASCADE` an
-  `tenants`. `metrics.db` ist knotenlokal (ADR 0016) und hat keine Löschung je Mandant. Daten gelöschter Monitore altern
-  dort heute über die Aufbewahrung aus.
-- Statusseiten und private Probes gibt es noch nicht (P5/P6).
-- Raft behält nach einem Snapshot `TrailingLogs` = 20000 Einträge.
+- Table `tenants` with `plan`, `limits_json` and `suspended` since the first migration. Of these, only `suspended` is evaluated (OIDC verifier and WebSocket).
+- Tenants are created only via `PutEntity` (bootstrap of `default` and `_system`). `PutEntity` does not check the org ID the way `BindTenantOrg` does, and it overwrites `created_ms` on every call.
+- `Zitadel.Map` responds with `403` "organization is not provisioned" for an unknown organization. `Map` runs on every node in the request path. Write commands of a follower are forwarded by `Node.Apply` to the leader.
+- `state.db` is replicated via Raft. Almost all tenant-related tables depend on `tenants` via `ON DELETE CASCADE`. `metrics.db` is node-local (ADR 0016) and has no deletion per tenant. Data of deleted monitors ages out there today via the retention period.
+- Status pages and private probes do not exist yet (P5/P6).
+- After a snapshot, Raft keeps `TrailingLogs` = 20,000 entries.
 
-Randbedingungen: `Apply` ist deterministisch (keine Uhr, kein Zufall, kein I/O außer `state.db`). Neue Befehle brauchen
-eine Befehlsversion mit Feature-Gate (ADR 0018). Die Mandanten `_system` und `default` dürfen nie gelöscht, gesperrt
-oder umgebunden werden.
+Constraints: `Apply` is deterministic (no clock, no randomness, no I/O except `state.db`). New commands need a command version with a feature gate (ADR 0018). The tenants `_system` and `default` must never be deleted, suspended or rebound.
 
-## Optionen
+## Options
 
-### Frage 1: Wo liegen die Pläne?
+### Question 1: Where do the plans live?
 
-- **1A: im Raft-Zustand.** Pläne sind Entitäten. Ein `platform-admin` pflegt sie über API und UI.
-    - Vorteile: Auf allen Nodes gleich, damit darf das FSM Limits prüfen. Änderungen ohne Release.
-    - Nachteile: Neue Tabelle, neue Befehle, Admin-UI für Pläne.
-- **1B: fest im Code.** Wenige feste Pläne, dazu Overrides je Mandant.
-    - Vorteile: Am einfachsten.
-    - Nachteile: Ein neuer Plan braucht ein Release. Bei gemischten Versionen sehen Nodes unterschiedliche Pläne.
-- **1C: Konfigurationsdatei je Node.**
-    - Vorteile: Flexibel ohne UI.
-    - Nachteile: Nodes können auseinanderlaufen. Das FSM darf sich darauf nicht stützen, also nur API-Prüfung.
+- **1A: in the Raft state.** Plans are entities. A `platform-admin` maintains them via API and UI.
+    - Pros: The same on all nodes, so the FSM may check limits. Changes without a release.
+    - Cons: New table, new commands, admin UI for plans.
+- **1B: fixed in code.** A few fixed plans, plus overrides per tenant.
+    - Pros: Simplest.
+    - Cons: A new plan requires a release. With mixed versions, nodes see different plans.
+- **1C: configuration file per node.**
+    - Pros: Flexible without UI.
+    - Cons: Nodes can drift apart. The FSM must not rely on this, so only the API check applies.
 
-### Frage 2: Wo werden Limits durchgesetzt?
+### Question 2: Where are limits enforced?
 
-- **2A: nur in der API** vor dem Schreiben.
-    - Vorteile: Einfach, beste Fehlermeldungen.
-    - Nachteile: Parallele Anfragen über mehrere Nodes überschreiten das Limit (Zählen und Schreiben sind getrennt).
-- **2B: im FSM**, zusätzlich eine Vorprüfung in der API.
-    - Vorteile: Verbindlich auch bei parallelen Anfragen, Klonen und Massenaktionen. Deterministisch, weil Pläne im
-      Raft-Zustand liegen (1A).
-    - Nachteile: Zählen im `Apply` kostet eine Abfrage je Anlage.
+- **2A: only in the API** before writing.
+    - Pros: Simple, best error messages.
+    - Cons: Parallel requests across several nodes exceed the limit (counting and writing are separate).
+- **2B: in the FSM**, plus a pre-check in the API.
+    - Pros: Binding even with parallel requests, cloning and bulk actions. Deterministic, because plans lie in the Raft state (1A).
+    - Cons: Counting in `Apply` costs one query per creation.
 
-### Frage 3: Was passiert bei einem kleineren Plan, wenn der Bestand schon darüber liegt?
+### Question 3: What happens with a smaller plan if the existing stock is already above it?
 
-- **3A:** Bestand bleibt, Neues wird abgelehnt.
-- **3B:** Überzählige Monitore automatisch pausieren.
-- **3C:** Plan-Wechsel ablehnen, bis der Bestand passt.
+- **3A:** The existing stock remains, new items are rejected.
+- **3B:** Automatically pause excess monitors.
+- **3C:** Reject the plan change until the stock fits.
 
-### Frage 4: Auto-Provisionierung standardmäßig an oder aus?
+### Question 4: Auto-provisioning on or off by default?
 
-- **4A: aus**, Betreiber schaltet bewusst ein.
-- **4B: an**, abschaltbar.
+- **4A: off**, the operator switches it on deliberately.
+- **4B: on**, can be switched off.
 
-### Frage 5: Löschen in einem oder mehreren Schritten?
+### Question 5: Deletion in one or several steps?
 
-- **5A: ein FSM-Befehl** löscht alles in `state.db`. Jeder Node räumt `metrics.db` danach selbst auf.
-- **5B: FSM-Befehle in Stapeln** (Monitor für Monitor), Mandant zum Schluss.
-    - Nachteile: Zwischenzustände über viele Raft-Einträge, Wiederanlauf über mehrere Befehle.
+- **5A: one FSM command** deletes everything in `state.db`. Each node then cleans up `metrics.db` itself.
+- **5B: FSM commands in batches** (monitor by monitor), tenant last.
+    - Cons: Intermediate states across many Raft entries, restart across several commands.
 
-## Entscheidung
+## Decision
 
-Im Chat vorgegeben: **1A, 3A, 4A**. Vorgeschlagen: **2B, 5A**. Dazu die folgenden Regeln.
+Set in the chat: **1A, 3A, 4A**. Proposed: **2B, 5A**. In addition, the following rules.
 
-### Datenmodell
+### Data model
 
-**Neue Tabelle `plans`** in `state.db` (Migration):
+**New table `plans`** in `state.db` (migration):
 
 ```
 plans(id TEXT PRIMARY KEY, name TEXT NOT NULL, limits_json TEXT NOT NULL,
       created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL)
 ```
 
-**Limits** (`limits_json`), alle optional. Fehlt ein Feld oder ist es `null`, gilt es als unbegrenzt.
+**Limits** (`limits_json`), all optional. If a field is missing or `null`, it counts as unlimited.
 
-| Feld                 | Bedeutung                      | Durchsetzung ab         |
+| Field                | Meaning                        | Enforced from           |
 |----------------------|--------------------------------|-------------------------|
-| `maxMonitors`        | Anzahl Monitore                | AP-4.2                  |
-| `minIntervalSeconds` | kürzestes Prüfintervall        | AP-4.2                  |
-| `maxChannels`        | Anzahl Benachrichtigungskanäle | AP-4.2                  |
-| `maxStatusPages`     | Anzahl Statusseiten            | mit dem Feature (P5/P6) |
-| `maxPrivateProbes`   | Anzahl privater Probes         | mit dem Feature (P5)    |
+| `maxMonitors`        | number of monitors             | AP-4.2                  |
+| `minIntervalSeconds` | shortest check interval        | AP-4.2                  |
+| `maxChannels`        | number of notification channels | AP-4.2                 |
+| `maxStatusPages`     | number of status pages         | with the feature (P5/P6) |
+| `maxPrivateProbes`   | number of private probes       | with the feature (P5)   |
 
-- Werte sind ganze Zahlen ≥ 0 (`minIntervalSeconds` ≥ 1). Unbekannte Felder werden abgelehnt, damit Tippfehler nicht
-  still „unbegrenzt“ bedeuten.
-- **Mandanten:** `tenants.plan` verweist auf `plans.id`. `tenants.limits_json` enthält Overrides je Mandant mit
-  denselben Feldern.
-- **Wirksame Limits:** feldweise Override vor Plan. Ein Override `null` hebt das Limit für den Mandanten auf.
-- **Mitgelieferte Pläne:** Die Migration legt `default` (ohne Limits) und `system` (für `_system`) an. Beide sind nicht
-  löschbar, `system` ist auch nicht änderbar und keinem anderen Mandanten zuweisbar.
-- **Neue Spalten in `tenants`:** `source` (`admin` | `auto` | `bootstrap`) für die Höchstzahl der Auto-Provisionierung.
+- Values are integers ≥ 0 (`minIntervalSeconds` ≥ 1). Unknown fields are rejected, so that typos do not silently mean "unlimited".
+- **Tenants:** `tenants.plan` refers to `plans.id`. `tenants.limits_json` contains overrides per tenant with the same fields.
+- **Effective limits:** field-wise override before plan. An override of `null` lifts the limit for the tenant.
+- **Shipped plans:** The migration creates `default` (without limits) and `system` (for `_system`). Both cannot be deleted; `system` also cannot be changed and cannot be assigned to any other tenant.
+- **New columns in `tenants`:** `source` (`admin` | `auto` | `bootstrap`) for the maximum number of auto-provisioned tenants.
 
-**Neue Tabelle `deleted_tenants`** (Grabsteine):
+**New table `deleted_tenants`** (tombstones):
 
 ```
 deleted_tenants(id TEXT PRIMARY KEY, deleted_ms INTEGER NOT NULL)
 ```
 
-Eine gelöschte Mandanten-ID wird nie wieder vergeben. Die Org-Bindung wird beim Löschen frei.
+A deleted tenant ID is never issued again. The org binding is released on deletion.
 
-### FSM-Befehle (Befehlsversion 8)
+### FSM commands (command version 8)
 
-Neue Konstante `TenantAdminCommandLevel = 8`. `CommandVersion` steigt auf 8. Jeder neue Befehl läuft erst, wenn alle
-Voter Version 8 können (ADR 0018).
+New constant `TenantAdminCommandLevel = 8`. `CommandVersion` rises to 8. Each new command runs only once all voters can handle version 8 (ADR 0018).
 
-| Befehl               | Inhalt                                                                              | Regeln                                                                                                                                                                                |
+| Command              | Content                                                                             | Rules                                                                                                                                                                                 |
 |----------------------|-------------------------------------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `CreateTenant`       | `tenant_id`, `name`, `plan_id`, `org_id?`, `limits?`, `source`                      | ID neu und nicht in `deleted_tenants`; Name 1–100 Zeichen ohne Steuerzeichen; Plan existiert und ist nicht `system`; Org-ID nach `validOrgID` und frei; bei `source=auto` siehe unten |
-| `UpdateTenant`       | `tenant_id`, Felder als optionale Änderungen: `name`, `plan_id`, `limits`, `org_id` | nicht `_system`; für `default` nur `name`, `plan_id`, `limits`; Org-ID wie oben; Umbinden ist hier erlaubt (offener Punkt aus ADR 0027)                                               |
-| `SetTenantSuspended` | `tenant_id`, `suspended`                                                            | nicht `_system`, nicht `default`                                                                                                                                                      |
-| `DeleteTenant`       | `tenant_id`                                                                         | nicht `_system`, nicht `default`; Mandant muss gesperrt sein                                                                                                                          |
-| `PutPlan`            | `plan_id`, `name`, `limits`                                                         | nicht `system`; Limits validiert                                                                                                                                                      |
-| `DeletePlan`         | `plan_id`                                                                           | nicht `default`, nicht `system`; kein Mandant nutzt ihn                                                                                                                               |
+| `CreateTenant`       | `tenant_id`, `name`, `plan_id`, `org_id?`, `limits?`, `source`                      | ID new and not in `deleted_tenants`; name 1–100 characters without control characters; plan exists and is not `system`; org ID per `validOrgID` and free; for `source=auto` see below |
+| `UpdateTenant`       | `tenant_id`, fields as optional changes: `name`, `plan_id`, `limits`, `org_id`      | not `_system`; for `default` only `name`, `plan_id`, `limits`; org ID as above; rebinding is allowed here (open point from ADR 0027)                                                 |
+| `SetTenantSuspended` | `tenant_id`, `suspended`                                                            | not `_system`, not `default`                                                                                                                                                          |
+| `DeleteTenant`       | `tenant_id`                                                                         | not `_system`, not `default`; tenant must be suspended                                                                                                                                |
+| `PutPlan`            | `plan_id`, `name`, `limits`                                                         | not `system`; limits validated                                                                                                                                                        |
+| `DeletePlan`         | `plan_id`                                                                           | not `default`, not `system`; no tenant uses it                                                                                                                                        |
 
-- Zeitpunkte kommen aus `issued_at_ms` des Befehls. `UpdateTenant` lässt `created_ms` unverändert.
-- **`PutEntity` für Mandanten** bleibt nur für den Bootstrap mit `Actor_KIND_SYSTEM` und prüft die Org-ID mit denselben
-  Regeln wie `BindTenantOrg` (gültig, eindeutig, nie für `_system`). Für andere Akteure wird es abgelehnt. `created_ms`
-  eines bestehenden Mandanten bleibt erhalten.
-- Die Prüfregeln für Org-IDs liegen in einer gemeinsamen Funktion, die `BindTenantOrg`, `CreateTenant`, `UpdateTenant`
-  und `PutEntity` aufrufen.
+- Times come from `issued_at_ms` of the command. `UpdateTenant` leaves `created_ms` unchanged.
+- **`PutEntity` for tenants** remains only for the bootstrap with `Actor_KIND_SYSTEM` and checks the org ID with the same rules as `BindTenantOrg` (valid, unique, never for `_system`). For other actors it is rejected. `created_ms` of an existing tenant is preserved.
+- The check rules for org IDs live in one shared function, which `BindTenantOrg`, `CreateTenant`, `UpdateTenant` and `PutEntity` call.
 
-### Autorisierung
+### Authorization
 
-- Alle Befehle oben außer der Auto-Provisionierung löst nur ein `platform-admin` über `/api/v1/admin/tenants` und
-  `/api/v1/admin/plans` aus. Die Rolle prüft die API, denn `pb.Actor` trägt keine Rollen. Das FSM lässt diese Befehle
-  nur von Akteuren der Art `USER` oder `SYSTEM` zu, nie von API-Tokens (bis AP-4.4 Token-Rechte festlegt).
-- `tenant-admin` und darunter sehen über `GET /api/v1/tenant` nur den eigenen Mandanten mit wirksamen Limits und
-  Nutzung, ohne Org-ID und ohne fremde Pläne.
-- Der `platform-admin` handelt in der Admin-API mandantenübergreifend über die Pfad-ID. Das ist die einzige Stelle, an
-  der eine Mandanten-ID aus der URL kommt (FA-TEN-02 betrifft Mandantendaten, nicht die Plattformverwaltung). Monitore,
-  Kanäle und andere Daten fremder Mandanten bleiben auch für ihn unsichtbar.
+- All commands above except auto-provisioning are triggered only by a `platform-admin`, via `/api/v1/admin/tenants` and `/api/v1/admin/plans`. The API checks the role, because `pb.Actor` carries no roles. The FSM allows these commands only from actors of kind `USER` or `SYSTEM`, never from API tokens (until AP-4.4 defines token rights).
+- `tenant-admin` and below see only their own tenant via `GET /api/v1/tenant`, with effective limits and usage, without org ID and without foreign plans.
+- The `platform-admin` acts across tenants in the admin API via the path ID. This is the only place where a tenant ID comes from the URL (FA-TEN-02 concerns tenant data, not platform administration). Monitors, channels and other data of foreign tenants remain invisible to them as well.
 
-### Sperren
+### Suspension
 
-- Gesperrter Mandant: Anmeldung und API antworten `403` „tenant is suspended“, in beiden Auth-Modi. Lokale
-  Refresh-Sitzungen des Mandanten werden beim Sperren widerrufen. Offene WebSocket-Verbindungen schließt die bestehende
-  Revalidierung.
-- Checks und Alerts des Mandanten ruhen, solange er gesperrt ist. Der Scheduler überspringt seine Monitore, die
-  Alert-Engine verwirft seine Ausgänge. Daten bleiben erhalten.
-- Entsperren stellt alles wieder her, Monitore starten im Zustand `pending`.
+- Suspended tenant: sign-in and API respond with `403` "tenant is suspended", in both auth modes. Local refresh sessions of the tenant are revoked on suspension. Open WebSocket connections are closed by the existing revalidation.
+- Checks and alerts of the tenant rest while it is suspended. The scheduler skips its monitors, the alert engine discards its outputs. Data is preserved.
+- Resuming restores everything; monitors start in state `pending`.
 
-### Löschen mit Datenlöschung (5A)
+### Deletion with data erasure (5A)
 
-Reihenfolge: **sperren → löschen → aufräumen.**
+Order: **suspend → delete → clean up.**
 
-1. **Sperren** mit `SetTenantSuspended` (eigener Schritt, damit nichts im Flug ist und ein Fehlklick folgenlos bleibt).
-2. **`DELETE /admin/tenants/{id}`** verlangt im Body den Mandantennamen zur Bestätigung (`confirmName`). Danach
-   `DeleteTenant` in **einem** `Apply`, also in einer SQLite-Transaktion:
-    - alle Zeilen des Mandanten in `state.db` löschen (über `ON DELETE CASCADE` und ausdrücklich für Tabellen ohne
-      Fremdschlüssel, z.B. Probe-Tokens in `join_tokens`, `alert_outbox`, Status-Historie);
-    - den Mandanten aus `tenants` entfernen (die Org-Bindung wird damit frei);
-    - `deleted_tenants` eintragen.
-    - Ein Abbruch mitten im `Apply` hinterlässt dank Transaktion nichts Halbes. Nach einem Neustart wird der Befehl aus
-      dem Log erneut angewandt.
-3. **Aufräumen von `metrics.db` auf jedem Node:** Ein Job findet Grabsteine, die lokal noch nicht erledigt sind (lokale
-   Tabelle `purged_tenants` in `metrics.db`), und löscht Serien, Heartbeats, Minuten-Latenzen, Rollups und
-   Degraded-Einträge des Mandanten in Stapeln. Er läuft nach einem Neustart weiter, wo er war. Der Ingest verwirft
-   Heartbeats für Mandanten mit Grabstein.
-4. **Im Speicher:** Scheduler, Alert-Engine und Stream verwerfen alles zum Mandanten, sobald der Befehl angewandt ist.
-5. **Geheimnisse:** Geheimnisse liegen verschlüsselt in den Zeilen von Monitoren und Kanälen (ADR 0011, 0015) und
-   verschwinden mit ihnen. Die DEKs sind nicht mandantenbezogen und bleiben.
-6. **Grenze:** Raft-Log und ältere Snapshots enthalten die gelöschten Konfigurationen noch, bis sie überschrieben sind
-   (bis zu 20000 Einträge nach dem nächsten Snapshot), Backups bis zu ihrer Aufbewahrung. Nach `DeleteTenant` stößt
-   jeder Node einen Snapshot an. Die Betriebsdoku nennt diese Grenze ausdrücklich.
+1. **Suspend** with `SetTenantSuspended` (a separate step, so that nothing is in flight and a mis-click has no consequences).
+2. **`DELETE /admin/tenants/{id}`** requires the tenant name in the body as confirmation (`confirmName`). Then `DeleteTenant` in **one** `Apply`, i.e. in one SQLite transaction:
+    - delete all rows of the tenant in `state.db` (via `ON DELETE CASCADE`, and explicitly for tables without foreign keys, e.g. probe tokens in `join_tokens`, `alert_outbox`, status history);
+    - remove the tenant from `tenants` (this releases the org binding);
+    - insert into `deleted_tenants`.
+    - An abort in the middle of the `Apply` leaves nothing half-done, thanks to the transaction. After a restart the command is applied again from the log.
+3. **Clean up `metrics.db` on each node:** A job finds tombstones not yet processed locally (local table `purged_tenants` in `metrics.db`) and deletes the series, heartbeats, minute latencies, rollups and degraded entries of the tenant in batches. After a restart it continues where it stopped. Ingest discards heartbeats for tenants with a tombstone.
+4. **In memory:** scheduler, alert engine and stream discard everything for the tenant as soon as the command is applied.
+5. **Secrets:** Secrets are stored encrypted in the rows of monitors and channels (ADR 0011, 0015) and disappear with them. The DEKs (data encryption keys) are not tenant-specific and remain.
+6. **Limit:** The Raft log and older snapshots still contain the deleted configurations until they are overwritten (up to 20,000 entries after the next snapshot), and backups until their retention ends. After `DeleteTenant`, every node triggers a snapshot. The operations documentation names this limit explicitly.
 
-### Auto-Provisionierung (4A)
+### Auto-provisioning (4A)
 
-- **Nur** mit `OIDC_PROFILE=zitadel`, `OIDC_TENANCY=multi` und `OIDC_AUTO_PROVISION=true`. Standard ist `false`.
-- **Wann:** `Zitadel.Map` findet für eine Organisation keinen Mandanten. Das Token ist zu diesem Zeitpunkt vollständig
-  geprüft (Signatur, Issuer, Audience, `azp`, Laufzeit).
-- **Voraussetzung:** Das Token trägt mindestens eine gültige Projektrolle **in dieser Organisation**. Rollen in einer
-  Organisation entstehen nur, wenn der Zitadel-Betreiber dem Projekt eine Berechtigung für sie gibt (Project Grant).
-  Damit legt eine Selbstregistrierung in Zitadel allein noch keinen Mandanten an. `platform-admin` aus einer
-  Kundenorganisation bleibt verworfen (ADR 0027).
-- **Ablauf:** Der Node erzeugt eine neue Mandanten-ID (UUID) und sendet
-  `CreateTenant{source=auto, plan_id=OIDC_AUTO_PROVISION_PLAN}` über `Node.Apply` (Follower leiten an den Leader
-  weiter). Der Name kommt aus dem Claim `urn:zitadel:iam:user:resourceowner:name`, bereinigt und gekürzt, sonst die
-  Org-ID.
-- **Idempotenz:** Request-ID `provision-org:<org_id>`. Ist die Organisation beim `Apply` schon gebunden, liefert das FSM
-  den vorhandenen Mandanten als Ergebnis statt eines Fehlers. Parallele erste Logins über mehrere Nodes enden so beim
-  selben Mandanten.
-- **Missbrauchsschutz:**
-    - Höchstzahl `OIDC_AUTO_PROVISION_MAX` (Standard 100) automatisch angelegter Mandanten, im FSM über `source=auto`
-      gezählt und damit clusterweit verbindlich.
-    - Rate-Limit je Node (Standard 10 Anlagen je Minute) und eine Negativ-Sperre je Organisation für 60 s nach einer
-      Ablehnung.
-    - Bei Ablehnung bleibt die Antwort `403` „organization is not provisioned“. Das Log nennt den Grund.
-- `OIDC_AUTO_PROVISION_PLAN` (Standard `default`) muss beim Start existieren, sonst schlägt die Anlage mit klarer
-  Meldung fehl.
+- **Only** with `OIDC_PROFILE=zitadel`, `OIDC_TENANCY=multi` and `OIDC_AUTO_PROVISION=true`. The default is `false`.
+- **When:** `Zitadel.Map` finds no tenant for an organization. At that point the token is fully verified (signature, issuer, audience, `azp`, lifetime).
+- **Prerequisite:** The token carries at least one valid project role **in this organization**. Roles in an organization arise only if the Zitadel operator grants the project a permission for them (project grant). A self-registration in Zitadel alone therefore does not create a tenant. `platform-admin` from a customer organization remains rejected (ADR 0027).
+- **Flow:** The node generates a new tenant ID (UUID) and sends `CreateTenant{source=auto, plan_id=OIDC_AUTO_PROVISION_PLAN}` via `Node.Apply` (followers forward to the leader). The name comes from the claim `urn:zitadel:iam:user:resourceowner:name`, cleaned up and shortened, otherwise the org ID.
+- **Idempotency:** request ID `provision-org:<org_id>`. If the organization is already bound at `Apply`, the FSM returns the existing tenant as the result instead of an error. Parallel first logins across several nodes thus end at the same tenant.
+- **Abuse protection:**
+    - Maximum `OIDC_AUTO_PROVISION_MAX` (default 100) automatically created tenants, counted in the FSM via `source=auto` and thus binding across the cluster.
+    - Rate limit per node (default 10 creations per minute) and a negative block per organization for 60 s after a rejection.
+    - On rejection the response remains `403` "organization is not provisioned". The log states the reason.
+- `OIDC_AUTO_PROVISION_PLAN` (default `default`) must exist at startup, otherwise creation fails with a clear message.
 
-### Limits durchsetzen (2B, 3A)
+### Enforce limits (2B, 3A)
 
-- **Im FSM** bei `PutEntity` für Monitore und Kanäle:
-    - Anlage: Anzahl der Monitore bzw. Kanäle des Mandanten muss unter `maxMonitors` bzw. `maxChannels` liegen.
-    - Anlage und Änderung: Intervall ≥ `minIntervalSeconds`. Eine Änderung, die das Intervall unverändert lässt, ist
-      erlaubt, auch wenn es nach einem Plan-Wechsel unter dem Minimum liegt (3A).
-    - Fehler: neuer Code `CodeLimitExceeded`, die API antwortet `403` als Problem-Detail mit Limit, Wert und Plan, z.B.
-      „monitor limit reached: plan 'starter' allows 10 monitors“.
-- **In der API** dieselbe Prüfung vorab, damit Formulare Feldfehler zeigen. Das FSM bleibt verbindlich.
-- **Klonen, Import und Massenaktionen** laufen über dieselben Befehle und damit dieselbe Prüfung.
-- **Kleinerer Plan (3A):** Bestand bleibt und läuft weiter. Neues wird abgelehnt. `GET /tenant` und die Admin-Ansicht
-  zeigen Nutzung und Überschreitung.
-- `_system` ist von Limits ausgenommen.
+- **In the FSM**, on `PutEntity` for monitors and channels:
+    - Creation: the number of monitors or channels of the tenant must be below `maxMonitors` or `maxChannels`.
+    - Creation and change: interval ≥ `minIntervalSeconds`. A change that leaves the interval unchanged is allowed, even if after a plan change it is below the minimum (3A).
+    - Error: new code `CodeLimitExceeded`; the API responds `403` as problem detail with limit, value and plan, e.g. "monitor limit reached: plan 'starter' allows 10 monitors".
+- **In the API:** the same check beforehand, so that forms can show field errors. The FSM remains binding.
+- **Cloning, import and bulk actions** run through the same commands and thus the same check.
+- **Smaller plan (3A):** The stock remains and continues to run. New items are rejected. `GET /tenant` and the admin view show usage and overrun.
+- `_system` is exempt from limits.
 
-### API (OpenAPI, rückwärtskompatibel ergänzt)
+### API (OpenAPI, added in a backward-compatible way)
 
 - `GET/POST /admin/plans`, `GET/PUT/DELETE /admin/plans/{planId}`
-- `GET/POST /admin/tenants`, `GET/PATCH/DELETE /admin/tenants/{tenantId}`, `POST /admin/tenants/{tenantId}/suspend`,
-  `POST /admin/tenants/{tenantId}/resume`
-- `GET /tenant` für den eigenen Mandanten
-- Antworten enthalten Plan, Overrides, wirksame Limits und Nutzung (Anzahl Monitore, Kanäle, kürzestes Intervall).
+- `GET/POST /admin/tenants`, `GET/PATCH/DELETE /admin/tenants/{tenantId}`, `POST /admin/tenants/{tenantId}/suspend`, `POST /admin/tenants/{tenantId}/resume`
+- `GET /tenant` for the own tenant
+- Responses contain plan, overrides, effective limits and usage (number of monitors, channels, shortest interval).
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - FA-TEN-03 und FA-TEN-04 sind erfüllt. Limits gelten clusterweit verbindlich, auch bei parallelen Anfragen.
-    - Löschen ist atomar in `state.db` und wiederanlauffähig in `metrics.db`.
-    - Auto-Provisionierung ist standardmäßig aus und hängt zusätzlich an einer Projektberechtigung in Zitadel.
-    - Der offene Punkt aus AP-4.1 (`PutEntity` prüft die Org-ID nicht) ist geschlossen.
-- **Negativ / Risiken:**
-    - Gelöschte Daten bleiben im Raft-Log und in Backups, bis sie überschrieben sind. Das wird dokumentiert, nicht
-      technisch verhindert.
-    - Ein großer Mandant erzeugt beim Löschen eine lange Transaktion auf jedem Voter. Für die Zielgröße (ADR 0004) ist
-      das tragbar. Sollte es nicht reichen, kommt ein neuer ADR für Option 5B.
-    - Limits für Statusseiten und private Probes sind gespeichert, aber erst mit den Features durchgesetzt.
-    - Zählen im `Apply` kostet je Anlage eine Abfrage.
-- **Folgearbeiten:**
-    - Migration (`plans`, `deleted_tenants`, `tenants.source`), Store-Methoden mit Isolationstests, `metrics.db`-Tabelle
-      `purged_tenants` und Lösch-Job.
-    - FSM-Befehle mit Tabellentests, Feature-Gate und Determinismus-Test.
-    - Admin-API, `GET /tenant`, Admin-UI „Mandanten & Pläne“, Anzeige der Limits für Mandanten.
-    - Auto-Provisionierung im Profil `zitadel`, Ende zu Ende gegen `deploy/oidc-dev/zitadel` (Org `acme`).
-    - Test, dass nach `DeleteTenant` in keiner Tabelle von `state.db` und `metrics.db` eine Zeile des Mandanten bleibt.
-    - Isolationstest mit zwei Mandanten als Vorbereitung für AS-06.
-    - Betriebsdoku: Sperren, Löschen mit seinen Grenzen, Auto-Provisionierung, Konfiguration.
-    - Konfiguration `OIDC_AUTO_PROVISION`, `OIDC_AUTO_PROVISION_PLAN` und `OIDC_AUTO_PROVISION_MAX` in
-      `docs/operations/oidc.md` beschreiben (die OIDC-Variablen stehen dort, nicht in der Konfigurationstabelle des
-      Pflichtenhefts).
+- **Positive:**
+    - FA-TEN-03 and FA-TEN-04 are fulfilled. Limits apply binding across the cluster, also under parallel requests.
+    - Deletion is atomic in `state.db` and restartable in `metrics.db`.
+    - Auto-provisioning is off by default and additionally depends on a project permission in Zitadel.
+    - The open point from AP-4.1 (`PutEntity` does not check the org ID) is closed.
+- **Negative / risks:**
+    - Deleted data remains in the Raft log and in backups until it is overwritten. This is documented, not technically prevented.
+    - A large tenant produces a long transaction on each voter during deletion. For the target size (ADR 0004) this is manageable. If it is not sufficient, a new ADR for option 5B comes.
+    - Limits for status pages and private probes are stored but enforced only with the features.
+    - Counting in `Apply` costs one query per creation.
+- **Follow-up work:**
+    - Migration (`plans`, `deleted_tenants`, `tenants.source`), store methods with isolation tests, `metrics.db` table `purged_tenants` and the deletion job.
+    - FSM commands with table tests, feature gate and determinism test.
+    - Admin API, `GET /tenant`, admin UI "Tenants & plans", display of limits for tenants.
+    - Auto-provisioning in profile `zitadel`, end to end against `deploy/oidc-dev/zitadel` (org `acme`).
+    - Test that after `DeleteTenant` no row of the tenant remains in any table of `state.db` and `metrics.db`.
+    - Isolation test with two tenants in preparation for AS-06.
+    - Operations documentation: suspension, deletion with its limits, auto-provisioning, configuration.
+    - Describe the configuration `OIDC_AUTO_PROVISION`, `OIDC_AUTO_PROVISION_PLAN` and `OIDC_AUTO_PROVISION_MAX` in `docs/operations/oidc.md` (the OIDC variables are documented there, not in the configuration table of the requirements specification).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                           |
-|------------|----------|----------|---------------------------------------------------------------------|
-| 2026-11-17 | Proposed | Claude   | Richtung 1A, 3A, 4A im Chat vorgegeben; 2B und 5A vorgeschlagen     |
-| 2026-11-17 | Accepted | Projektinhaber | im Chat angenommen („Ja ADR 29 annehmen“), eingetragen durch Claude |
+| Date       | Status   | By             | Note                                                                 |
+|------------|----------|----------------|----------------------------------------------------------------------|
+| 2026-11-17 | Proposed | Claude         | direction 1A, 3A, 4A set in the chat; 2B and 5A proposed             |
+| 2026-11-17 | Accepted | Project owner  | accepted in the chat ("Yes, accept ADR 29"), entered by Claude       |

@@ -1,101 +1,97 @@
-# ADR 0022: Node-Selbstgesundheit (Konnektivität) und Ausschluss aus der Bewertung
+# ADR 0022: Node Self-Health (Connectivity) and Exclusion from the Evaluation
 
 |                 |                                                                                                                                          |
 |-----------------|------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                                                                 |
-| **Datum**       | 2026-11-16                                                                                                                               |
-| **Entscheider** | Projektinhaber                                                                                                                                 |
-| **Bezug**       | FA-CON-04, AS-05, PF-19, ADR 0017 (Node-Gesundheit), 0018 (Befehlsversionen), 0020 (`GetStatus`-Abfrage), 0021 (Melder-Filter `Exclude`) |
+| **Date**        | 2026-11-16                                                                                                                               |
+| **Decider**     | Project owner                                                                                                                                 |
+| **References**  | FA-CON-04, AS-05, PF-19, ADR 0017 (node health), 0018 (command versions), 0020 (`GetStatus` query), 0021 (reporter filter `Exclude`) |
 
-## Kontext
+## Context
 
-Ein Node mit gestörtem Egress sieht alle Ziele als DOWN (PF-19). FA-CON-04 verlangt: Schlagen konfigurierbare
-Referenzziele fehl **oder** liegt der Anteil fehlgeschlagener Checks über einem Schwellwert, während die Peers gesund
-sind, wird der Node `unhealthy` und aus der Bewertung genommen. AS-05 erwartet dabei keinen DOWN-Alarm und einen
-Systemalert „Node unhealthy“.
+A node with disturbed egress sees all targets as DOWN (PF-19). FA-CON-04 requires: if configurable reference targets fail
+**or** the share of failed checks exceeds a threshold while the peers are healthy, the node becomes `unhealthy` and is taken
+out of the evaluation. AS-05 expects in this case no DOWN alarm and a system alert “Node unhealthy”.
 
-Bestand:
+Status quo:
 
-- `healthy` im Node-Register (ADR 0017) bedeutet nur „für den Leader per Raft erreichbar“. Ein Node ohne Internet, aber
-  mit Clusternetz, bleibt gesund.
-- Der Leader fragt alle Peers alle 15 s per `GetStatus` ab (Uhrversatz, ADR 0020).
-- Der Leader hat die Heartbeats aller Nodes (ADR 0021), und der Aggregator hat den Filter `Exclude`.
+- `healthy` in the node registry (ADR 0017) only means “reachable for the leader via Raft”. A node without internet but with
+  cluster network remains healthy.
+- The leader queries all peers every 15 s via `GetStatus` (clock offset, ADR 0020).
+- The leader holds the heartbeats of all nodes (ADR 0021), and the aggregator has the filter `Exclude`.
 
-## Optionen
+## Options
 
-### Option A: Jeder Node bewertet sich selbst und schreibt das Ergebnis per Raft
+### Option A: Each node evaluates itself and writes the result via Raft
 
-- Vorteile: Einfach, der Node kennt seine Referenzziele.
-- Nachteile: Ein Node ohne Egress sieht nicht, ob die Peers dasselbe Problem haben. Ist das Ziel wirklich weg, schließen
-  sich alle Nodes selbst aus. Schreibvorgänge von jedem Node.
+- Pros: Simple, the node knows its reference targets.
+- Cons: A node without egress does not see whether the peers have the same problem. If the target is really gone, all nodes
+  exclude themselves. Writes from every node.
 
-### Option B: Der Leader entscheidet nur aus den Heartbeats
+### Option B: The leader decides only from the heartbeats
 
-- Vorteile: Kein neuer Datenweg, Vergleich mit den Peers direkt möglich.
-- Nachteile: Keine Referenzziele (verlangt FA-CON-04), langsamer bei wenigen Monitoren.
+- Pros: No new data path, comparison with the peers directly possible.
+- Cons: No reference targets (FA-CON-04 requires them), slower with few monitors.
 
-### Option C: Der Leader entscheidet aus beiden Signalen und schreibt den Wechsel per Raft
+### Option C: The leader decides from both signals and writes the change via Raft
 
-- Jeder Node prüft seine Referenzziele lokal und meldet das Ergebnis im `GetStatus`. Der Leader kombiniert das mit der
-  Abweichungsquote aus den Heartbeats und schreibt nur Wechsel ins Log.
-- Vorteile: Vergleich mit den Peers für beide Signale, eine Entscheidungsstelle wie bei `SetNodeHealth`, sichtbar in
-  Register, Admin-API und Systemalert.
-- Nachteile: Neuer Raft-Befehl (Befehlsversion 3) und neue Spalte.
+- Each node checks its reference targets locally and reports the result in `GetStatus`. The leader combines this with the
+  deviation ratio from the heartbeats and writes only changes into the log.
+- Pros: Comparison with the peers for both signals, one decision point as with `SetNodeHealth`, visible in registry, admin
+  API and system alert.
+- Cons: New Raft command (command version 3) and new column.
 
-## Entscheidung
+## Decision
 
-**Option C.** Die Konnektivität ist eine eigene Dimension neben `healthy`; sie ändert nichts an der Raft-Gesundheit.
+**Option C.** Connectivity is a separate dimension next to `healthy`; it changes nothing about the Raft health.
 
-**Referenzziele.** `SELF_CHECK_TARGETS` (kommagetrennt, `host:port` für TCP oder `https://…` für HTTP-HEAD). Standard:
-leer, dann ist das Signal aus. Jeder Node prüft sie alle 30 s über den normalen Checker-Dialer (Timeout 5 s). Signal
-„Referenz fehlgeschlagen“: **alle** Referenzziele schlagen fehl. `GetStatusResponse` erhält die additiven Felder
-`self_check_configured`, `self_check_failed` und `self_check_at_ms`. Ältere Nodes liefern nichts, das zählt als „kein
-Signal“.
+**Reference targets.** `SELF_CHECK_TARGETS` (comma-separated, `host:port` for TCP or `https://…` for HTTP HEAD). Default:
+empty, then the signal is off. Each node checks them every 30 s via the normal checker dialer (timeout 5 s). Signal
+“reference failed”: **all** reference targets fail. `GetStatusResponse` receives the additive fields
+`self_check_configured`, `self_check_failed` and `self_check_at_ms`. Older nodes deliver nothing, which counts as “no
+signal”.
 
-**Abweichungsquote.** Die Quote berechnet der Leader aus den Heartbeats, die er ohnehin hält. Gezählt werden die Slots
-der letzten 5 min, in denen der Node gemeldet hat und mindestens ein anderer Node für denselben Monitor UP oder DEGRADED
-meldete. Die Quote ist der Anteil dieser Slots, in denen der Node DOWN meldete. Signal „Abweichung“: Quote ≥
-`SELF_HEALTH_FAIL_RATIO` (Standard 0,5) bei mindestens 10 solchen Slots.
+**Deviation ratio.** The leader computes the ratio from the heartbeats it holds anyway. Counted are the slots of the last 5 min
+in which the node reported and at least one other node reported UP or DEGRADED for the same monitor. The ratio is the share of
+these slots in which the node reported DOWN. Signal “deviation”: ratio ≥ `SELF_HEALTH_FAIL_RATIO` (default 0.5) with at
+least 10 such slots.
 
-**Bedingung „gesunde Peers“.** Ein Node wird nur ausgeschlossen, wenn mindestens die Hälfte der übrigen registrierten
-Voter weder ausgeschlossen ist noch selbst ein Signal zeigt. Zeigen mehr Nodes ein Signal, liegt das Problem
-wahrscheinlich beim Ziel bzw. im Internet, und niemand wird ausgeschlossen. Ein einzelner Voter wird daher nie
-ausgeschlossen.
+**Condition “healthy peers”.** A node is excluded only if at least half of the other registered voters are neither excluded
+nor show a signal themselves. If more nodes show a signal, the problem probably lies with the target or the internet, and no
+one is excluded. A single voter is therefore never excluded.
 
-**Hysterese.** Der Leader bewertet alle 15 s (mit der `GetStatus`-Runde):
+**Hysteresis.** The leader evaluates every 15 s (with the `GetStatus` round):
 
-- `impaired` nach 2 aufeinanderfolgenden Bewertungen mit Signal (≈ 30 s).
-- Wieder `ok` nach 2 min ohne Signal.
-- Nach einem Leaderwechsel wird erst nach einer vollständigen Runde neu bewertet. Bis dahin gilt der Zustand aus dem
-  Register.
+- `impaired` after 2 consecutive evaluations with a signal (≈ 30 s).
+- `ok` again after 2 min without a signal.
+- After a leader change, re-evaluation takes place only after a complete round. Until then, the state from the registry
+  applies.
 
-**Datenmodell.** Neuer Befehl `SetNodeConnectivity{node_id, impaired, reason}`, nur vom Leader und nur bei Wechseln
-(Befehlsversion 3, Feature-Gate nach ADR 0018; vorher wird nichts geschrieben, der Ausschluss gilt dann nur im Speicher
-des Leaders). Die neuen Spalten `connectivity_impaired`, `connectivity_reason` und `connectivity_changed_ms` in `nodes`
-kommen per additiver Migration; sie gehen in den Fingerprint ein. Die Admin-API und die Cluster-Ansicht zeigen den
-Zustand mit Grund an (`reference` | `deviation`).
+**Data model.** New command `SetNodeConnectivity{node_id, impaired, reason}`, only from the leader and only on changes
+(command version 3, feature gate according to ADR 0018; before that nothing is written, the exclusion then applies only in
+the leader's memory). The new columns `connectivity_impaired`, `connectivity_reason` and `connectivity_changed_ms` in `nodes`
+come via an additive migration; they enter the fingerprint. The admin API and the cluster view show the state with reason
+(`reference` | `deviation`).
 
-**Wirkung.**
+**Effect.**
 
-- Der Aggregator schließt `impaired`-Nodes über `Exclude` aus (ADR 0021).
-- `count`-Zuweisungen überspringen sie wie ungesunde Nodes; `all`/`nodes` prüfen weiter und liefern Daten für die
-  Rückkehr.
-- Für den Systemalert „Node unhealthy“ (AS-05) wird ein Ereignis erzeugt; der Versand kommt mit AP-3.6.
+- The aggregator excludes `impaired` nodes via `Exclude` (ADR 0021).
+- `count` assignments skip them like unhealthy nodes; `all`/`nodes` continue to check and deliver data for the return.
+- For the system alert “Node unhealthy” (AS-05), an event is generated; the dispatch comes with AP-3.6.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Ein Node ohne Egress erzeugt keine Fehlalarme; ein echter Ausfall des Ziels schließt niemanden aus. Beide
-  Signale aus FA-CON-04 kommen ohne zusätzliche Raft-Last je Check aus.
-- Negativ / Risiken: Bis zum Ausschluss vergehen ≈ 30 s, mit Abweichungsquote auch mehr (≥ 10 Slots). In dieser Zeit
-  kann bei `any` ein falsches DOWN entstehen; bei `majority` bleibt es bei PARTIAL. Mit 2 Votern ist die Bedingung
-  „gesunde Peers“ schwach (1 von 1); dieser Aufbau wird ohnehin gewarnt. Neuer Befehl und neue Migration im
-  Rolling-Update-Pfad.
-- Folgearbeiten: Systemalert und Metriken (AP-3.6). Abnahme AS-05 im Chaos-Harness (AP-3.7, iptables-Egress-Sperre nur
-  für Ziele). Referenzziele in der Betriebsdoku beschreiben (Empfehlung: 2–3 unabhängige Ziele).
+- Positive: A node without egress does not generate false alarms; a real failure of the target excludes no one. Both signals
+  from FA-CON-04 work without additional Raft load per check.
+- Negative / risks: Until exclusion about 30 s pass; with the deviation ratio, more (≥ 10 slots). During this time, a false DOWN
+  can arise with `any`; with `majority` it remains PARTIAL. With 2 voters the condition “healthy peers” is weak (1 of 1); this
+  setup is in any case warned about. New command and new migration in the rolling-update path.
+- Follow-up work: system alert and metrics (AP-3.6). Acceptance of AS-05 in the chaos harness (AP-3.7, iptables egress block
+  only for targets). Describe reference targets in the operations documentation (recommendation: 2–3 independent targets).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                    |
+| Date       | Status   | By       | Note                                         |
 |------------|----------|----------|----------------------------------------------|
 | 2026-11-16 | Proposed | Claude   |                                              |
-| 2026-11-16 | Accepted | Projektinhaber | im Chat angenommen, eingetragen durch Claude |
+| 2026-11-16 | Accepted | Project owner | accepted in chat, entered by Claude |

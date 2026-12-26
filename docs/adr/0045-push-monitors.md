@@ -1,173 +1,157 @@
-# ADR 0045: Push-Monitore (Heartbeat-Monitore)
+# ADR 0045: Push Monitors (Heartbeat Monitors)
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
 | **Status**      | Accepted                                                    |
-| **Datum**       | 2026-12-26                                                  |
-| **Entscheider** | Projektinhaber                                              |
-| **Bezug**       | Z-K-02, AP-6.2, FA-CHK-01, FA-CON-01/05, FA-API-07, E3, ADR 0004, ADR 0015, ADR 0017, ADR 0018, ADR 0021, ADR 0031, ADR 0038 |
+| **Date**        | 2026-12-26                                                  |
+| **Decider**     | Project owner                                               |
+| **References**  | Z-K-02, AP-6.2, FA-CHK-01, FA-CON-01/05, FA-API-07, E3, ADR 0004, ADR 0015, ADR 0017, ADR 0018, ADR 0021, ADR 0031, ADR 0038 |
 
-## Kontext
+## Context
 
-Bei einem Push-Monitor meldet sich das überwachte System selbst, zum Beispiel ein Cronjob nach einem Backup. Bleibt die
-Meldung („Ping“) aus, gilt der Monitor als DOWN. Bisher prüfen alle Monitor-Typen aktiv ein Ziel.
+With a push monitor, the monitored system reports on its own, for example a cron job after a backup. If the
+report ("ping") does not arrive, the monitor counts as DOWN. Until now, all monitor types have actively checked a target.
 
-Drei Eigenschaften des Clusters machen den Typ schwieriger als bei einem einzelnen Server:
+Three properties of the cluster make this type harder than for a single server:
 
-- Ein Ping kommt bei **einem** Voter an, meist über einen Load Balancer. Alle Voter bewerten aber.
-- Fehlende Meldungen eines Nodes zählen nie als DOWN (FA-CON-05). Beim Push-Monitor ist gerade das Fehlen das Signal.
-- Ein Ausfall des Clusters darf nicht wie ein Ausfall aller Sender aussehen (vergleichbar PF-19).
+- A ping arrives at **one** voter, usually via a load balancer. However, all voters evaluate.
+- Missing reports from a node never count as DOWN (FA-CON-05). For a push monitor, precisely the absence is the signal.
+- A failure of the cluster must not look like a failure of all senders (comparable to PF-19).
 
-Der Erwartungszeitraum kann eine Minute oder eine Woche sein. Das Prüfintervall eines Monitors taugt dafür nicht.
+The expected interval can be one minute or one week. The check interval of a monitor is not suitable for this.
 
-## Optionen
+## Options
 
-### Frage 1: Wie erfahren alle Voter von einem Ping?
+### Question 1: How do all voters learn about a ping?
 
-**1A Ping als gewöhnlicher Heartbeat des empfangenden Voters**
+**1A Ping as an ordinary heartbeat of the receiving voter**
 
-- Vorteile: Kein Raft-Schreibvorgang, bestehende Replikation.
-- Nachteile: Die Bewertung auf dem Leader (ADR 0021) braucht einen Sonderweg, weil hier ein einziger Node genügt und
-  das Fehlen als DOWN zählt. Die Replikation ist Best Effort (FA-REP-07); ein verspäteter Ping ergibt einen
-  Fehlalarm. Für die Ausfallzeit gibt es keine Heartbeats, die Uptime-Berechnung bräuchte ebenfalls einen Sonderweg.
+- Pros: No Raft write, existing replication.
+- Cons: The evaluation on the leader (ADR 0021) needs a special path, because here a single node is enough and
+  absence counts as DOWN. Replication is best effort (FA-REP-07); a delayed ping produces a false alarm. There are no heartbeats for the downtime, so the uptime calculation would also need a special path.
 
-**1B Letzter Ping je Monitor im Raft-Zustand, jeder Voter prüft ihn mit einem normalen Checker**
+**1B Last ping per monitor in the Raft state; each voter checks it with a normal checker**
 
-- Vorteile: Scheduler, Konsens, Retries, Uptime, Verlauf und Alerts bleiben unverändert. Alle Voter sehen denselben
-  Stand, auch nach Neustart und Leaderwechsel.
-- Nachteile: Raft-Schreibvorgänge für Pings. Muss begrenzt werden.
+- Pros: Scheduler, consensus, retries, uptime, history, and alerts remain unchanged. All voters see the same
+  state, including after a restart and leader change.
+- Cons: Raft writes for pings. Must be limited.
 
-**1C Zusätzlicher Broadcast unter den Votern ohne Raft**
+**1C Additional broadcast among the voters without Raft**
 
-- Vorteile: Kein Raft-Log.
-- Nachteile: Neues Protokoll mit eigener Konsistenz, eigenem Nachholen und eigener Persistenz.
+- Pros: No Raft log.
+- Cons: New protocol with its own consistency, its own catch-up, and its own persistence.
 
-### Frage 2: Verhalten ohne Quorum
+### Question 2: Behavior without quorum
 
-**2A Ping mit 503 ablehnen**
+**2A Reject the ping with 503**
 
-- Vorteile: Einfach und ehrlich.
-- Nachteile: Ein Cronjob wiederholt selten. Der Ping ist verloren und der Monitor nach der Störung fälschlich DOWN.
+- Pros: Simple and honest.
+- Cons: A cron job rarely retries. The ping is lost and the monitor wrongly goes DOWN after the outage.
 
-**2B Ping annehmen, im Speicher halten und nach Rückkehr des Quorums schreiben**
+**2B Accept the ping, hold it in memory, and write it after the quorum returns**
 
-- Vorteile: Eine kurze Leaderwahl oder ein Quorumverlust kostet keinen Ping.
-- Nachteile: Startet der Node vorher neu, geht der Ping verloren.
+- Pros: A brief leader election or loss of quorum costs no ping.
+- Cons: If the node restarts beforehand, the ping is lost.
 
-### Frage 3: Adresse und Geheimnis
+### Question 3: Address and secret
 
-**3A Token im Pfad (`/api/v1/push/<token>`)**
+**3A Token in the path (`/api/v1/push/<token>`)**
 
-- Vorteile: Funktioniert mit jedem `curl`, `wget` und jedem Gerät, das nur eine URL aufrufen kann.
-- Nachteile: Die URL ist das Geheimnis und kann in Proxy-Logs stehen.
+- Pros: Works with every `curl`, `wget`, and every device that can only call a URL.
+- Cons: The URL is the secret and may appear in proxy logs.
 
-**3B Token nur im Header `Authorization`**
+**3B Token only in the `Authorization` header**
 
-- Vorteile: Steht nicht in Logs.
-- Nachteile: Viele Geräte und einfache Skripte können das nicht.
+- Pros: Does not appear in logs.
+- Cons: Many devices and simple scripts cannot do this.
 
-### Frage 4: Aufbewahrung des Tokens
+### Question 4: Storage of the token
 
-**4A Nur der SHA-256, Klartext einmalig nach dem Erzeugen** (wie API-Tokens, ADR 0031)
+**4A Only the SHA-256; plaintext shown once after creation** (like API tokens, ADR 0031)
 
-- Vorteile: Wer `state.db` oder ein Backup liest, kann keine Pings fälschen.
-- Nachteile: Bei Verlust muss ein neues Token erzeugt und beim Sender eingetragen werden.
+- Pros: Whoever reads `state.db` or a backup cannot forge pings.
+- Cons: If lost, a new token must be created and entered on the sender.
 
-**4B Verschlüsselt gespeichert und jederzeit anzeigbar**
+**4B Stored encrypted and displayable at any time**
 
-- Vorteile: Bequemer.
-- Nachteile: Jeder mit Leserecht könnte es sehen, oder es braucht eine weitere Rechteprüfung.
+- Pros: More convenient.
+- Cons: Anyone with read permission could see it, or an additional permission check is needed.
 
-## Entscheidung
+## Decision
 
-Vorgeschlagen: **1B, 2B, 3A, 4A.**
+Proposed: **1B, 2B, 3A, 4A.**
 
-**Warum 1B und nicht 1C?** Der einzige Vorteil von 1C ist der gesparte Raft-Schreibvorgang. Der ist durch die Bündelung
-(Punkt 5) ohnehin auf einen Befehl je Sekunde und Voter begrenzt, gleich wie viele Pings eintreffen. Dafür müsste 1C
-nachbauen, was Raft schon leistet:
+**Why 1B and not 1C?** The only advantage of 1C is the saved Raft write. Through batching
+(point 5), this is anyway limited to one command per second and voter, regardless of how many pings arrive. For this, 1C would
+have to rebuild what Raft already provides:
 
-- **Nachholen:** Ein Voter, der beim Ping neu startet oder getrennt ist, verpasst den Broadcast. Er hielte den Monitor
-  danach für DOWN, während die anderen UP melden.
-- **Persistenz:** Nach einem Neustart aller Voter wäre der letzte Ping weg. Bei einem Wochen-Cronjob fehlte er bis zu
-  sieben Tage.
-- **Reihenfolge und Löschen:** Veraltete Pings, ersetzte Tokens und gelöschte Monitore bräuchten eigene Regeln. In der
-  FSM ergibt sich das aus der Log-Reihenfolge.
+- **Catch-up:** A voter that restarts or is disconnected during the ping misses the broadcast. It would then consider the monitor DOWN while the others report UP.
+- **Persistence:** After a restart of all voters, the last ping would be gone. For a weekly cron job, it would be missing for up to seven days.
+- **Ordering and deletion:** Outdated pings, replaced tokens, and deleted monitors would need their own rules. In the FSM, this follows from the log order.
 
-1C würde sich erst lohnen, wenn dauerhaft mehr als 500 verschiedene Monitore je Sekunde und Voter pingen.
+1C would be worthwhile only if more than 500 different monitors per second and voter were permanently pinging.
 
-1. **Typ `push`** als Checker-Plugin mit der Konfiguration
-   - `periodSeconds`: erwarteter Abstand der Pings, 30 bis 2 678 400 (31 Tage), Standard 3600;
-   - `graceSeconds`: Karenz, 0 bis 86 400, Standard 300.
+1. **Type `push`** as a checker plugin with the configuration
+   - `periodSeconds`: expected interval of the pings, 30 to 2,678,400 (31 days), default 3600;
+   - `graceSeconds`: grace period, 0 to 86,400, default 300.
 
-   Das Intervall des Monitors legt nur fest, wie oft die Voter nachsehen.
-2. **Prüfung.** Mit `letzter Ping + periodSeconds + graceSeconds` als Frist gilt:
+   The monitor's interval only determines how often the voters look.
+2. **Check.** With `last ping + periodSeconds + graceSeconds` as the deadline, the following applies:
 
-   | Lage | Ergebnis |
+   | Situation | Result |
    |------|----------|
-   | noch nie ein Ping | kein Ergebnis, der Monitor bleibt PENDING |
-   | Node kennt keinen Leader oder erst seit weniger als `min(graceSeconds, 60 s)`, mindestens 15 s | kein Ergebnis |
-   | letzter Ping meldet `down` | DOWN, Fehlerklasse `assertion`, mit der Meldung des Senders |
-   | Frist überschritten | DOWN, Fehlerklasse `timeout`, „no push received for …“ |
-   | sonst | UP |
+   | no ping yet | no result, the monitor remains PENDING |
+   | node knows no leader, or only for less than `min(graceSeconds, 60 s)`, at least 15 s | no result |
+   | last ping reports `down` | DOWN, error class `assertion`, with the sender's message |
+   | deadline exceeded | DOWN, error class `timeout`, "no push received for …" |
+   | otherwise | UP |
 
-   „Kein Ergebnis“ ist neu: Der Checker gibt `checker.StatusNone` zurück, der Scheduler schreibt dann keinen Heartbeat.
-   Nach FA-CON-05 ergibt das UNKNOWN und nie DOWN.
-3. **Zuweisung.** Nur Voter kennen den Raft-Zustand. Der Typ verlangt deshalb die Capability `push-monitor`, die nur
-   Voter melden. Probes bekommen solche Monitore nie. Die Capability dient zugleich als Gate für das Rolling Update
-   (Mechanismus aus ADR 0042).
-4. **Empfang:** `GET` und `POST /api/v1/push/{token}`, ohne Anmeldung, Query-Parameter `status` (`up` Standard, `down`)
-   und `msg` (höchstens 250 Zeichen, Steuerzeichen entfernt).
+   "No result" is new: the checker returns `checker.StatusNone`; the scheduler then writes no heartbeat.
+   According to FA-CON-05, this results in UNKNOWN and never DOWN.
+3. **Assignment.** Only voters know the Raft state. The type therefore requires the capability `push-monitor`, which only
+   voters report. Probes never receive such monitors. The capability also serves as the gate for the rolling update
+   (mechanism from ADR 0042).
+4. **Reception:** `GET` and `POST /api/v1/push/{token}`, without authentication, query parameter `status` (`up` default, `down`)
+   and `msg` (at most 250 characters, control characters removed).
 
-   | Antwort | Bedeutung |
+   | Response | Meaning |
    |---------|-----------|
-   | 204 | im Cluster gespeichert |
-   | 202 | angenommen, wird nach Rückkehr des Quorums gespeichert |
-   | 404 | Token unbekannt, Mandant gesperrt oder gelöscht (nicht unterscheidbar) |
-   | 429 | zu viele Anfragen von dieser Adresse |
+   | 204 | stored in the cluster |
+   | 202 | accepted; will be stored after the quorum returns |
+   | 404 | token unknown, tenant locked or deleted (not distinguishable) |
+   | 429 | too many requests from this address |
 
-   Pausierte Monitore nehmen Pings an, damit sie nach dem Fortsetzen nicht sofort DOWN sind.
-5. **Schreiben gebündelt.** Jeder Voter sammelt Pings im Speicher und behält je Monitor den neuesten. Er schreibt
-   höchstens einmal je Sekunde einen Befehl `RecordPushes` mit höchstens 500 Einträgen und wartet auf ihn. Die Last
-   auf Raft hängt damit nicht von der Zahl der Pings ab. Der Zeitstempel ist der des Empfangs. Die FSM übernimmt nur
-   Einträge, die neuer sind als der gespeicherte, und überspringt gelöschte Monitore.
-6. **Token** nach dem Schema von ADR 0031 mit eigenem Präfix `ucp_` und 256 zufälligen Bits. Gespeichert wird der SHA-256.
-   `POST /api/v1/monitors/{id}/push-token` erzeugt oder ersetzt es und liefert den Klartext einmalig. Das Recht dazu
-   entspricht dem Bearbeiten des Monitors. Ein neues Token macht das alte sofort ungültig. Anwendungslogs und
-   Fehlermeldungen des Endpunkts enthalten den Pfad nicht.
-7. **Datenmodell.** Tabelle `push_monitors` (Monitor, Mandant, Token-Hash, letzter Ping mit Status und Meldung).
-   Migration `00023_push_monitors`, **Befehlsstufe 14** mit `SetPushToken` (Audit `monitor.push_token`) und
-   `RecordPushes` (kein Audit). Die Zeile verschwindet mit dem Monitor und dem Mandanten. Sie geht ab Stufe 14 in den
-   Fingerprint ein.
-8. **Backup.** Token-Hash und letzter Ping werden exportiert, damit Sender nach einem Restore ohne Änderung weiter
-   melden. Ein neuer Datensatztyp erhöht die `format_version` (ADR 0038). Beim Restore gilt der `cutoff_ms` des Backups
-   nicht als Ping; Monitore mit langem Alter des letzten Pings melden DOWN, bis der Sender sich meldet.
-9. **Rate-Limit** je Adresse wie für die übrigen öffentlichen Endpunkte (10/s, Spitze 50).
+   Paused monitors accept pings, so that they are not immediately DOWN after resuming.
+5. **Batched writes.** Each voter collects pings in memory and keeps the newest one per monitor. It writes at most once per second a command `RecordPushes` with at most 500 entries and waits for it. The load on Raft thus does not depend on the number of pings. The timestamp is that of reception. The FSM accepts only entries that are newer than the stored one and skips deleted monitors.
+6. **Token** following the scheme of ADR 0031 with its own prefix `ucp_` and 256 random bits. The SHA-256 is stored.
+   `POST /api/v1/monitors/{id}/push-token` creates or replaces it and returns the plaintext once. The right to do so
+   corresponds to editing the monitor. A new token immediately invalidates the old one. Application logs and
+   error messages of the endpoint do not contain the path.
+7. **Data model.** Table `push_monitors` (monitor, tenant, token hash, last ping with status and message).
+   Migration `00023_push_monitors`, **command level 14** with `SetPushToken` (audit `monitor.push_token`) and
+   `RecordPushes` (no audit). The row disappears with the monitor and the tenant. From level 14 onward it is included in the fingerprint.
+8. **Backup.** Token hash and last ping are exported, so that senders continue reporting after a restore without change. A new record type increases the `format_version` (ADR 0038). On restore, the backup's `cutoff_ms` does not count as a ping; monitors whose last ping is old report DOWN until the sender reports again.
+9. **Rate limit** per address, as for the other public endpoints (10/s, burst 50).
 
-### Offene Fragen an den Projektinhaber
+### Open Questions for the Project Owner
 
-- **F1:** Reicht das einmalige Anzeigen des Tokens (Vorschlag), oder soll die URL wie bei Uptime Kuma jederzeit sichtbar
-  sein (4B)?
-- **F2:** Präfix `ucp_`: Die API-Tokens heißen seit vor der Umbenennung `uct_`. Beibehalten (Vorschlag) oder vor
-  `v0.0.1` beide auf `pq…` umstellen?
-- **F3:** Soll ein Sender auch eine Laufzeit (`ping` in ms) mitschicken können? Vorschlag: erst bei Bedarf.
+- **F1:** Is showing the token only once (proposal) sufficient, or should the URL be visible at any time as in Uptime Kuma (4B)?
+- **F2:** Prefix `ucp_`: API tokens have been named `uct_` since before the rename. Keep (proposal), or switch both to `pq…` before `v0.0.1`?
+- **F3:** Should a sender also be able to send a runtime (`ping` in ms)? Proposal: only when needed.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Cronjobs und Systeme ohne erreichbaren Port lassen sich überwachen. Bewertung, Uptime und Alerts bleiben
-  unverändert. Kein Ping geht durch eine Leaderwahl verloren.
-- Negativ / Risiken: Nach einem Ausfall des ganzen Clusters über eine Frist hinweg meldet ein Monitor DOWN, obwohl der
-  Sender es versucht hat. Dagegen hilft nur eine Wiederholung beim Sender (`curl --retry`); die Doku nennt sie. Die
-  Push-URL ist ein Geheimnis und kann in Logs eines vorgeschalteten Proxys stehen; wer sie kennt, kann Pings fälschen,
-  aber nichts lesen. Abweichende Uhren der Voter verschieben die Frist um den Versatz (ADR 0020).
-- Folgearbeiten:
-  - Hauptagent: Token, Empfang, Rate-Limit, Rechteprüfung, FSM-Befehle.
-  - Haiku-Agenten: Checker, Store und Migration, Backup-Datensatz, Angular (Push-URL mit Kopieren und Beispiel, „neues
-    Token“), Doku `docs/operations/push-monitors.md`, Pflichtenheft FA-CHK-50 bis FA-CHK-53.
+- Positive: Cron jobs and systems without a reachable port can be monitored. Evaluation, uptime, and alerts remain
+  unchanged. No ping is lost through a leader election.
+- Negative / risks: After a failure of the entire cluster lasting beyond a deadline, a monitor reports DOWN even though the sender tried. Only a retry on the sender helps against this (`curl --retry`); the docs name it. The push URL is a secret and may appear in the logs of an upstream proxy; whoever knows it can forge pings but cannot read anything. Deviating clocks of the voters shift the deadline by the offset (ADR 0020).
+- Follow-up work:
+  - Main agent: token, reception, rate limit, permission check, FSM commands.
+  - Haiku agents: checker, store and migration, backup record, Angular (push URL with copy function and example, "new token"), docs `docs/operations/push-monitors.md`, requirements specification FA-CHK-50 to FA-CHK-53.
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date       | Status   | By     | Note |
 |------------|----------|--------|-----------|
-| 2026-12-26 | Proposed | Claude | Nachtarbeit auf Anweisung des Projektinhabers; Umsetzung liegt in einem eigenen, obersten Branch des Stacks |
-| 2026-12-26 | Zustimmung | Projektinhaber | im Chat: mit den Entscheidungen einschließlich 1B einverstanden; Status noch nicht gesetzt |
-| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |
+| 2026-12-26 | Proposed | Claude | Done overnight on the project owner's instruction; implementation lies in its own top branch of the stack |
+| 2026-12-26 | Consent | Project owner | in chat: agreed to the decisions including 1B; status not yet set |
+| 2026-12-26 | Accepted | Project owner | in chat; open questions as proposed |

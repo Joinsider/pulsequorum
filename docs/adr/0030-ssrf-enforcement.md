@@ -1,189 +1,121 @@
-# ADR 0030: SSRF-Durchsetzung: Bereichslisten, Prüfung beim Speichern, DNS-Antworten
+# ADR 0030: SSRF enforcement: range lists, check on save, DNS answers
 
 |                 |                                                                                                                |
 |-----------------|----------------------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                                       |
-| **Datum**       | 2026-11-18                                                                                                     |
-| **Entscheider** | Projektinhaber                                                                                                       |
-| **Bezug**       | FA-SEC-SSRF, FA-ALR-12, FA-CHK-04, PF-29, PF-29a, AS-07; ADR 0014 (Benachrichtigungen), ADR 0022 (Selbstcheck) |
+| **Date**        | 2026-11-18                                                                                                     |
+| **Decider**     | Project owner                                                                                                  |
+| **References**  | FA-SEC-SSRF, FA-ALR-12, FA-CHK-04, PF-29, PF-29a, AS-07; ADR 0014 (notifications), ADR 0022 (self-check)       |
 
-## Kontext
+## Context
 
-Seit P1 laufen alle ausgehenden Verbindungen der Checker, der Benachrichtigungen und des Selbstchecks über
-`checker.Dialer` (FA-CHK-04). Die Richtlinie `BlockPrivate` prüft in `net.Dialer.Control` die IP, mit der sich der
-Socket tatsächlich verbindet. Damit sind DNS-Rebinding und Redirects abgedeckt (PF-29a). `SSRF_PROTECTION=auto|on|off`
-schaltet sie, `auto` ist im Zitadel-Profil an. ICMP prüft die aufgelöste Adresse vor dem Senden, DNS-Checks schicken
-einen vom Mandanten gesetzten Resolver durch die Richtlinie, Webhooks und Shoutrrr-Dienste mit `HTTPClientSetter` oder
-`DialContextSetter` nutzen den Dialer, andere Dienste werden bei aktivem Schutz abgelehnt (ADR 0014).
+Since P1, all outgoing connections of the checkers, the notifications and the self-check run through `checker.Dialer` (FA-CHK-04). The policy `BlockPrivate` checks, in `net.Dialer.Control`, the IP to which the socket actually connects. This covers DNS rebinding and redirects (PF-29a). `SSRF_PROTECTION=auto|on|off` switches it; `auto` is on in the Zitadel profile. ICMP checks the resolved address before sending, DNS checks send a resolver set by the tenant through the policy, webhooks and Shoutrrr services with `HTTPClientSetter` or `DialContextSetter` use the dialer, and other services are rejected while protection is active (ADR 0014).
 
-Bei der Sichtung für AP-4.3 fielen diese Lücken gegenüber FA-SEC-SSRF auf:
+During the review for AP-4.3, these gaps against FA-SEC-SSRF came to light:
 
-1. **Gezonte IPv6-Adressen** (`[::1%lo0]`, `[fe80::1%eth0]`) umgingen jeden Bereich, weil `netip.Prefix.Contains` sie
-   nie trifft. Als Bugfix ohne ADR behoben (`fix(checker): block zoned IPv6 addresses…`), zusammen mit dem Bereich
-   `::ffff:0:0:0/96` (IPv4-translated).
-2. **Bereiche sind fest.** Betreiber können weder zusätzlich sperren (z.B. die öffentlichen Adressen der eigenen Nodes)
-   noch einzelne interne Ziele freigeben, ohne den Schutz ganz abzuschalten. Das Pflichtenheft nennt die Bereiche
-   „konfigurierbar“; zu klären ist, ob das Listen oder nur das Ein- und Ausschalten meint.
-3. **Nicht-kanonische IP-Schreibweisen** (`0x7f.1`, `2130706433`, `0177.0.0.1`, `127.1`) werden beim Speichern nicht
-   abgelehnt. Der Go-Resolver behandelt sie als Namen, der cgo-Resolver (`getaddrinfo`, `inet_aton`) als IP. Die
-   Dial-Zeit-Prüfung fängt beides ab, FA-SEC-SSRF verlangt aber die Ablehnung, und der Mandant sieht den Fehler erst am
-   DOWN-Check.
-4. **IP-Literale in gesperrten Bereichen** (`http://169.254.169.254/`) werden gespeichert und erst beim Check DOWN.
-   AS-07 lässt „abgelehnt bzw. DOWN“ zu; eine Ablehnung beim Speichern ist klarer.
-5. **DNS-Checks als Leck.** Ein DNS-Check über den System-Resolver kann interne Namen auflösen (Docker-Dienste,
-   Split-Horizon, `metadata.google.internal`) und zeigt die Antworten in Meldung und Details. Ein Mandant kann so das
-   interne Netz des Betreibers kartieren, ohne je eine Verbindung aufzubauen.
-6. **Shoutrrr:** ADR 0014 verlangt je Dienst einen Test, dass er den Dialer wirklich nutzt. Es gibt nur die Prüfung der
-   Schnittstellen, keinen Test, der eine echte Verbindung auf eine gesperrte Adresse versucht.
-7. **Private Probes** sind laut FA-SEC-SSRF ausgenommen, existieren aber erst mit AP-5.2.
+1. **Zoned IPv6 addresses** (`[::1%lo0]`, `[fe80::1%eth0]`) bypassed every range, because `netip.Prefix.Contains` never matches them. Fixed as a bugfix without an ADR (`fix(checker): block zoned IPv6 addresses…`), together with the range `::ffff:0:0:0/96` (IPv4-translated).
+2. **Ranges are fixed.** Operators can neither block additional targets (e.g. the public addresses of their own nodes) nor release individual internal targets without switching the protection off entirely. The requirements specification calls the ranges "configurable"; it is open whether that means lists or only switching on and off.
+3. **Non-canonical IP notations** (`0x7f.1`, `2130706433`, `0177.0.0.1`, `127.1`) are not rejected on save. The Go resolver treats them as names, the cgo resolver (`getaddrinfo`, `inet_aton`) as IPs. The dial-time check catches both, but FA-SEC-SSRF requires rejection, and the tenant sees the error only at the DOWN check.
+4. **IP literals in blocked ranges** (`http://169.254.169.254/`) are stored and only become DOWN at the check. AS-07 allows "rejected or DOWN"; a rejection on save is clearer.
+5. **DNS checks as a leak.** A DNS check via the system resolver can resolve internal names (Docker services, split horizon, `metadata.google.internal`) and shows the answers in message and details. A tenant can thus map the operator's internal network without ever establishing a connection.
+6. **Shoutrrr:** ADR 0014 requires a test per service that it really uses the dialer. There is only the check of the interfaces, and no test that attempts a real connection to a blocked address.
+7. **Private probes** are exempt according to FA-SEC-SSRF, but they exist only with AP-5.2.
 
-Die Richtungsfragen wurden am 2026-11-18 im Chat entschieden: 1A, 2B, 3B (siehe Optionen).
+The direction questions were decided in the chat on 2026-11-18: 1A, 2B, 3B (see options).
 
-## Optionen
+## Options
 
-### Frage 1: Konfigurierbare Bereiche
+### Question 1: Configurable ranges
 
-**1A Feste Liste.** Nur die Liste aus FA-SEC-SSRF. ← gewählt
+**1A Fixed list.** Only the list from FA-SEC-SSRF. ← chosen
 
-- Vorteile: nichts falsch zu konfigurieren.
-- Nachteile: eigene öffentliche Node-Adressen bleiben erreichbar; interne Ziele auf einem öffentlichen Node gehen nur
-  mit `SSRF_PROTECTION=off` für alle Mandanten.
+- Pros: Nothing to misconfigure.
+- Cons: Own public node addresses remain reachable; internal targets on a public node only work with `SSRF_PROTECTION=off` for all tenants.
 
-**1B Nur zusätzliche Sperren (`SSRF_DENY_CIDRS`).**
+**1B Only additional blocks (`SSRF_DENY_CIDRS`).**
 
-- Vorteile: kann den Schutz nur verschärfen.
-- Nachteile: wie 1A für interne Ziele.
+- Pros: Can only tighten the protection.
+- Cons: As 1A for internal targets.
 
-**1C Sperren und Freigaben (`SSRF_DENY_CIDRS`, `SSRF_ALLOW_CIDRS`).**
+**1C Blocks and exemptions (`SSRF_DENY_CIDRS`, `SSRF_ALLOW_CIDRS`).**
 
-- Vorteile: Betreiber sperren die eigenen Adressen und geben gezielt einzelne interne Netze frei, statt den Schutz
-  abzuschalten.
-- Nachteile: Eine Freigabe gilt für alle Mandanten des Nodes. Fehlkonfiguration öffnet interne Netze; deshalb harte
-  Grenzen (siehe Entscheidung).
+- Pros: Operators block their own addresses and release individual internal networks in a targeted way instead of switching the protection off.
+- Cons: An exemption applies to all tenants of the node. A misconfiguration opens internal networks; therefore hard limits (see decision).
 
-### Frage 2: Prüfung beim Speichern
+### Question 2: Check on save
 
-**2A Nur beim Dial.** Unverändert, alles wird erst beim Check `ssrf_blocked`.
+**2A Only at dial.** Unchanged; everything is only flagged `ssrf_blocked` at the check.
 
-- Vorteile: kein neuer Code.
-- Nachteile: Die Pflichtenheft-Forderung „nicht-kanonische Schreibweisen ablehnen“ ist nur indirekt erfüllt; schlechte
-  Rückmeldung.
+- Pros: No new code.
+- Cons: The requirements specification's demand to "reject non-canonical notations" is only indirectly met; poor feedback.
 
-**2B Zusätzlich beim Speichern.** ← gewählt
+**2B Additionally on save.** ← chosen
 
-- Vorteile: klare 422-Meldung am Feld; keine Abhängigkeit davon, welcher Resolver eine Schreibweise wie deutet.
-- Nachteile: Speichern und Dial müssen dieselbe Richtlinie nutzen; Namen bleiben eine Dial-Zeit-Frage (sie können sich
-  jederzeit ändern).
+- Pros: Clear 422 message at the field; no dependence on which resolver interprets a notation how.
+- Cons: Saving and dialing must use the same policy; names remain a dial-time question (they can change at any time).
 
-### Frage 3: DNS-Antworten bei aktivem Schutz
+### Question 3: DNS answers when protection is active
 
-**3A Unverändert.** Antworten werden angezeigt, nie kontaktiert.
+**3A Unchanged.** Answers are displayed, never contacted.
 
-- Vorteile: DNS-Checks auf interne Namen funktionieren weiter.
-- Nachteile: Leck interner Namen und Adressen an Mandanten.
+- Pros: DNS checks on internal names keep working.
+- Cons: Leak of internal names and addresses to tenants.
 
-**3B Gesperrte Antworten machen den Check `ssrf_blocked`.** ← gewählt
+**3B Blocked answers make the check `ssrf_blocked`.** ← chosen
 
-- Vorteile: Kein Mandant erfährt interne Adressen; dasselbe Ergebnis wie bei einem HTTP-Check auf den Namen.
-- Nachteile: DNS-Checks auf Namen, die bewusst privat auflösen, gehen bei aktivem Schutz nicht (dafür gibt es
-  `SSRF_PROTECTION=off` im Einzelbetrieb oder später private Probes).
+- Pros: No tenant learns internal addresses; same result as an HTTP check on the name.
+- Cons: DNS checks on names that deliberately resolve to private addresses do not work while protection is active (for that there is `SSRF_PROTECTION=off` in single-operator mode, or later private probes).
 
-## Entscheidung
+## Decision
 
-### 1. Feste Bereichsliste (1A)
+### 1. Fixed range list (1A)
 
-- Die gesperrten Bereiche sind die feste Liste aus FA-SEC-SSRF in `checker.BlockPrivate`, ergänzt um `::ffff:0:0:0/96`.
-  Es gibt keine Variablen für zusätzliche Sperren oder Freigaben.
-- **Auslegung des Pflichtenhefts:** „Gesperrte Bereiche (konfigurierbar …)“ in FA-SEC-SSRF meint das Ein- und
-  Ausschalten des Schutzes über `SSRF_PROTECTION` (`auto|on|off`), nicht einzelne Bereiche. Das Pflichtenheft wird in
-  diesem Sinn präzisiert.
-- **Begründung:** Wer selbst hostet, betreibt einen Mandanten im lokalen oder generischen Modus. Dort ist der Schutz mit
-  `auto` aus, interne Ziele gehen also ohnehin. Im Mehrmandantenbetrieb würde eine Freigabe für alle Mandanten eines
-  Nodes gelten und genau das öffnen, wovor der Schutz bewahrt. Interne Ziele eines Mandanten gehören auf seine privaten
-  Probes (AP-5.2). Ohne Listen gibt es nichts falsch zu konfigurieren.
-- **Was 1A nicht abdeckt:** Öffentliche Adressen, denen die eigene Infrastruktur nach Quell-IP vertraut (die
-  öffentlichen IPs der eigenen Nodes, Dienste beim Hoster mit IP-Allowlist), bleiben für Checks erreichbar.
-  Gegenmaßnahmen liegen beim Betrieb und kommen in die Betriebsdoku: Dienste nie allein über die Quell-IP absichern
-  (Token oder mTLS, wie bei Raft/gRPC), Metriken nur an private Schnittstellen binden oder mit `METRICS_TOKEN` schützen,
-  und ausgehenden Verkehr der Nodes auf Netzwerkebene filtern (Host-Firewall, Security Groups).
-- **Später erweiterbar:** Eine zusätzliche Sperrliste (`SSRF_DENY_CIDRS`) lässt sich als optionale Variable ohne Bruch
-  nachrüsten, falls der Betrieb sie braucht. Eine Freigabeliste nur mit neuem ADR.
-- `GetStatus` meldet, ob der Schutz auf dem Node an ist; weichen die Voter ab, zeigt die Cluster-Ansicht das an. Ein
-  eigener Systemalert dafür ist nicht Teil dieses ADR.
-- Die Einstellung bleibt lokal je Node (Umgebungsvariable), nicht im Raft-State: Sie ist Betreiberkonfiguration, und ein
-  Mandant darf sie nie ändern können.
+- The blocked ranges are the fixed list from FA-SEC-SSRF in `checker.BlockPrivate`, supplemented by `::ffff:0:0:0/96`. There are no variables for additional blocks or exemptions.
+- **Interpretation of the requirements specification:** "Blocked ranges (configurable …)" in FA-SEC-SSRF means switching the protection on and off via `SSRF_PROTECTION` (`auto|on|off`), not individual ranges. The requirements specification is clarified in this sense.
+- **Rationale:** Anyone who self-hosts runs a tenant in local or generic mode. There the protection with `auto` is off, so internal targets work anyway. In multi-tenant operation, an exemption would apply to all tenants of a node and would open exactly what the protection guards against. Internal targets of a tenant belong on its private probes (AP-5.2). Without lists there is nothing to misconfigure.
+- **What 1A does not cover:** Public addresses that the own infrastructure trusts by source IP (the public IPs of the own nodes, services at the host with an IP allow list) remain reachable for checks. Countermeasures lie with operations and go into the operations documentation: never secure services solely via source IP (token or mTLS, as with Raft/gRPC), bind metrics only to private interfaces or protect them with `METRICS_TOKEN`, and filter the outgoing traffic of the nodes at network level (host firewall, security groups).
+- **Extensible later:** An additional block list (`SSRF_DENY_CIDRS`) can be added as an optional variable without breaking changes, if operations need it. An allow list only with a new ADR.
+- `GetStatus` reports whether the protection is on at the node; if voters differ, the cluster view shows it. A separate system alert for this is not part of this ADR.
+- The setting remains local per node (environment variable), not in the Raft state: it is operator configuration, and a tenant must never be able to change it.
 
-### 2. Prüfung beim Speichern (2B)
+### 2. Check on save (2B)
 
-Eine Funktion `checker.ValidateHost(host string, policy AddressPolicy) error` (Hauptagent) prüft Ziele beim Speichern:
+A function `checker.ValidateHost(host string, policy AddressPolicy) error` (main agent) checks targets on save:
 
-- **Immer** (auch bei `SSRF_PROTECTION=off`): Ein Host, dessen letztes Label nur aus Ziffern besteht oder mit `0x`
-  beginnt, muss eine kanonische IPv4-Adresse nach `netip.ParseAddr` sein (vier Dezimalteile, keine führenden Nullen).
-  Sonst 422 „non-canonical IP address notation“. Das folgt der WHATWG-Regel „ends in a number“, die alle Browser nutzen.
-  IPv6-Literale müssen sich mit `netip.ParseAddr` parsen lassen; **Zonen** (`%eth0`) werden immer abgelehnt.
-- **Bei aktivem Schutz:** Ein IP-Literal, das die Richtlinie sperrt, wird mit 422 und dem Grund (z.B. „link-local /
-  cloud metadata“) abgelehnt.
-- Namen werden beim Speichern **nicht** aufgelöst: Das Ergebnis wäre beim nächsten Check schon veraltet, und eine
-  Auflösung beim Speichern würde selbst interne Namen bestätigen (Frage 3). Sie bleiben der Dial-Zeit-Prüfung
-  überlassen.
-- Betroffen sind alle Felder, die ein Ziel enthalten: HTTP-URL, TCP- und ICMP-Host, DNS-Resolver, Webhook-URL und der
-  Host der Shoutrrr-URL (soweit der Dienst einen Host aus der URL kontaktiert). Der DNS-Abfragename ist kein Ziel und
-  bleibt frei.
-- Bestehende Monitore und Kanäle werden nicht nachträglich umgeschrieben. Beim nächsten Speichern greift die Prüfung;
-  bis dahin fängt sie die Dial-Zeit-Prüfung ab.
-- Die API nutzt die Richtlinie des Nodes, der den Request annimmt. Ist der Schutz nicht auf allen Votern gleich
-  eingestellt, kann ein Ziel auf einem Node angenommen und auf einem anderen beim Check gesperrt werden; das zeigt die
-  Anzeige aus Abschnitt 1.
+- **Always** (also with `SSRF_PROTECTION=off`): A host whose last label consists only of digits or begins with `0x` must be a canonical IPv4 address per `netip.ParseAddr` (four decimal parts, no leading zeros). Otherwise 422 "non-canonical IP address notation". This follows the WHATWG rule "ends in a number" that all browsers use. IPv6 literals must parse with `netip.ParseAddr`; **zones** (`%eth0`) are always rejected.
+- **With protection active:** An IP literal that the policy blocks is rejected with 422 and the reason (e.g. "link-local / cloud metadata").
+- Names are **not** resolved on save: the result would already be outdated at the next check, and resolving on save would confirm even internal names (question 3). They remain for the dial-time check.
+- All fields that contain a target are affected: HTTP URL, TCP and ICMP host, DNS resolver, webhook URL and the host of the Shoutrrr URL (insofar as the service contacts a host from the URL). The DNS query name is not a target and remains free.
+- Existing monitors and channels are not rewritten retroactively. The check applies at the next save; until then the dial-time check catches them.
+- The API uses the policy of the node that accepts the request. If protection is not set equally on all voters, a target may be accepted on one node and blocked at the check on another; the display from section 1 shows this.
 
-### 3. DNS-Antworten (3B)
+### 3. DNS answers (3B)
 
-Ist der Schutz an, prüft der DNS-Checker jede A- und AAAA-Antwort (auch in CNAME-Ketten aufgelöste) mit der Richtlinie,
-unabhängig davon, welcher Resolver gefragt wurde. Ist eine Antwort gesperrt, ist das Ergebnis DOWN mit Fehlerklasse
-`ssrf_blocked`; Meldung und Details enthalten dann **keine** Antworten, nur den Grund ohne Adresse („answer in a blocked
-range: private“). Andere Typen (TXT, MX, NS, …) bleiben unverändert; MX- und NS-Ziele sind Namen, keine Adressen.
+If protection is on, the DNS checker checks every A and AAAA answer (including those resolved through CNAME chains) with the policy, regardless of which resolver was asked. If an answer is blocked, the result is DOWN with error class `ssrf_blocked`; message and details then contain **no** answers, only the reason without the address ("answer in a blocked range: private"). Other types (TXT, MX, NS, …) remain unchanged; MX and NS targets are names, not addresses.
 
-### 4. Shoutrrr-Dienste
+### 4. Shoutrrr services
 
-Ein Test je Shoutrrr-Dienst, den `Validate` bei aktivem Schutz zulässt: URL auf einen lokalen Listener (127.0.0.1 bzw.
-einen Namen, der dorthin auflöst), Senden mit `BlockPrivate`, erwartet wird `ErrSSRFBlocked` und **keine** angenommene
-Verbindung am Listener. Dienste mit festem Ziel (z.B. Telegram) testen über einen umgebogenen Resolver bzw. werden mit
-Begründung ausgenommen. Ein Dienst, der den Test nicht besteht, kommt auf eine Sperrliste in `internal/alert` und wird
-bei aktivem Schutz wie ein Dienst ohne Setter abgelehnt.
+One test per Shoutrrr service that `Validate` allows while protection is active: URL to a local listener (127.0.0.1 or a name that resolves there), sending with `BlockPrivate`; expected are `ErrSSRFBlocked` and **no** accepted connection at the listener. Services with a fixed target (e.g. Telegram) are tested via a redirected resolver, or are excluded with a justification. A service that fails the test goes onto a block list in `internal/alert` and, while protection is active, is rejected like a service without setter.
 
-### 5. Private Probes
+### 5. Private probes
 
-Die Ausnahme für private Probes (FA-SEC-SSRF) wird erst mit AP-5.2 umgesetzt. Vorgabe für das dortige ADR: Ein privater
-Probe gehört genau einem Mandanten, prüft nur dessen Monitore und nutzt seine eigene, lokale Richtlinie (Standard aus).
-Voter und öffentliche Probes nutzen nie eine gelockerte Richtlinie für Mandantenziele. Benachrichtigungen gehen immer
-von Votern aus und unterliegen immer deren Richtlinie (FA-ALR-12).
+The exemption for private probes (FA-SEC-SSRF) is implemented only with AP-5.2. Requirement for the ADR there: A private probe belongs to exactly one tenant, checks only that tenant's monitors and uses its own local policy (default off). Voters and public probes never use a relaxed policy for tenant targets. Notifications always originate from voters and always are subject to their policy (FA-ALR-12).
 
 ### 6. Tests
 
-- Tabellentests für Richtlinie, Listen und Grenzen, `ValidateHost` mit allen Schreibweisen aus PF-29a.
-- Fuzz-Tests: `ValidateHost` gegen einen Referenzparser (jeder als IPv4 deutbare Host ist kanonisch oder abgelehnt),
-  Richtlinie über zufällige IPv4/IPv6 mit Zone und Einbettung (Urteil gleich der normalisierten Form), Parser der
-  CIDR-Listen.
-- Ende zu Ende (AS-07): HTTP-Monitor auf `http://169.254.169.254/` (422), auf einen Namen, der nach 127.0.0.1 auflöst
-  (DOWN, `ssrf_blocked`), Redirect von einem öffentlichen Testserver auf ein internes Ziel (DOWN), Webhook auf 127.0.0.1
-  (422) bzw. per Name (Zustellung scheitert dauerhaft), DNS-Check auf einen internen Namen (DOWN ohne Adresse).
+- Table tests for the policy, lists and boundaries, `ValidateHost` with all notations from PF-29a.
+- Fuzz tests: `ValidateHost` against a reference parser (every host interpretable as IPv4 is canonical or rejected); policy over random IPv4/IPv6 with zone and embedding (verdict equal to the normalized form); parser of the CIDR lists.
+- End to end (AS-07): HTTP monitor on `http://169.254.169.254/` (422), on a name that resolves to 127.0.0.1 (DOWN, `ssrf_blocked`), redirect from a public test server to an internal target (DOWN), webhook on 127.0.0.1 (422) or by name (delivery fails permanently), DNS check on an internal name (DOWN without address).
 
-## Konsequenzen
+## Consequences
 
-- Positiv: FA-SEC-SSRF und FA-ALR-12 vollständig umgesetzt; nichts an der Bereichsliste falsch zu konfigurieren; keine
-  internen Adressen in DNS-Ergebnissen; Fehler am Feld statt erst am Check.
-- Negativ / Risiken: Öffentliche Ziele, denen die eigene Infrastruktur nach Quell-IP vertraut, sperrt die Anwendung
-  nicht; das muss der Betrieb absichern (siehe Abschnitt 1). Im Mehrmandantenbetrieb gibt es bis AP-5.2 keinen Weg,
-  einzelne interne Ziele zu prüfen. Ein unterschiedlich eingestellter Schutz auf den Votern führt zu uneinheitlichen
-  Ergebnissen (die Anzeige macht es sichtbar, verhindert es nicht). Die Ablehnung nicht-kanonischer Schreibweisen gilt
-  auch ohne Schutz und kann einen exotischen, bisher gespeicherten Monitor beim nächsten Speichern ablehnen.
-- Folgearbeiten: Pflichtenheft FA-SEC-SSRF präzisieren („konfigurierbar“ = `SSRF_PROTECTION`); Doku
-  `docs/operations/ssrf.md` (gesperrte Bereiche, Fehlerbilder, Absicherung von Diensten mit IP-Allowlist, Egress-Filter);
-  Eintrag in `compose.md`; UI-Hinweis bei `ssrf_blocked`; Ausnahme für private Probes in AP-5.2; ggf. Systemalert bei
-  abweichender Einstellung; ggf. `SSRF_DENY_CIDRS` als Erweiterung.
+- Positive: FA-SEC-SSRF and FA-ALR-12 fully implemented; nothing to misconfigure in the range list; no internal addresses in DNS results; errors shown at the field instead of only at the check.
+- Negative / risks: The application does not block public targets that the own infrastructure trusts by source IP; operations must secure this (see section 1). In multi-tenant operation there is no way until AP-5.2 to check individual internal targets. A protection setting that differs between the voters leads to inconsistent results (the display makes it visible, but does not prevent it). The rejection of non-canonical notations also applies without protection and can reject an exotic, previously stored monitor on its next save.
+- Follow-up work: Clarify FA-SEC-SSRF in the requirements specification ("configurable" = `SSRF_PROTECTION`); documentation `docs/operations/ssrf.md` (blocked ranges, error patterns, securing services with an IP allow list, egress filter); entry in `compose.md`; UI note for `ssrf_blocked`; exemption for private probes in AP-5.2; possibly a system alert for a deviating setting; possibly `SSRF_DENY_CIDRS` as an extension.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                                              |
-|------------|----------|----------|----------------------------------------------------------------------------------------|
-| 2026-11-18 | Proposed | Claude   | Richtungsfragen im Chat entschieden: zuerst 1C, 2B, 3B; Frage 1 danach auf 1A geändert |
-| 2026-11-18 | Accepted | Projektinhaber | im Chat angenommen („Accept ADR 30“), eingetragen durch Claude                         |
+| Date       | Status   | By             | Note                                                                                                     |
+|------------|----------|----------------|----------------------------------------------------------------------------------------------------------|
+| 2026-11-18 | Proposed | Claude         | direction questions decided in the chat: first 1C, 2B, 3B; question 1 changed to 1A afterwards          |
+| 2026-11-18 | Accepted | Project owner  | accepted in the chat ("Accept ADR 30"), entered by Claude                                                |

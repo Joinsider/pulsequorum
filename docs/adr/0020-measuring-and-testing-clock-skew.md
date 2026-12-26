@@ -1,130 +1,130 @@
-# ADR 0020: Uhrversatz zwischen Nodes messen und testen
+# ADR 0020: Measuring and Testing Clock Skew Between Nodes
 
 |                 |                                                                                                                                            |
 |-----------------|--------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                                                                   |
-| **Datum**       | 2026-11-15                                                                                                                                 |
-| **Entscheider** | Projektinhaber                                                                                                                                   |
-| **Bezug**       | Pflichtenheft 13.1 (Cluster/Chaos), FA-PKI-03, FA-OBS-01, FA-UPT-02, Kap. 3 (NTP Pflicht), Kap. 9 Cluster-Ansicht, PF-11, ADR 0012, AP-2.9 |
+| **Date**        | 2026-11-15                                                                                                                                 |
+| **Decider**     | Project owner                                                                                                                                   |
+| **References**  | Requirements specification 13.1 (cluster/chaos), FA-PKI-03, FA-OBS-01, FA-UPT-02, ch. 3 (NTP mandatory), ch. 9 cluster view, PF-11, ADR 0012, AP-2.9 |
 
-## Kontext
+## Context
 
-Die Teststrategie (Pflichtenheft 13.1) verlangt Chaos-Tests mit 3/5 Votern in Docker, unter anderem mit **Clock-Skew**.
-Beim Entwurf des Harness für AP-2.9 hat sich gezeigt:
+The test strategy (requirements specification 13.1) requires chaos tests with 3/5 voters in Docker, including, among others,
+**clock skew**. While designing the harness for AP-2.9, the following became apparent:
 
-- **Container teilen die Wanduhr des Host-Kernels.** Linux-Zeit-Namespaces gibt es nur für `CLOCK_MONOTONIC` und
-  `CLOCK_BOOTTIME`, nicht für `CLOCK_REALTIME`. Ein einzelner Container lässt sich also nicht verstellen.
-- **libfaketime wirkt nicht.** Das Binary ist statisch gebaut (`CGO_ENABLED=0`, distroless). Go liest die Uhr per vDSO
-  bzw. Systemaufruf, nicht über die libc.
-- **Wanduhrabhängig sind im Code** unter anderem:
-    - die Gültigkeit der Node-Zertifikate (`NotBefore` 5 min zurückdatiert, FA-PKI-03);
-    - JWTs (30 s Toleranz), die jeder Node prüft, auch wenn ein anderer sie ausgestellt hat;
-    - `IssuedAtMs` der Raft-Befehle (vom Leader gesetzt, die FSM übernimmt sie);
-    - Zeitstempel der Heartbeats (vom Erzeuger gesetzt, FA-UPT-02);
-    - Wartungsfenster (Leader);
-    - die Replikationsposition.
+- **Containers share the wall clock of the host kernel.** Linux time namespaces exist only for `CLOCK_MONOTONIC` and
+  `CLOCK_BOOTTIME`, not for `CLOCK_REALTIME`. A single container therefore cannot be shifted.
+- **libfaketime has no effect.** The binary is built statically (`CGO_ENABLED=0`, distroless). Go reads the clock via the vDSO
+  or a system call, not via libc.
+- **Wall-clock dependent in the code** are, among others:
+    - the validity of the node certificates (`NotBefore` backdated by 5 min, FA-PKI-03);
+    - JWTs (30 s tolerance), which every node checks, even if another node issued them;
+    - `IssuedAtMs` of the Raft commands (set by the leader, the FSM adopts it);
+    - timestamps of the heartbeats (set by the producer, FA-UPT-02);
+    - maintenance windows (leader);
+    - the replication position.
 
-  Raft selbst nutzt monotone Zeit.
-- **Die Uhrzeitabweichung wird bisher nicht gemessen.** Das Konzept („Nodes tauschen ihre Uhrzeit aus; bei > 2 s
-  Abweichung Warnung im UI“), die Cluster-Ansicht (Pflichtenheft Kap. 9) und der Systemalert in FA-OBS-01 setzen sie
-  aber voraus. Die Admin-UI aus AP-2.8 zeigt sie deshalb noch nicht.
+  Raft itself uses monotonic time.
+- **The clock offset is not measured so far.** The concept (“Nodes exchange their clock time; warning in the UI at > 2 s
+  deviation”), the cluster view (requirements specification ch. 9) and the system alert in FA-OBS-01 do, however, presuppose
+  it. The admin UI from AP-2.8 therefore does not yet show it.
 
-Die übrigen Chaos-Szenarien sind davon nicht betroffen: Node-Kill, Partition, Latenz, Datenverzeichnis löschen und
-Rolling Update gehen mit Compose. Sie sind reiner Testcode und werden in AP-2.9 ohne ADR umgesetzt.
+The other chaos scenarios are not affected by this: node kill, partition, latency, deleting the data directory and rolling
+update work with Compose. They are pure test code and are implemented in AP-2.9 without an ADR.
 
-## Optionen
+## Options
 
-### Option A: Uhrversatz im Prozess testen, Abweichung im Betrieb messen
+### Option A: Test clock skew in-process, measure the deviation in operation
 
-- Komponenten mit Wanduhr bekommen ihre Uhr als `func() time.Time` über Konstruktoren und `clusterhost.Options.Clock`.
-  Das sind die übrigen direkten `time.Now()`-Aufrufe außerhalb der Checker-Latenzmessung.
-- Ein Integrationstest in `internal/clusterhost` startet 3 Voter im selben Prozess, jeder mit eigener versetzter Uhr.
-- Im Betrieb liefert `GetStatus` zusätzlich die Wanduhr des Angefragten. Der Leader berechnet daraus die Abweichung
-  jedes Nodes (Mitte der Laufzeit, NTP-artig) und gibt sie in der Node-Liste der Admin-API aus. Die Admin-UI zeigt sie
-  an und warnt ab 2 s.
-- Vorteile:
-    - Läuft überall, auch in CI, deterministisch und schnell.
-    - Keine Testschnittstelle im Produkt-Binary: keine Umgebungsvariable, kein Build-Tag.
-    - Die Messung erfüllt die offene Anforderung aus Konzept und Pflichtenheft.
-- Nachteile:
-    - Kein Test über echte Netzwerk- und TLS-Stacks mit echter Kernel-Uhr.
-    - Bibliotheken wie `crypto/tls` und gRPC lesen die Uhr selbst. Dafür setzt der Test die Uhr im Verifier über die
-      vorhandenen Callbacks (`tls.Config.Time` bzw. `pki.Verifier`).
-    - Der Umbau berührt viele Konstruktoren, ohne das Verhalten zu ändern.
+- Components with a wall clock receive their clock as `func() time.Time` via constructors and `clusterhost.Options.Clock`.
+  These are the remaining direct `time.Now()` calls outside the checker latency measurement.
+- An integration test in `internal/clusterhost` starts 3 voters in the same process, each with its own shifted clock.
+- In operation, `GetStatus` additionally returns the wall clock of the node queried. The leader computes the deviation of
+  each node from this (midpoint of the round trip, NTP-like) and outputs it in the node list of the admin API. The admin UI
+  displays it and warns from 2 s.
+- Pros:
+    - Runs everywhere, including in CI; deterministic and fast.
+    - No test interface in the product binary: no environment variable, no build tag.
+    - The measurement fulfills the open requirement from the concept and requirements specification.
+- Cons:
+    - No test across real network and TLS stacks with the real kernel clock.
+    - Libraries such as `crypto/tls` and gRPC read the clock themselves. For this, the test sets the clock in the verifier via
+      the existing callbacks (`tls.Config.Time` or `pki.Verifier`).
+    - The rework touches many constructors without changing behavior.
 
-### Option B: Umgebungsvariable für einen Uhrversatz, nur in einem Chaos-Build (`-tags chaos`)
+### Option B: Environment variable for a clock offset, only in a chaos build (`-tags chaos`)
 
-- Vorteile: Echter Test im Container zusammen mit den übrigen Chaos-Szenarien.
-- Nachteile:
-    - Testcode im Produkt-Quelltext und ein zweites Image.
-    - Bibliotheken, die die Uhr selbst lesen, sehen den Versatz trotzdem nicht. Der Test täuscht also eine Abdeckung
-      vor, die er nicht hat.
-    - Es bleibt eine globale Uhr nötig, im Widerspruch zu „kein globaler Zustand“.
+- Pros: Real test in the container together with the other chaos scenarios.
+- Cons:
+    - Test code in the product source and a second image.
+    - Libraries that read the clock themselves still do not see the offset. The test thus pretends a coverage it does not have.
+    - A global clock remains necessary, contradicting “no global state”.
 
-### Option C: Je Voter eine eigene VM mit verstellter Uhr (z.B. je eine Podman-Machine, NTP aus)
+### Option C: A separate VM per voter with a shifted clock (e.g., one Podman machine each, NTP off)
 
-- Vorteile: Vollständig realistisch.
-- Nachteile:
-    - Schwer, langsam und plattformabhängig.
-    - In CI kaum umsetzbar.
-    - Schlecht reproduzierbar.
+- Pros: Fully realistic.
+- Cons:
+    - Heavy, slow and platform-dependent.
+    - Hardly feasible in CI.
+    - Poorly reproducible.
 
-## Entscheidung
+## Decision
 
-Vorgeschlagen wird **Option A**.
+Option A is proposed.
 
-**1. Uhr als Abhängigkeit**
+**1. Clock as a dependency**
 
-- `clusterhost.Options.Clock func() time.Time` (Standard `time.Now`) wird an alle Komponenten durchgereicht, die die
-  Wanduhr für Entscheidungen nutzen:
-    - PKI-Ausstellung und -Prüfung;
-    - JWT, Tickets und Rate-Limit;
+- `clusterhost.Options.Clock func() time.Time` (default `time.Now`) is passed through to all components that use the wall
+  clock for decisions:
+    - PKI issuance and verification;
+    - JWT, tickets and rate limiting;
     - `IssuedAtMs`;
-    - Scheduler-Zeitstempel und Heartbeat-Writer;
-    - Wartung;
-    - Node-Gesundheit;
-    - Replikation;
-    - Uptime-Jobs.
-- Latenzmessungen der Checker bleiben bei `time.Now()`/`time.Since`. Sie messen Dauern mit monotoner Zeit.
+    - scheduler timestamps and heartbeat writer;
+    - maintenance;
+    - node health;
+    - replication;
+    - uptime jobs.
+- Latency measurements of the checkers remain with `time.Now()`/`time.Since`. They measure durations with monotonic time.
 
-**2. Uhrzeitabweichung messen**
+**2. Measuring the clock offset**
 
-- `GetStatusResponse` bekommt `wall_clock_unix_ms` (neues Feld, rückwärtskompatibel).
-- Der Leader fragt den Status ohnehin für Promotion und Replikationsanzeige ab. Er schätzt die Abweichung als
-  `remote − (t0 + t1)/2` und verwirft Messungen mit einer Laufzeit über 1 s.
-- Die Node-Liste der Admin-API bekommt `clockOffsetMs` (optional; der Leader selbst hat 0).
-- Die Admin-UI zeigt den Wert und warnt ab 2 s (Konzept, FA-OBS-01).
-- Der Systemalert dazu folgt mit AP-3.6.
+- `GetStatusResponse` receives `wall_clock_unix_ms` (new field, backward compatible).
+- The leader queries the status anyway for promotion and replication display. It estimates the deviation as
+  `remote − (t0 + t1)/2` and discards measurements with a round-trip time over 1 s.
+- The node list of the admin API receives `clockOffsetMs` (optional; the leader itself has 0).
+- The admin UI shows the value and warns from 2 s (concept, FA-OBS-01).
+- The corresponding system alert follows with AP-3.6.
 
 **3. Test**
 
-- Integrationstest in `internal/clusterhost` mit 3 Votern und folgenden Uhren:
-    - Node B um +90 s versetzt, Node C um −90 s versetzt;
-    - danach C um +6 min versetzt.
-- Erwartet wird:
-    - Der Cluster bildet sich bzw. bleibt bestehen, Schreiben über jeden Node funktioniert.
-    - Ein auf A ausgestelltes Access-Token wird auf B nur innerhalb der dokumentierten Toleranz akzeptiert.
-    - Die Admin-API zeigt die Abweichungen mit ±1 s Genauigkeit.
-    - Bei 6 min Versatz scheitern neue Zertifikate von C erwartbar an `NotBefore`. Der Test hält die Fehlermeldung fest.
-- Die Ergebnisse gehen als Toleranzangaben in die Betriebsdoku: NTP ist Pflicht, und es wird beschrieben, was ab welchem
-  Versatz passiert.
+- Integration test in `internal/clusterhost` with 3 voters and the following clocks:
+    - node B shifted by +90 s, node C shifted by −90 s;
+    - then C shifted by +6 min.
+- Expected:
+    - The cluster forms or remains intact; writing via every node works.
+    - An access token issued on A is accepted on B only within the documented tolerance.
+    - The admin API shows the deviations with ±1 s accuracy.
+    - At 6 min offset, new certificates from C are expected to fail at `NotBefore`. The test records the error message.
+- The results go into the operations documentation as tolerance values: NTP is mandatory, and it is described what happens
+  from which offset onward.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Clock-Skew ist reproduzierbar getestet, ohne Testschnittstellen im Binary.
-    - Die geforderte Anzeige der Uhrzeitabweichung kommt hinzu und schafft die Grundlage für den Systemalert (AP-3.6).
-- **Negativ / Risiken:**
-    - Abweichung von Pflichtenheft 13.1: Clock-Skew läuft nicht im Container-Chaos-Test, sondern als Integrationstest.
-    - Uhrfehler, die nur in Bibliotheken außerhalb der injizierten Pfade wirken, bleiben ungetestet.
-    - Viele Konstruktoren ändern sich, das kann Konflikte mit paralleler Arbeit geben.
-- **Folgearbeiten:**
-    - Pflichtenheft 13.1 präzisieren (Clock-Skew → Integrationstest, ADR 0020).
-    - Systemalert „Uhrzeitabweichung > 2 s“ in AP-3.6.
+- **Positive:**
+    - Clock skew is tested reproducibly, without test interfaces in the binary.
+    - The required display of the clock offset is added and creates the basis for the system alert (AP-3.6).
+- **Negative / risks:**
+    - Deviation from requirements specification 13.1: clock skew does not run in the container chaos test, but as an
+      integration test.
+    - Clock errors that act only in libraries outside the injected paths remain untested.
+    - Many constructors change, which can cause conflicts with parallel work.
+- **Follow-up work:**
+    - Refine requirements specification 13.1 (clock skew → integration test, ADR 0020).
+    - System alert “clock deviation > 2 s” in AP-3.6.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung         |
+| Date       | Status   | By       | Note              |
 |------------|----------|----------|-------------------|
 | 2026-11-15 | Proposed | Claude   |                   |
-| 2026-11-15 | Accepted | Projektinhaber | im Chat bestätigt |
+| 2026-11-15 | Accepted | Project owner | confirmed in chat |

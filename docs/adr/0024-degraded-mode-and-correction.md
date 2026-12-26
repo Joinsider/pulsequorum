@@ -1,213 +1,207 @@
-# ADR 0024: Degraded-Modus, Absender-Sicht und Korrektur nach Quorum-Rückkehr
+# ADR 0024: Degraded Mode, Sender View and Correction After Return of Quorum
 
 |                 |                                                                                                                                                                                              |
 |-----------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                                                                                                                     |
-| **Datum**       | 2026-11-16                                                                                                                                                                                   |
-| **Entscheider** | Projektinhaber                                                                                                                                                                                     |
-| **Bezug**       | FA-ALR-10/11, FA-UPT-07, NFA-REL-06, AS-04, PF-28, Konzept 9.3 (E8), ADR 0014 (Outbox), 0018 (Befehlsversionen), 0021 (Bewertung auf dem Leader), 0022 (Selbstgesundheit), 0023 (Drosselung) |
+| **Date**        | 2026-11-16                                                                                                                                                                                   |
+| **Decider**     | Project owner                                                                                                                                                                                     |
+| **References**  | FA-ALR-10/11, FA-UPT-07, NFA-REL-06, AS-04, PF-28, Concept 9.3 (E8), ADR 0014 (outbox), 0018 (command versions), 0021 (evaluation on the leader), 0022 (self-health), 0023 (throttling) |
 
-## Kontext
+## Context
 
-Ohne Quorum gibt es keinen Leader. Seit ADR 0021 bewertet und alarmiert nur der Leader, eine Partition ohne Quorum ist
-also stumm. Gefordert ist:
+Without quorum there is no leader. Since ADR 0021, only the leader evaluates and alerts, so a partition without quorum is
+silent. Required is:
 
-- **FA-ALR-10 (E8):** Je Minderheitspartition versendet der erreichbare Voter mit der kleinsten ID die Alerts,
-  gekennzeichnet mit „⚠ unbestätigt – Cluster degraded (x/n Nodes)“. Er führt ein lokales Versandprotokoll. Nach der
-  Rückkehr des Quorums folgen ein Abgleich und gegebenenfalls eine Korrektur („Fehlalarm“ bzw. „bestätigt“).
-- **FA-ALR-11:** Jeder Alert enthält die Sicht des Absenders, also die Zahl der erreichbaren Voter und die meldenden
-  Nodes.
-- **FA-UPT-07:** Unbestätigte Statuswechsel aus dem Degraded-Modus werden nach der Rückkehr des Quorums neu bewertet.
-- **NFA-REL-06:** Bei Quorumverlust wird weiter gemessen, gelesen und unbestätigt alarmiert. Nach der Rückkehr
-  konvergiert der Cluster ohne manuellen Eingriff.
-- **AS-04:** Bei einer Partition 2|1 mit ausgefallenem Ziel alarmiert die Mehrheit bestätigt und die Minderheit
-  unbestätigt. Nach der Heilung folgt eine Korrektur oder Bestätigung, und die Daten sind identisch.
+- **FA-ALR-10 (E8):** For each minority partition, the reachable voter with the smallest ID sends the alerts, marked with
+  “⚠ unconfirmed – cluster degraded (x/n nodes)”. It keeps a local dispatch log. After the return of quorum, a reconciliation
+  and, if necessary, a correction follow (“false alarm” or “confirmed”).
+- **FA-ALR-11:** Every alert contains the view of the sender, that is, the number of reachable voters and the reporting
+  nodes.
+- **FA-UPT-07:** Unconfirmed status changes from the degraded mode are re-evaluated after the return of quorum.
+- **NFA-REL-06:** In case of loss of quorum, measurement, reading and unconfirmed alerting continue. After the return, the
+  cluster converges without manual intervention.
+- **AS-04:** In a 2|1 partition with a failed target, the majority alerts confirmed and the minority unconfirmed. After the
+  healing, a correction or confirmation follows, and the data are identical.
 
-Was schon da ist:
+What already exists:
 
-- Ohne Quorum kann jeder Voter die Klasse A lesen: Monitore, Kanäle, Wartungsfenster, Status. Mit dem lokalen Keyring
-  kann er auch Kanalgeheimnisse entschlüsseln.
-- Heartbeats (Klasse B) werden weiter zwischen den erreichbaren Nodes repliziert.
-- Der Aggregator (ADR 0021) bewertet Slots über eine austauschbare `Cluster`-Schnittstelle.
-- `SetMonitorState.confirmed` existiert schon und ist bisher immer `true`.
-- `monitor_status_history` ist die Quelle der Konsens-Uptime.
-- `GetStatus` zwischen Votern liefert `leader_id` und das Selbsttest-Ergebnis.
+- Without quorum, every voter can read class A data: monitors, channels, maintenance windows, status. With the local keyring
+  it can also decrypt channel secrets.
+- Heartbeats (class B) continue to be replicated between the reachable nodes.
+- The aggregator (ADR 0021) evaluates slots via a replaceable `Cluster` interface.
+- `SetMonitorState.confirmed` already exists and has so far always been `true`.
+- `monitor_status_history` is the source of the consensus uptime.
+- `GetStatus` between voters returns `leader_id` and the self-test result.
 
-Zwei Fälle sind zu unterscheiden:
+Two cases must be distinguished:
 
-- **Teilpartition (z.B. 2|1):** Die Mehrheit hat weiter einen Leader. Ihre Historie hat keine Lücke. Nur die Minderheit
-  ist im Degraded-Modus.
-- **Vollständiger Verlust (z.B. 1|1|1 oder 2 von 3 Nodes aus):** Niemand hat einen Leader, und für die Dauer des
-  Ausfalls entsteht keine bestätigte Historie.
+- **Partial partition (e.g., 2|1):** The majority still has a leader. Its history has no gap. Only the minority is in the
+  degraded mode.
+- **Complete loss (e.g., 1|1|1 or 2 of 3 nodes out):** Nobody has a leader, and for the duration of the outage no confirmed
+  history arises.
 
-## Optionen
+## Options
 
-### Option A: Minderheit bleibt stumm
+### Option A: Minority remains silent
 
-- Vorteile: Keine Duplikate, nichts zu korrigieren.
-- Nachteile: Widerspricht E8 und FA-ALR-10. Fallen zwei von drei Nodes aus, gehen echte Ausfälle unbemerkt durch.
+- Pros: No duplicates, nothing to correct.
+- Cons: Contradicts E8 and FA-ALR-10. If two of three nodes fail, real outages go unnoticed.
 
-### Option B: Lokaler Absender, lokales Protokoll, Abgleich über Raft nach der Rückkehr
+### Option B: Local sender, local log, reconciliation via Raft after the return
 
-- Der Absender bewertet mit dem bestehenden Aggregator. Statt per Raft schreibt er in ein lokales Protokoll und
-  versendet direkt.
-- Nach der Rückkehr meldet er sein Protokoll per Raft. Der Leader fällt je unbestätigtem Alert ein Urteil und schließt
-  Lücken in der Historie aus den Heartbeats.
-- Vorteile: Nutzt Aggregator, Sender und Drosselung wieder. Urteil und Korrektur sind replizierter Zustand. Die FSM
-  bleibt deterministisch, weil das Urteil im Befehl steht.
-- Nachteile: Zwei neue Befehle, eine erweiterte Meldung, Befehlsversion 5. Bei asymmetrischen Partitionen sind mehrere
-  Absender möglich.
+- The sender evaluates with the existing aggregator. Instead of writing via Raft, it writes into a local log and sends
+  directly.
+- After the return, it reports its log via Raft. The leader issues a verdict for each unconfirmed alert and closes gaps in the
+  history from the heartbeats.
+- Pros: Reuses aggregator, sender and throttling. Verdict and correction are replicated state. The FSM remains deterministic,
+  because the verdict is in the command.
+- Cons: Two new commands, an extended message, command version 5. With asymmetric partitions, several senders are possible.
 
-### Option C: Schatten-FSM je Partition, die nach der Heilung zusammengeführt wird
+### Option C: Shadow FSM per partition, merged after healing
 
-- Vorteile: Volle Historie auch während der Partition.
-- Nachteile: Das ist Konfliktauflösung zwischen divergenten Zuständen, also genau das, was Raft vermeidet. Hoher Aufwand
-  und schwer zu testen.
+- Pros: Full history even during the partition.
+- Cons: This is conflict resolution between divergent states, exactly what Raft avoids. High effort and hard to test.
 
-## Entscheidung
+## Decision
 
 **Option B.**
 
-**1. Erkennung.**
+**1. Detection.**
 
-- Ein Voter ist **degraded**, wenn er seit `DEGRADED_AFTER` (Standard 15 s) keinen Leader kennt.
-- Der Zustand endet, sobald ein Leader bekannt ist und der Node dessen Commit-Index angewandt hat.
-- Probes (P5) haben keinen Degraded-Modus.
+- A voter is **degraded** if it has known no leader for `DEGRADED_AFTER` (default 15 s).
+- The state ends as soon as a leader is known and the node has applied its commit index.
+- Probes (P5) have no degraded mode.
 
-**2. Erreichbarkeit und Absenderwahl.**
+**2. Reachability and sender selection.**
 
-- Ein degradierter Voter fragt alle 5 s jeden registrierten Voter aus dem lokalen Register per `GetStatus` ab (Timeout 2
-  s, mTLS wie bisher).
-- **Erreichbar** ist ein Peer, der in den letzten 15 s geantwortet hat.
-- **Partition** ist der Node selbst plus die erreichbaren Peers, die ebenfalls keinen Leader melden (`leader_id` leer).
-- **Absender** ist der Node mit der kleinsten ID in der Partition. Nodes mit fehlgeschlagenem Selbsttest
-  (`self_check_failed`, ADR 0022) werden übersprungen, außer alle haben ihn nicht bestanden.
-- Jeder Node rechnet die Wahl selbst aus; es gibt keine Abstimmung. Sehen sich zwei Nodes asymmetrisch, sind zwei
-  Absender möglich. Die Absender-Sicht (Punkt 5) macht das für Empfänger einordenbar.
+- A degraded voter queries every registered voter from the local registry every 5 s via `GetStatus` (timeout 2 s, mTLS as
+  before).
+- **Reachable** is a peer that has responded within the last 15 s.
+- **Partition** is the node itself plus the reachable peers that likewise report no leader (`leader_id` empty).
+- **Sender** is the node with the smallest ID in the partition. Nodes with a failed self-test (`self_check_failed`, ADR 0022)
+  are skipped, unless all have failed it.
+- Each node computes the choice itself; there is no vote. If two nodes see asymmetric views, two senders are possible. The
+  sender view (point 5) makes this classifiable for recipients.
 
-**3. Bewertung und Versand im Degraded-Modus.**
+**3. Evaluation and dispatch in the degraded mode.**
 
-- Nur der Absender bewertet. Er nutzt den Aggregator aus ADR 0021 mit denselben Slot-Regeln, Retries und
-  Recovery-Schwellen und mit `Exclude` aus ADR 0022.
-- Ausgangspunkt ist der zuletzt bestätigte Status aus dem lokalen Zustand.
-- Melder sind nur die Nodes der Partition, deren Heartbeats er ohnehin per Replikation erhält.
-- Statt `SetMonitorState` per Raft legt er einen Eintrag im **lokalen Protokoll** an und versendet ihn direkt. Dafür
-  nutzt er die Kanäle, Ereignisfilter und Wartungsfenster aus dem lokalen Zustand sowie Sender, Rate-Limit und Bündelung
-  aus ADR 0023.
-- Monitore, die im bestätigten Zustand `flapping` sind, bleiben unterdrückt. Neues Flapping erkennt der Degraded-Modus
-  nicht.
-- Kennzeichnung: Titel mit dem Präfix „⚠ unbestätigt – Cluster degraded (x/n Nodes)“, wobei x die Größe der Partition
-  und n die Zahl der registrierten Voter ist. In der Nutzlast steht `confirmed: false`. Die `alertId` hat einen eigenen
-  Namensraum (`degraded:<node>:<monitor>:<since>:<status>`).
-- **Schutz vor Alarmflut (PF-28):**
-    - Schlägt der eigene Selbsttest fehl, versendet der Absender keine Monitor-Alerts.
-    - Wechseln innerhalb eines Bündelfensters mehr als 50 % der Monitore eines Mandanten (mindestens 5) auf DOWN, geht
-      statt der Einzelalerts eine Sammelnachricht raus („node-c sieht n Monitore DOWN, vermutlich eigenes Netzproblem“).
-      Die Einträge stehen trotzdem im Protokoll.
-- Zustellung: Wiederholung mit dem Backoff aus ADR 0014, nur im Speicher und nur solange der Node Absender bleibt. *At
-  least once* gilt im Degraded-Modus nicht.
+- Only the sender evaluates. It uses the aggregator from ADR 0021 with the same slot rules, retries and recovery thresholds,
+  and with `Exclude` from ADR 0022.
+- The starting point is the last confirmed status from the local state.
+- Reporters are only the nodes of the partition whose heartbeats it receives anyway via replication.
+- Instead of `SetMonitorState` via Raft, it creates an entry in the **local log** and sends it directly. For this it uses the
+  channels, event filters and maintenance windows from the local state, as well as sender, rate limit and bundling from ADR
+  0023.
+- Monitors that are `flapping` in the confirmed state remain suppressed. The degraded mode does not detect new flapping.
+- Marking: title with the prefix “⚠ unconfirmed – cluster degraded (x/n nodes)”, where x is the size of the partition and n
+  is the number of registered voters. The payload contains `confirmed: false`. The `alertId` has its own namespace
+  (`degraded:<node>:<monitor>:<since>:<status>`).
+- **Protection against alert floods (PF-28):**
+    - If the node's own self-test fails, the sender sends no monitor alerts.
+    - If more than 50% of a tenant's monitors (at least 5) switch to DOWN within a bundling window, a collective message is
+      sent instead of the individual alerts (“node-c sees n monitors DOWN, probably its own network problem”). The entries
+      nevertheless remain in the log.
+- Delivery: retry with the backoff from ADR 0014, in memory only and only as long as the node remains sender. *At least once*
+  does not apply in the degraded mode.
 
-**4. Lokales Protokoll.**
+**4. Local log.**
 
-- Neue node-lokale Tabelle `degraded_alerts` in `metrics.db`. Sie wird nicht repliziert und geht nicht in den
-  Fingerprint ein.
-- Spalten: `id`, `tenant_id`, `monitor_id`, `channel_id`, `status`, `since_ms`, `sent_ms`, `outcome`, `reachable`,
-  `total`, `reporters` (JSON) und `reported`.
-- Aufbewahrung 30 Tage.
-- Ein Absender, der seine Rolle verliert, behält seine Einträge. Ein neuer Absender startet wieder vom bestätigten
-  Status. Ein schon gemeldeter Wechsel kann dabei ein zweites Mal gemeldet werden. Dieses Risiko nehmen wir in Kauf.
+- New node-local table `degraded_alerts` in `metrics.db`. It is not replicated and does not enter the fingerprint.
+- Columns: `id`, `tenant_id`, `monitor_id`, `channel_id`, `status`, `since_ms`, `sent_ms`, `outcome`, `reachable`,
+  `total`, `reporters` (JSON) and `reported`.
+- Retention 30 days.
+- A sender that loses its role keeps its entries. A new sender starts again from the confirmed status. A change that has
+  already been reported may therefore be reported a second time. We accept this risk.
 
-**5. Absender-Sicht in jedem Alert (FA-ALR-11, ab Befehlsversion 5).**
+**5. Sender view in every alert (FA-ALR-11, from command version 5).**
 
-- `AlertPayload` erhält `sender: {node_id, reachable_voters, total_voters, reporters[], confirmed}`. Shoutrrr-Texte
-  enden mit einer Zeile wie „Sicht: node-a · 3/3 Voter · gemeldet von node-a, node-b, node-c“.
-- Bei bestätigten Alerts zählt `reachable_voters` die gesunden Voter im Register (ADR 0017). `reporters` sind die Nodes,
-  die im entscheidenden Slot gemeldet haben.
-- Dafür erhält `SetMonitorState` das additive Feld `reporters` (vom Leader gesetzt). Die FSM übernimmt es unverändert in
-  den Outbox-Eintrag.
-- Unter Level 5 fehlt `reporters`; die Sicht enthält dann nur Absender und Voter-Zahl.
+- `AlertPayload` receives `sender: {node_id, reachable_voters, total_voters, reporters[], confirmed}`. Shoutrrr texts end with a
+  line such as “View: node-a · 3/3 voters · reported by node-a, node-b, node-c”.
+- For confirmed alerts, `reachable_voters` counts the healthy voters in the registry (ADR 0017). `reporters` are the nodes that
+  reported in the decisive slot.
+- For this, `SetMonitorState` receives the additive field `reporters` (set by the leader). The FSM takes it over unchanged into
+  the outbox entry.
+- Below level 5, `reporters` is missing; the view then contains only the sender and the voter count.
 
-**6. Abgleich nach der Rückkehr (FA-ALR-10, ab Befehlsversion 5).**
+**6. Reconciliation after the return (FA-ALR-10, from command version 5).**
 
-- Sobald ein Node nicht mehr degraded ist, sendet er seine nicht gemeldeten Einträge per Write-Forwarding als
-  `ReportDegradedAlerts{node_id, entries[]}`. Er sendet sie in Blöcken zu je 100 und setzt danach `reported`.
-- Die FSM speichert sie in der neuen replizierten Tabelle `unconfirmed_alerts`, idempotent über `(node_id, local_id)`.
-- Der Leader fällt das Urteil, sobald der betroffene Zeitraum bestätigte Historie hat, also nach Punkt 7.
-    - **Bestätigt**, wenn `monitor_status_history` für den Monitor im Fenster
-      `[since − 2·Intervall, since + (retries + 2)·Intervall]` denselben Status zeigt.
-    - Sonst **Fehlalarm**.
-    - Einträge desselben Monitors und Kanals werden als Episode beurteilt: Ein Fehlalarm für DOWN macht das folgende UP
-      mit falsch.
-- Er schlägt `ResolveUnconfirmedAlerts{entries[]: {id, verdict}}` vor. Die FSM speichert das Urteil und legt
-  Outbox-Einträge an. Diese Einträge gehen an denselben Kanal und laufen über Drosselung und Bündelung.
-    - **Fehlalarm** wird immer gemeldet: „Fehlalarm: X war nicht DOWN (Sicht von node-c, 1/3 Voter)“.
-    - **Bestätigt** wird nur gemeldet, wenn derselbe Kanal für diesen Wechsel noch keinen bestätigten Alert bekommen
-      hat. Bei 2|1 hat die Mehrheit den Wechsel meist schon gemeldet.
-- Einträge, deren Zeitraum älter als die Rohdaten-Retention ist, werden ohne Nachricht als „nicht prüfbar“ geschlossen.
+- As soon as a node is no longer degraded, it sends its unreported entries via write forwarding as
+  `ReportDegradedAlerts{node_id, entries[]}`. It sends them in blocks of 100 and then sets `reported`.
+- The FSM stores them in the new replicated table `unconfirmed_alerts`, idempotent via `(node_id, local_id)`.
+- The leader issues the verdict as soon as the affected period has confirmed history, that is, after point 7.
+    - **Confirmed** if `monitor_status_history` for the monitor shows the same status in the window
+      `[since − 2·interval, since + (retries + 2)·interval]`.
+    - Otherwise **false alarm**.
+    - Entries of the same monitor and channel are judged as an episode: a false alarm for DOWN makes the following UP
+      wrong, too.
+- It proposes `ResolveUnconfirmedAlerts{entries[]: {id, verdict}}`. The FSM stores the verdict and creates outbox entries.
+  These entries go to the same channel and pass through throttling and bundling.
+    - A **false alarm** is always reported: “False alarm: X was not DOWN (view of node-c, 1/3 voters)”.
+    - **Confirmed** is only reported if the same channel has not yet received a confirmed alert for this change. With 2|1, the
+      majority has usually already reported the change.
+- Entries whose period is older than the raw data retention are closed without a message as “not verifiable”.
 
-**7. Neubewertung von Lücken (FA-UPT-07, ab Befehlsversion 5).**
+**7. Re-evaluation of gaps (FA-UPT-07, from command version 5).**
 
-- **Teilpartition:** Die Historie der Mehrheit bleibt, wie sie ist, denn sie wurde mit Quorum entschieden. Heartbeats
-  der Minderheit, die später eintreffen, ändern sie nicht.
-- **Vollständiger Verlust:** Ein neuer Leader prüft nach der Grace-Zeit, ob seit dem `issued_at_ms` des letzten
-  angewandten Befehls mehr Zeit vergangen ist als das Rückschaufenster des Aggregators. Ist das so, ist das eine Lücke.
-    - Zuerst wartet er auf den Heartbeat-Nachlauf: Anti-Entropy mit allen erreichbaren Peers abgeschlossen, höchstens 2
-      min.
-    - Dann bewertet er die Slots der Lücke (höchstens 24 h) mit denselben Regeln nach.
-    - Das Ergebnis schreibt er je Monitor als `RecordMonitorHistory{monitor_id, from_ms, to_ms, entries[]}`. Die FSM
-      ersetzt die Historie im Intervall und legt geschlossene Incidents an, markiert mit `reevaluated`. Sie legt
-      **keine** Outbox-Einträge an.
-    - Den aktuellen Status setzt der Leader danach normal per `SetMonitorState`. Ein noch andauernder Ausfall wird also
-      bestätigt alarmiert.
-- Das `issued_at_ms` des letzten Befehls fehlt bisher als Wert. Es kommt in `fsm_meta` und geht in den Fingerprint ein.
+- **Partial partition:** The history of the majority remains as it is, because it was decided with quorum. Heartbeats of the
+  minority that arrive later do not change it.
+- **Complete loss:** After the grace period, a new leader checks whether more time has passed since the `issued_at_ms` of the
+  last applied command than the lookback window of the aggregator. If so, this is a gap.
+    - First it waits for the heartbeat catch-up: anti-entropy completed with all reachable peers, at most 2 min.
+    - Then it re-evaluates the slots of the gap (at most 24 h) with the same rules.
+    - It writes the result per monitor as `RecordMonitorHistory{monitor_id, from_ms, to_ms, entries[]}`. The FSM replaces the
+      history in the interval and creates closed incidents, marked `reevaluated`. It creates **no** outbox entries.
+    - The leader then sets the current status normally via `SetMonitorState`. An outage that is still ongoing is thus alerted
+      as confirmed.
+- The `issued_at_ms` of the last command has so far been missing as a value. It is stored in `fsm_meta` and enters the
+  fingerprint.
 
-**Datenmodell und Verträge.**
+**Data model and contracts.**
 
-- `metrics.db`: Tabelle `degraded_alerts`, lokal.
-- `state.db`: Tabelle `unconfirmed_alerts` und `fsm_meta.last_issued_at_ms`; Spalte `incidents.reevaluated`.
+- `metrics.db`: table `degraded_alerts`, local.
+- `state.db`: table `unconfirmed_alerts` and `fsm_meta.last_issued_at_ms`; column `incidents.reevaluated`.
 - Proto:
     - `SetMonitorState.reporters`
-    - neue Befehle `ReportDegradedAlerts`, `ResolveUnconfirmedAlerts` und `RecordMonitorHistory`
-    - `GetStatusResponse` bleibt unverändert (`leader_id` und Selbsttest reichen)
-- API (additiv):
-    - `GET /api/v1/health` erhält `degraded`, `degraded_since` und `partition` (Node-IDs).
-    - Incidents erhalten `reevaluated`.
-    - Die Cluster-Ansicht zeigt den Degraded-Zustand und offene unbestätigte Alerts.
-- Konfiguration: `DEGRADED_AFTER` (Standard 15 s, `0` schaltet den Versand im Degraded-Modus ab).
-- Feature-Gate: Befehlsversion 5. Darunter versendet der Degraded-Absender trotzdem, weil er die FSM nicht braucht.
-  Abgleich, Korrektur, Neubewertung und `reporters` fehlen dann.
+    - new commands `ReportDegradedAlerts`, `ResolveUnconfirmedAlerts` and `RecordMonitorHistory`
+    - `GetStatusResponse` remains unchanged (`leader_id` and self-test suffice)
+- API (additive):
+    - `GET /api/v1/health` receives `degraded`, `degraded_since` and `partition` (node IDs).
+    - Incidents receive `reevaluated`.
+    - The cluster view shows the degraded state and open unconfirmed alerts.
+- Configuration: `DEGRADED_AFTER` (default 15 s, `0` switches off dispatch in the degraded mode).
+- Feature gate: command version 5. Below it, the degraded sender still dispatches, because it does not need the FSM.
+  Reconciliation, correction, re-evaluation and `reporters` are then missing.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Auch ohne Quorum gehen Alarme raus (E8).
-    - Empfänger sehen bei jedem Alert, aus welcher Sicht er kommt.
-    - Fehlalarme der Minderheit werden nachträglich als solche gemeldet.
-    - Die Uptime hat nach einem vollständigen Ausfall keine Lücke, sondern eine nachbewertete Historie.
-    - Aggregator, Sender und Drosselung bleiben eine Implementierung.
-- **Negativ / Risiken:**
-    - Bei 2|1 bekommen Empfänger einen Wechsel zweimal, einmal bestätigt und einmal unbestätigt. Das ist gewollt und
-      gekennzeichnet.
-    - Asymmetrische Partitionen und Wechsel des Absenders können zusätzliche Duplikate erzeugen.
-    - Ist die Minderheit vom Cluster getrennt, hat aber Internet, misst sie echt. Ihr „Fehlalarm“-Urteil kann dann
-      falsch sein, wenn die Mehrheit ihrerseits das Ziel nicht sah. Das Urteil folgt immer der bestätigten Historie.
-    - Die Nachbewertung erzeugt Incidents ohne Benachrichtigung. Ein Ausfall, der vollständig in die Lücke fällt und vom
-      Degraded-Absender nicht gemeldet wurde, erscheint nur in der UI.
-    - Drei neue Befehle und zwei Migrationen im Rolling-Update-Pfad.
-- **Folgearbeiten:**
-    - Systemalert „Quorum verloren/wiederhergestellt“ und Metriken (AP-3.6).
-    - Abnahme AS-04 im Chaos-Harness (AP-3.7).
+- **Positive:**
+    - Alerts go out even without quorum (E8).
+    - Recipients see with every alert from which view it comes.
+    - False alarms of the minority are reported afterwards as such.
+    - After a complete outage, the uptime has no gap but a re-evaluated history.
+    - Aggregator, sender and throttling remain one implementation.
+- **Negative / risks:**
+    - With 2|1, recipients receive a change twice, once confirmed and once unconfirmed. This is intended and marked.
+    - Asymmetric partitions and changes of sender can create additional duplicates.
+    - If the minority is cut off from the cluster but has internet access, it measures genuinely. Its “false alarm” verdict can
+      then be wrong if the majority did not see the target itself. The verdict always follows the confirmed history.
+    - The re-evaluation creates incidents without notification. An outage that falls entirely into the gap and was not reported
+      by the degraded sender appears only in the UI.
+    - Three new commands and two migrations in the rolling-update path.
+- **Follow-up work:**
+    - System alert “quorum lost/restored” and metrics (AP-3.6).
+    - Acceptance of AS-04 in the chaos harness (AP-3.7).
     - Tests:
-        - Tabellentest Absenderwahl (inkl. Selbsttest und asymmetrischer Sicht)
-        - Aggregator mit lokalem Protokoll
-        - Flutschutz
-        - FSM-Tabellentests für die drei Befehle, jeweils Level 4 gegen 5
-        - Urteilsregel (Fenstergrenzen, Episoden)
-        - Clustertest 2|1 und 1|1|1 mit Heilung und identischen Fingerprints
+        - Table test for sender selection (incl. self-test and asymmetric view)
+        - Aggregator with local log
+        - Flood protection
+        - FSM table tests for the three commands, each level 4 against 5
+        - Verdict rule (window boundaries, episodes)
+        - Cluster test 2|1 and 1|1|1 with healing and identical fingerprints
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                           |
+| Date       | Status   | By       | Note                                                                |
 |------------|----------|----------|---------------------------------------------------------------------|
 | 2026-11-16 | Proposed | Claude   |                                                                     |
-| 2026-11-16 | Accepted | Projektinhaber | im Chat angenommen („Annehmen, umsetzen“), eingetragen durch Claude |
+| 2026-11-16 | Accepted | Project owner | accepted in chat (“Accept, implement”), entered by Claude |

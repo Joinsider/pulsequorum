@@ -1,81 +1,81 @@
-# ADR 0005: Konsens mit hashicorp/raft und FSM-Design
+# ADR 0005: Consensus with hashicorp/raft and FSM design
 
 |                 |                                                                   |
 |-----------------|-------------------------------------------------------------------|
 | **Status**      | Accepted                                                          |
-| **Datum**       | 2026-10-19                                                        |
-| **Entscheider** | Projektinhaber                                                          |
-| **Bezug**       | FA-CLU-01..12, FA-NODE-03, PF-01..09, O-01, Konzept 6.1, E10, E12 |
+| **Date**        | 2026-10-19                                                        |
+| **Decider**     | Project owner                                                          |
+| **References**  | FA-CLU-01..12, FA-NODE-03, PF-01..09, O-01, Concept 6.1, E10, E12 |
 
-## Kontext
+## Context
 
-Konfiguration und Zustand (Datenklasse A) müssen auf allen Votern stark konsistent sein; ein Single-Node muss ohne
-Migration zum Cluster wachsen. Recherchierte Fallstricke: einmaliges Bootstrap, unsichere parallele
-Mitgliedschaftsänderungen, Adresswechsel in Containern, unklare Ergebnisse bei Leadership-Verlust, Snapshot-Schleifen
-bei zu kleinem `TrailingLogs`, Determinismus der FSM.
+Configuration and state (data class A) must be strongly consistent on all voters; a single node must grow into a cluster
+without migration. Researched pitfalls: one-time bootstrap, unsafe parallel membership changes, address changes in
+containers, unclear results on loss of leadership, snapshot loops with too small a `TrailingLogs`, determinism of the FSM.
 
-## Optionen
+## Options
 
-### Option A: `hashicorp/raft` (MPL-2.0, v1.8.x) + `raft-boltdb/v2` als Log-/Stable-Store
+### Option A: `hashicorp/raft` (MPL-2.0, v1.8.x) + `raft-boltdb/v2` as log/stable store
 
-- Vorteile: Produktionsbewährt (Consul, Nomad, Vault), Leadership Transfer, Nicht-Voter, `ReloadConfig`; boltdb-Store
-  ausgereift.
-- Nachteile: Netzwerk-Transport eigener Bauart (siehe ADR 0006); boltdb-Datei wächst ohne Compaction.
+- Pros: Proven in production (Consul, Nomad, Vault), leadership transfer, non-voters, `ReloadConfig`; boltdb store
+  mature.
+- Cons: Network transport of its own design (see ADR 0006); boltdb file grows without compaction.
 
 ### Option B: `hashicorp/raft` + `raft-wal`
 
-- Vorteile: Bessere Schreibleistung, kein Wachstum wie bei bolt.
-- Nachteile: Laut README weiterhin experimentell; Migrationspfade in Vault/Consul aufwendig.
+- Pros: Better write performance, no growth like with bolt.
+- Cons: According to the README still experimental; migration paths in Vault/Consul are complex.
 
 ### Option C: `etcd-io/raft`
 
-- Vorteile: Sehr robust, vom etcd-Team gepflegt.
-- Nachteile: Nur der Algorithmus – Transport, Storage, Snapshots, Membership-Workflow selbst bauen; deutlich mehr
-  Aufwand.
+- Pros: Very robust, maintained by the etcd team.
+- Cons: Only the algorithm – transport, storage, snapshots and the membership workflow must be built yourself; considerably
+  more effort.
 
-### Option D: rqlite/dqlite einbetten
+### Option D: Embed rqlite/dqlite
 
-- Nachteile: rqlite ist als eigener Prozess gedacht; dqlite benötigt CGO. Beides widerspricht E10/ein statisches Binary.
+- Cons: rqlite is intended as its own process; dqlite requires CGO. Both contradict E10 / a static binary.
 
-## Entscheidung
+## Decision
 
-**Option A**, Wechsel auf `raft-wal` später über ADR möglich (Store ist austauschbar, aber nie gemischt im Cluster).
+**Option A**; a switch to `raft-wal` later via ADR is possible (the store is replaceable, but never mixed within a
+cluster).
 
-FSM-Design:
+FSM design:
 
-1. **Befehle** sind versionierte Protobuf-Nachrichten
-   (`Command{ version, request_id, issued_at_ms, actor, tenant_id, oneof payload }`). Zeitstempel und neue IDs (UUIDv7)
-   setzt der Leader **vor** `Apply`; die FSM liest nie die Uhr oder Zufall (FA-CLU-07).
-2. **Materialisierung** in die lokale SQLite-Datenbank (Klasse-A-Tabellen) innerhalb einer Transaktion je Log-Eintrag;
-   der angewandte Raft-Index wird in derselben Transaktion gespeichert. Beim Start werden nur Einträge nach diesem Index
-   erneut angewandt (schneller Neustart statt Replay).
-3. **Request-Dedup**: Tabelle `request_dedup(request_id, applied_index, result)` mit Aufbewahrung 24 h (anhand
-   `issued_at_ms` der Befehle, deterministisch) (FA-CLU-06).
-4. **Snapshots**: `VACUUM INTO` einer Kopie der Klasse-A-Tabellen in eine temporäre Datei, Restore ersetzt diese
-   Tabellen atomar. Klasse-B-Daten (Heartbeats) sind nie Teil des Snapshots.
-5. **Parameter**: `SnapshotThreshold` 8192, `TrailingLogs` 20 000, `SnapshotInterval` 2 min; per Konfiguration änderbar.
-6. **Bootstrap-Erkennung**: `raft.HasExistingState` entscheidet; nur ein Node ohne Zustand **und** ohne `CLUSTER_JOIN`
-   bootstrappt (FA-CLU-02).
-7. **Mitgliedschaft**: Beitritt als Nicht-Voter (`AddNonvoter`), Promotion zu Voter nach Aufholen (Index-Abstand < 100).
-   Ein Mutex auf dem Leader serialisiert Änderungen und wartet auf den Commit (FA-CLU-04). Keine automatische Entfernung
+1. **Commands** are versioned Protobuf messages
+   (`Command{ version, request_id, issued_at_ms, actor, tenant_id, oneof payload }`). The leader sets timestamps and new
+   IDs (UUIDv7) **before** `Apply`; the FSM never reads the clock or randomness (FA-CLU-07).
+2. **Materialization** into the local SQLite database (class-A tables) within one transaction per log entry;
+   the applied Raft index is stored in the same transaction. On startup, only entries after this index are applied again
+   (fast restart instead of replay).
+3. **Request dedup**: table `request_dedup(request_id, applied_index, result)` with retention of 24 h (based on
+   `issued_at_ms` of the commands, deterministic) (FA-CLU-06).
+4. **Snapshots**: `VACUUM INTO` a copy of the class-A tables into a temporary file; restore replaces these tables
+   atomically. Class-B data (heartbeats) is never part of the snapshot.
+5. **Parameters**: `SnapshotThreshold` 8192, `TrailingLogs` 20,000, `SnapshotInterval` 2 min; changeable via configuration.
+6. **Bootstrap detection**: `raft.HasExistingState` decides; only a node without state **and** without `CLUSTER_JOIN`
+   bootstraps (FA-CLU-02).
+7. **Membership**: joining as a non-voter (`AddNonvoter`), promotion to voter after catching up (index gap < 100).
+   A mutex on the leader serializes changes and waits for the commit (FA-CLU-04). No automatic removal
    (FA-CLU-08).
-8. **Feature-Gates**: Jeder Node meldet seine unterstützte Befehlsversion; neue Befehlsversionen werden erst verwendet,
-   wenn alle Voter sie unterstützen (FA-CLU-12).
-9. **Node-Identität**: Raft-`ServerID` = persistente zufällige Node-ID; `ServerAddress` = stabile Advertise-Adresse
+8. **Feature gates**: each node reports its supported command version; new command versions are only used once all
+   voters support them (FA-CLU-12).
+9. **Node identity**: Raft `ServerID` = persistent random node ID; `ServerAddress` = stable advertise address
    (DNS).
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Bewährte Bibliothek, kleine Snapshots, schneller Neustart, Determinismus testbar.
-- Negativ: MPL-2.0-Abhängigkeit (Datei-Copyleft, kompatibel mit AGPL und kommerzieller Nutzung, da unverändert genutzt);
-  eigene Arbeit für Transport (ADR 0006).
-- Risiken: Prüfen, dass v1.8.x die Korrektur für Mitgliedschaftsänderungen über Term-Grenzen enthält (Raft-Spike
+- Positive: Proven library, small snapshots, fast restart, determinism testable.
+- Negative: MPL-2.0 dependency (file-level copyleft, compatible with AGPL and commercial use, since used unchanged);
+  own work for the transport (ADR 0006).
+- Risks: Verify that v1.8.x contains the fix for membership changes across term boundaries (Raft spike
   AP-0.14).
-- Folgearbeiten: Raft-Spike validiert Bootstrap-Erkennung, Nicht-Voter-Promotion und Snapshot/Restore.
+- Follow-up work: Raft spike validates bootstrap detection, non-voter promotion and snapshot/restore.
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                 |
+| Date       | Status   | By       | Note                                      |
 |------------|----------|----------|-------------------------------------------|
 | 2026-10-19 | Proposed | Claude   |                                           |
-| 2026-10-19 | Accepted | Projektinhaber | im Chat für alle ADRs 0001–0011 bestätigt |
+| 2026-10-19 | Accepted | Project owner | confirmed in chat for all ADRs 0001–0011 |

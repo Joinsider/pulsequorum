@@ -1,466 +1,362 @@
-# ADR 0027: OIDC-Anbindung mit Profilen (generisch und Zitadel)
+# ADR 0027: OIDC integration with profiles (generic and Zitadel)
 
 |                 |                                                                                                             |
 |-----------------|-------------------------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                                    |
-| **Datum**       | 2026-11-17                                                                                                  |
-| **Entscheider** | Projektinhaber                                                                                                    |
-| **Bezug**       | FA-AUTH-05..09, FA-TEN-02/03, NFA-SEC-04/05, PF-31, PF-34, ADR 0008, ADR 0010, ADR 0018, ADR 0019, ADR 0025 |
+| **Date**        | 2026-11-17                                                                                                  |
+| **Decider**     | Project owner                                                                                               |
+| **References**  | FA-AUTH-05..09, FA-TEN-02/03, NFA-SEC-04/05, PF-31, PF-34, ADR 0008, ADR 0010, ADR 0018, ADR 0019, ADR 0025 |
 
-## Kontext
+## Context
 
-Das Pflichtenheft sieht neben dem lokalen Modus nur Zitadel als externen IdP vor (FA-AUTH-05..08). Wer selbst hostet,
-hat aber meist schon einen IdP, etwa Keycloak, Authentik, Authelia, Entra ID oder Google Workspace. Zitadel als einzige
-Option schließt diese Nutzer aus. Deshalb soll jeder OIDC-Anbieter nutzbar sein. Zitadel bleibt das vollständig
-getestete Profil und ist der einzige Weg zu mehreren Mandanten.
+Apart from local mode, the requirements specification (Pflichtenheft) foresees only Zitadel as external IdP (FA-AUTH-05..08). However, people who self-host usually already have an IdP, such as Keycloak, Authentik, Authelia, Entra ID or Google Workspace. Zitadel as the only option would exclude these users. Therefore every OIDC provider should be usable. Zitadel remains the fully tested profile and is the only way to get multiple tenants.
 
-Die Anforderungen gelten unverändert für jeden Anbieter:
+The requirements apply unchanged to every provider:
 
-- **FA-AUTH-05:** Authorization Code Flow mit PKCE. Die Voter prüfen JWT-Access-Tokens lokal über gecachte JWKS: Issuer
-  exakt, Audience, `exp`/`nbf`, Algorithmus fest. Opake Tokens werden mit klarer Meldung abgelehnt.
-- **FA-AUTH-06:** Die Autorisierung prüft immer Mandant und Rolle zusammen, nie nur die Audience (PF-31).
-- **FA-AUTH-07:** Fällt der IdP aus, laufen bestehende Sitzungen, Checks und Alerts weiter. Bei unbekanntem `kid` wird
-  nachgeladen, aber mit Rate-Limit.
-- **NFA-SEC-04:** Tokens liegen in der SPA nur im Speicher.
-- **ADR 0025:** Der Mandant `_system` ist für alle Akteure gesperrt. `auth.FromContext` lehnt ihn ab, und das bleibt so.
+- **FA-AUTH-05:** Authorization Code Flow with PKCE. The voters verify JWT access tokens locally via a cached JWKS: issuer exact, audience, `exp`/`nbf`, fixed algorithm. Opaque tokens are rejected with a clear message.
+- **FA-AUTH-06:** Authorization always checks tenant and role together, never only the audience (PF-31).
+- **FA-AUTH-07:** If the IdP fails, existing sessions, checks and alerts keep running. For an unknown `kid`, the keys are reloaded, but with rate limiting.
+- **NFA-SEC-04:** In the SPA, tokens are held only in memory.
+- **ADR 0025:** The tenant `_system` is locked for all actors. `auth.FromContext` rejects it, and that stays so.
 
-Die Recherche zu Zitadel hat ergeben (Quellen: zitadel.com/docs, Abschnitte Claims, Scopes, Web Keys, Projects):
+Research on Zitadel found (sources: zitadel.com/docs, sections Claims, Scopes, Web Keys, Projects):
 
-- **Token-Typ:** Access-Tokens sind standardmäßig opak. JWT muss pro Anwendung eingestellt werden (Token Settings →
-  Token Type).
-- **Laufzeit:** Access-Tokens gelten standardmäßig **12 h**, und zwar instanzweit.
-- **Signatur:** RS256 ist Standard. ES256/384/512 und EdDSA sind möglich. JWKS liegt unter `/oauth/v2/keys`
-  (`max-age=300`), Discovery unter `/.well-known/openid-configuration`.
-- **`aud`:** ist ein Array mit Client-IDs und, auf Anforderung über den Scope
-  `urn:zitadel:iam:org:project:id:{projectId}:aud`, der Projekt-ID. `azp` nennt den anfragenden Client.
-- **Name und E-Mail:** `preferred_username` und `email` stehen **nicht** im Access-Token, nur im ID-Token.
-- **Rollen:** `urn:zitadel:iam:org:project:{projectId}:roles` hat die Form `{rolle: {orgId: primaryDomain}}`. Eine Rolle
-  gilt also immer in einer bestimmten Organisation.
-- **Organisation des Nutzers:** `urn:zitadel:iam:user:resourceowner:id` steht im Token, wenn der Scope
-  `urn:zitadel:iam:user:resourceowner` angefordert wird.
-- **Projekt-Grants:** Admins einer berechtigten Organisation dürfen nur die Rollen vergeben, die der Projekteigentümer
-  freigegeben hat. Das ist laut Doku so, aber nicht selbst geprüft.
+- **Token type:** Access tokens are opaque by default. JWT must be set per application (Token Settings → Token Type).
+- **Lifetime:** Access tokens are valid for **12 h** by default, instance-wide.
+- **Signature:** RS256 is the default. ES256/384/512 and EdDSA are possible. JWKS is at `/oauth/v2/keys` (`max-age=300`), discovery at `/.well-known/openid-configuration`.
+- **`aud`:** is an array with client IDs and, when requested via the scope `urn:zitadel:iam:org:project:id:{projectId}:aud`, the project ID. `azp` names the requesting client.
+- **Name and email:** `preferred_username` and `email` are **not** in the access token, only in the ID token.
+- **Roles:** `urn:zitadel:iam:org:project:{projectId}:roles` has the form `{role: {orgId: primaryDomain}}`. A role therefore always applies within a specific organization.
+- **User's organization:** `urn:zitadel:iam:user:resourceowner:id` is in the token when the scope `urn:zitadel:iam:user:resourceowner` is requested.
+- **Project grants:** Admins of an authorized organization may only assign the roles that the project owner has released. This is what the documentation says, but we have not verified it ourselves.
 
-Andere Anbieter verhalten sich unterschiedlich. Die Angaben stammen aus allgemeinem Wissen und sind nicht gegen echte
-Instanzen geprüft:
+Other providers behave differently. These details come from general knowledge and have not been checked against real instances:
 
-- **Keycloak:** Access-Tokens sind JWT. Rollen stehen in `realm_access.roles` bzw. `resource_access.<client>.roles`.
-  `aud` enthält die API nur mit einem Audience-Mapper.
-- **Entra ID:** `aud` ist die Application-ID-URI, App-Rollen stehen in `roles`.
-- **Authentik und Authelia:** JWT-Access-Tokens, Gruppen meist in `groups`.
-- **Organisationen:** Mandanten im Sinne von Organisationen liefert keiner dieser Anbieter einheitlich.
-- **Opake Tokens:** Reines OAuth2 ohne OIDC (z.B. GitHub) liefert opake Tokens. Die lassen sich nicht lokal prüfen.
+- **Keycloak:** Access tokens are JWT. Roles are in `realm_access.roles` or `resource_access.<client>.roles`. `aud` contains the API only with an audience mapper.
+- **Entra ID:** `aud` is the application ID URI, app roles are in `roles`.
+- **Authentik and Authelia:** JWT access tokens, groups usually in `groups`.
+- **Organizations:** None of these providers supplies tenants in the sense of organizations in a uniform way.
+- **Opaque tokens:** Plain OAuth2 without OIDC (e.g. GitHub) provides opaque tokens. These cannot be verified locally.
 
-Im Code gilt heute:
+Current state in the code:
 
-- `internal/auth/jwt.go` ist ein eigener, kleiner Verifier (nur EdDSA, strikte Claims).
-- `Local.Authenticate` lädt bei jeder Anfrage den Nutzer aus dem Store.
-- `tenants.zitadel_org_id` (UNIQUE) existiert seit der ersten Migration.
-- `GET /config.json` wird vom Backend erzeugt und kennt `auth.mode`, `issuer` und `clientId`.
-- `Me.id` ist im OpenAPI-Vertrag als `uuid` typisiert. Das `sub` externer IdPs ist eine beliebige Zeichenkette.
+- `internal/auth/jwt.go` is our own small verifier (EdDSA only, strict claims).
+- `Local.Authenticate` loads the user from the store on every request.
+- `tenants.zitadel_org_id` (UNIQUE) has existed since the first migration.
+- `GET /config.json` is generated by the backend and knows `auth.mode`, `issuer` and `clientId`.
+- `Me.id` is typed as `uuid` in the OpenAPI contract. The `sub` of external IdPs is an arbitrary string.
 
-## Optionen
+## Options
 
-### Frage 0: Welche IdPs werden unterstützt?
+### Question 0: Which IdPs are supported?
 
-**Option 0A: nur Zitadel**, wie im Pflichtenheft.
+**Option 0A: Zitadel only**, as in the requirements specification.
 
-- Vorteile: Nur ein Claim-Format, am wenigsten Testaufwand.
-- Nachteile: Wer einen anderen IdP hat, kann das Produkt nur mit einem zweiten IdP nutzen. Damit fällt ein großer Teil
-  der Zielgruppe weg.
+- Pros: Only one claim format, least testing effort.
+- Cons: Anyone with a different IdP can use the product only with a second IdP. A large part of the target group drops out.
 
-**Option 0B: generisches OIDC mit Profilen.**
+**Option 0B: generic OIDC with profiles.**
 
-- Das Profil `generic` ist auf einen Mandanten beschränkt, die Rollen kommen aus einem konfigurierbaren Claim.
-- Das Profil `zitadel` kann zusätzlich mehrere Mandanten über Organisationen abbilden.
-- Vorteile: Jeder OIDC-Anbieter mit JWT-Access-Tokens ist nutzbar. Prüfung, Cache und SPA-Login sind für alle Anbieter
-  derselbe Code.
-- Nachteile: Etwa 20–30 % mehr Aufwand für AP-4.1, vor allem für das Claim-Mapping, Tests und die Einrichtungsdoku.
-  Zudem weicht das vom Pflichtenheft ab.
+- The profile `generic` is limited to one tenant; the roles come from a configurable claim.
+- The profile `zitadel` can additionally map multiple tenants via organizations.
+- Pros: Every OIDC provider with JWT access tokens is usable. Verification, cache and SPA login are the same code for all providers.
+- Cons: About 20–30% more effort for AP-4.1, mainly for claim mapping, tests and setup documentation. It also deviates from the requirements specification.
 
-**Option 0C: mehrere IdPs gleichzeitig in einem Cluster.**
+**Option 0C: several IdPs at the same time in one cluster.**
 
-- Vorteile: Jeder Mandant könnte seinen eigenen IdP mitbringen.
-- Nachteile: Die SPA braucht eine Issuer-Auswahl, und jeder Issuer muss einem Mandanten zugeordnet werden. Das ist
-  deutlich mehr Angriffsfläche bei wenig Nutzen für den Anfang.
+- Pros: Each tenant could bring its own IdP.
+- Cons: The SPA needs an issuer selection, and each issuer must be assigned to a tenant. That is a much larger attack surface for little benefit at the start.
 
-Reines OAuth2 ohne OIDC wird in keiner Option unterstützt, weil es FA-AUTH-07 nicht erfüllen kann. Der Weg dorthin führt
-über einen OIDC-Broker wie Keycloak, Authentik oder Dex.
+Pure OAuth2 without OIDC is not supported in any option, because it cannot meet FA-AUTH-07. The route there leads through an OIDC broker such as Keycloak, Authentik or Dex.
 
-### Frage 1: JWT- und JWKS-Prüfung im Backend
+### Question 1: JWT and JWKS verification in the backend
 
-**Option 1A: eigener Verifier auf Basis der Standardbibliothek** (`crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519`), nach
-dem Muster von `jwt.go`.
+**Option 1A: own verifier based on the standard library** (`crypto/rsa`, `crypto/ecdsa`, `crypto/ed25519`), following the pattern of `jwt.go`.
 
-- Vorteile: Keine neue Abhängigkeit. Algorithmen werden per Allow-List festgelegt, nie per Header. Gleicher Stil wie der
-  lokale Verifier. Etwa 300 Zeilen, vollständig testbar.
-- Nachteile: Sicherheitskritischer Eigenbau, deshalb besonders gründliche Tests nötig (Negativtests, Fuzzing des
-  Parsers).
+- Pros: No new dependency. Algorithms are set through an allow list, never through a header. Same style as the local verifier. About 300 lines, fully testable.
+- Cons: Security-critical home-grown code, so especially thorough tests are needed (negative tests, fuzzing of the parser).
 
-**Option 1B: `github.com/go-jose/go-jose/v4`** (Apache-2.0) für JWS und JWK, Cache und Claims-Prüfung selbst.
+**Option 1B: `github.com/go-jose/go-jose/v4`** (Apache-2.0) for JWS and JWK, with cache and claims verification done by us.
 
-- Vorteile: Weit verbreitet.
-- Nachteile: Neue Abhängigkeit mit mehreren Sicherheitsmeldungen in den letzten Jahren, darunter fünf GHSAs, die in
-  v4.1.7 behoben wurden. Die Claims-Prüfung und den Cache mit Rate-Limit müssen wir trotzdem selbst schreiben.
+- Pros: Widely used.
+- Cons: New dependency with several security advisories in recent years, including five GHSAs that were fixed in v4.1.7. We would still have to write the claims verification and the cache with rate limiting ourselves.
 
-**Option 1C: `github.com/coreos/go-oidc/v3`** (Apache-2.0, nutzt go-jose).
+**Option 1C: `github.com/coreos/go-oidc/v3`** (Apache-2.0, uses go-jose).
 
-- Vorteile:
-    - `IDTokenVerifier` prüft schon die Algorithmus-Allow-List vor dem Parsen, genau eine Signatur, `iss` exakt, `aud`
-      enthält einen Wert, `exp` und `nbf`.
-    - Derselbe Pfad schützt den OIDC-Authenticator des Kubernetes-API-Servers und ist entsprechend viel genutzt und
-      geprüft.
-    - Über das Interface `KeySet` lässt sich der Schlüsselspeicher austauschen, ohne die Prüfung anzufassen.
-- Nachteile:
-    - Der mitgelieferte `RemoteKeySet` hat kein Rate-Limit und keine Ablage auf Platte. Wir ersetzen ihn deshalb durch
-      einen eigenen `KeySet`.
-    - Die Bibliothek ist für ID-Tokens gebaut. `azp`, `iat` und die Höchstlaufzeit prüfen wir selbst danach.
-    - Drei neue Module: go-oidc, go-jose (indirekt) und `golang.org/x/oauth2`.
+- Pros:
+    - `IDTokenVerifier` already checks the algorithm allow list before parsing, exactly one signature, `iss` exact, `aud` contains a value, `exp` and `nbf`.
+    - The same path protects the OIDC authenticator of the Kubernetes API server and is therefore widely used and reviewed.
+    - The `KeySet` interface lets the key store be replaced without touching the verification.
+- Cons:
+    - The bundled `RemoteKeySet` has no rate limiting and no storage on disk. We therefore replace it with our own `KeySet`.
+    - The library is built for ID tokens. We check `azp`, `iat` and the maximum lifetime ourselves afterwards.
+    - Three new modules: go-oidc, go-jose (indirect) and `golang.org/x/oauth2`.
 
-### Frage 2: OIDC in der SPA
+### Question 2: OIDC in the SPA
 
-**Option 2A: `oidc-client-ts`** (Apache-2.0, einzige Abhängigkeit `jwt-decode`). Der `userStore` wird auf
-`InMemoryWebStorage` gesetzt.
+**Option 2A: `oidc-client-ts`** (Apache-2.0, only dependency `jwt-decode`). The `userStore` is set to `InMemoryWebStorage`.
 
-- Vorteile: Framework-unabhängig und unabhängig vom IdP, klein, PKCE und Refresh-Token-Grant sind eingebaut. Speicherort
-  und Ablauf sind explizit steuerbar.
-- Nachteile: Wir brauchen eine dünne Angular-Hülle. Dass `InMemoryWebStorage` in der aktuellen Version vorhanden ist,
-  prüft der Umsetzungsauftrag.
+- Pros: Framework-independent and independent of the IdP, small, PKCE and the refresh-token grant are built in. Storage location and flow are explicitly controllable.
+- Cons: We need a thin Angular wrapper. Whether `InMemoryWebStorage` exists in the current version is checked by the implementation task.
 
 **Option 2B: `angular-auth-oidc-client`** (MIT, v22).
 
-- Vorteile: Für Angular gebaut (Provider, Guards, Interceptor), zertifiziert gegen beliebige OIDC-Anbieter, wird aktiv
-  gepflegt. PKCE und Refresh-Tokens sind eingebaut, Silent Renew geht auch ohne iframe über Refresh-Tokens.
-- Nachteile: Ob Tokens ausschließlich im Speicher gehalten werden können, ist nicht belegt. Die Bibliothek legt Tokens
-  und Redirect-Zustand im selben Speicher ab. Ein reiner Speicher im RAM würde den `code_verifier` beim Redirect
-  verlieren.
+- Pros: Built for Angular (providers, guards, interceptor), certified against arbitrary OIDC providers, actively maintained. PKCE and refresh tokens are built in; silent renew also works without an iframe via refresh tokens.
+- Cons: Whether tokens can be held exclusively in memory is not established. The library stores tokens and redirect state in the same storage. Pure RAM storage would lose the `code_verifier` during the redirect.
 
-**Option 2C: eigene PKCE-Implementierung**, etwa 200 Zeilen mit Web Crypto.
+**Option 2C: own PKCE implementation**, about 200 lines with Web Crypto.
 
-- Vorteile: Keine Abhängigkeit, volle Kontrolle.
-- Nachteile: Eigenbau im Sicherheitspfad der SPA.
+- Pros: No dependency, full control.
+- Cons: Home-grown code in the SPA's security path.
 
-### Frage 3: JWKS bei Ausfall des IdP und bei Neustart
+### Question 3: JWKS when the IdP fails and on restart
 
-**Option 3A: Cache je Voter im Speicher und als Datei** `<DATA_DIR>/oidc-jwks.json`, zusammen mit dem
-Discovery-Dokument.
+**Option 3A: cache per voter in memory and as a file** `<DATA_DIR>/oidc-jwks.json`, together with the discovery document.
 
-- Vorteile: Einfach. Ein Voter, der während eines IdP-Ausfalls neu startet, kann weiter prüfen.
-- Nachteile: Ein Voter, der den IdP nie erreicht hat, prüft gar nicht. Bei neuen Votern bekommt man das mit.
+- Pros: Simple. A voter that restarts during an IdP outage can keep verifying.
+- Cons: A voter that never reached the IdP does not verify at all. This becomes visible with new voters.
 
-**Option 3B: JWKS über Raft replizieren.** Der Leader holt die Schlüssel und schreibt sie per FSM-Befehl.
+**Option 3B: replicate JWKS via Raft.** The leader fetches the keys and writes them with an FSM command.
 
-- Vorteile: Alle Voter haben dieselben Schlüssel, auch abgeschnittene Voter und neue Voter.
-- Nachteile: Neuer FSM-Befehl und neue Tabelle. Die Schlüsselrotation hängt dann am Quorum. Fürs Erste mehr Aufwand als
-  nötig.
+- Pros: All voters have the same keys, including voters that were cut off and new voters.
+- Cons: New FSM command and new table. Key rotation then depends on the quorum. For now more effort than necessary.
 
-### Frage 4: lokale Anmeldung im Modus `oidc`
+### Question 4: Local sign-in in mode `oidc`
 
-**Option 4A: Die Modi schließen sich aus.**
+**Option 4A: The modes are mutually exclusive.**
 
-- Bei `oidc` antworten `/auth/setup`, `/auth/login`, `/auth/refresh`, `/auth/password` und die Nutzerverwaltung `/users`
-  mit `409 Conflict` und dem Hinweis „managed by the identity provider“.
-- Notzugang nur über die Recovery-CLI aus ADR 0019, mit Wechsel des `AUTH_MODE`.
-- Vorteile: Eine einzige Vertrauensquelle, kleinere Angriffsfläche.
-- Nachteile: Ist der IdP lange ausgefallen, kommt man ohne bestehende Sitzung nur über die CLI an das System.
+- In `oidc`, `/auth/setup`, `/auth/login`, `/auth/refresh`, `/auth/password` and the user management `/users` respond with `409 Conflict` and the note "managed by the identity provider".
+- Emergency access only through the recovery CLI from ADR 0019, with a switch of `AUTH_MODE`.
+- Pros: One single trust source, smaller attack surface.
+- Cons: If the IdP has been down for a long time, the only way into the system without an existing session is through the CLI.
 
-**Option 4B: wie 4A, zusätzlich ein Notzugang** `AUTH_LOCAL_BREAKGLASS=true` (Standard aus).
+**Option 4B: as 4A, plus an emergency access** `AUTH_LOCAL_BREAKGLASS=true` (off by default).
 
-- Lokale `platform-admin`-Konten können sich weiter anmelden. Der Authenticator unterscheidet die Tokens am `iss`.
-- Vorteile: Bedienbar bei langem IdP-Ausfall.
-- Nachteile: Zwei Vertrauensquellen. Passwortkonten bleiben ein Angriffsziel. Die Logik in der SPA wird komplexer.
+- Local `platform-admin` accounts can continue to sign in. The authenticator distinguishes the tokens by `iss`.
+- Pros: Operable during a long IdP outage.
+- Cons: Two trust sources. Password accounts remain an attack target. The logic in the SPA becomes more complex.
 
-## Entscheidung
+## Decision
 
-Vorschlag: **0B, 1C, 2B, 3A, 4A.**
+Proposal: **0B, 1C, 2B, 3A, 4A.**
 
-Projektinhaber hat im Chat 0B, 2B, 3A und 4A festgelegt. Für Frage 1 wollte er „1B oder 1C, je nachdem, was sicherer ist“,
-aber keinen Eigenbau (1A). Dieser Entwurf setzt das um, bis zur Annahme ist er aber nur ein Vorschlag.
+The project owner set 0B, 2B, 3A and 4A in the chat. For question 1 they wanted "1B or 1C, whichever is safer", but no home-grown code (1A). This draft implements that; until acceptance, however, it is only a proposal.
 
-**Begründung:**
+**Rationale:**
 
-- **0B:** Das Produkt ist für Nutzer mit jedem verbreiteten IdP nutzbar. Prüfung, Cache und SPA bleiben für alle
-  Anbieter derselbe Code. Mehrere Mandanten gibt es nur dort, wo der IdP die Organisation zuverlässig mitliefert, also
-  bei Zitadel.
-- **1C statt 1B:**
-    - Beide Optionen hängen an go-jose. Dessen Meldungen der letzten Jahre betrafen vor allem JWE (Entschlüsselung) und
-      Speicherverbrauch beim Parsen. JWE nutzen wir nicht.
-    - Der Unterschied liegt im eigenen Code. Mit 1B schreiben wir die Prüfung von Algorithmus, Signaturanzahl, `iss`,
-      `aud`, `exp` und `nbf` selbst. Mit 1C übernimmt das der viel genutzte `IDTokenVerifier` von go-oidc (geprüft am
-      Quelltext von v3.21.0, `oidc/verify.go`).
-    - Eigener Code bleibt nur für den Schlüsselspeicher (Cache, Datei, Rate-Limit) und für die zusätzlichen Claims.
-      Weniger sicherheitskritischer Eigenbau ist hier das sicherere Ergebnis.
-- **2B:** Die Bibliothek ist für Angular gebaut und unabhängig vom IdP. Für den Speicher gibt es eine Auflage, siehe
-  Abschnitt SPA.
-- **3A und 4A:** jeweils die einfachste Variante, die die Anforderungen erfüllt.
+- **0B:** The product is usable for users with every common IdP. Verification, cache and SPA remain the same code for all providers. Multiple tenants exist only where the IdP reliably supplies the organization, i.e. with Zitadel.
+- **1C instead of 1B:**
+    - Both options depend on go-jose. Its advisories in recent years mainly concerned JWE (decryption) and memory consumption when parsing. We do not use JWE.
+    - The difference lies in our own code. With 1B we would write the checks of algorithm, number of signatures, `iss`, `aud`, `exp` and `nbf` ourselves. With 1C these are handled by the widely used `IDTokenVerifier` of go-oidc (checked against the source of v3.21.0, `oidc/verify.go`).
+    - Our own code remains only for the key store (cache, file, rate limit) and for the additional claims. Less security-critical home-grown code is the safer result here.
+- **2B:** The library is built for Angular and independent of the IdP. For the storage there is a condition, see the SPA section.
+- **3A and 4A:** In each case the simplest variant that meets the requirements.
 
-### Modi und Profile
+### Modes and profiles
 
-| `AUTH_MODE`        | `OIDC_PROFILE`       | Mandanten                                     | Rollenquelle                                                         |
+| `AUTH_MODE`        | `OIDC_PROFILE`       | Tenants                                       | Role source                                                          |
 |--------------------|----------------------|-----------------------------------------------|----------------------------------------------------------------------|
-| `local` (Standard) | –                    | einer (`default`)                             | lokale Nutzer (ADR 0008)                                             |
-| `oidc`             | `generic` (Standard) | einer (`default`)                             | konfigurierbarer Claim, z.B. `groups`, `roles`, `realm_access.roles` |
-| `oidc`             | `zitadel`            | `OIDC_TENANCY=single` (Standard) oder `multi` | Zitadel-Projekt-Rollen-Claim                                         |
+| `local` (default)  | –                    | one (`default`)                               | local users (ADR 0008)                                               |
+| `oidc`             | `generic` (default)  | one (`default`)                               | configurable claim, e.g. `groups`, `roles`, `realm_access.roles`    |
+| `oidc`             | `zitadel`            | `OIDC_TENANCY=single` (default) or `multi`    | Zitadel project role claim                                           |
 
-- `AUTH_MODE=zitadel` bleibt als Alias für `AUTH_MODE=oidc` mit `OIDC_PROFILE=zitadel` erhalten. Er wird beim Start mit
-  einem Hinweis geloggt.
-- Mehrere IdPs gleichzeitig (0C) sind nicht vorgesehen. Ein Cluster vertraut genau einem Issuer.
+- `AUTH_MODE=zitadel` remains as an alias for `AUTH_MODE=oidc` with `OIDC_PROFILE=zitadel`. It is logged with a note at startup.
+- Several IdPs at the same time (0C) are not planned. A cluster trusts exactly one issuer.
 
-### Backend: gemeinsame Token-Prüfung (`internal/auth/oidc`, Code vom Hauptagenten)
+### Backend: shared token verification (`internal/auth/oidc`, code by the main agent)
 
-**Umsetzung:**
+**Implementation:**
 
-- Die Prüfung läuft über
+- Verification runs via
   `oidc.NewVerifier(OIDC_ISSUER, keySet, &oidc.Config{ClientID: OIDC_AUDIENCE, SupportedSigningAlgs: OIDC_ALGORITHMS})`
-  aus `github.com/coreos/go-oidc/v3`.
-- `keySet` ist ein eigener `oidc.KeySet` (siehe JWKS-Cache). Er prüft die Signatur mit `github.com/go-jose/go-jose/v4`.
-- Nicht verwendet werden: `oidc.NewProvider`, `RemoteKeySet` und die Schalter `Skip*` und `InsecureSkipSignatureCheck`.
-  Ein Test stellt sicher, dass keiner davon gesetzt ist.
-- Die Versionen werden gepinnt, go-jose mindestens auf v4.1.9. Neue Meldungen fängt `govulncheck` in CI ab (NFA-SEC-06).
-- Was go-oidc nicht prüft, prüfen wir danach selbst: `azp`, `iat`, die Höchstlaufzeit, `sub`, `nbf` mit 30 s statt 5 min
-  Leeway, sowie Mandant und Rollen.
-- Vor dem Parsen werden Tokens über 16 KiB abgelehnt.
+  from `github.com/coreos/go-oidc/v3`.
+- `keySet` is our own `oidc.KeySet` (see JWKS cache). It verifies the signature with `github.com/go-jose/go-jose/v4`.
+- Not used: `oidc.NewProvider`, `RemoteKeySet`, and the switches `Skip*` and `InsecureSkipSignatureCheck`. A test ensures that none of them is set.
+- The versions are pinned, go-jose at least v4.1.9. `govulncheck` in CI catches new advisories (NFA-SEC-06).
+- What go-oidc does not check, we check ourselves afterwards: `azp`, `iat`, the maximum lifetime, `sub`, `nbf` with 30 s leeway instead of 5 min, as well as tenant and roles.
+- Before parsing, tokens above 16 KiB are rejected.
 
-**Prüfregeln:**
+**Verification rules:**
 
 1. **Form:**
-    - Ein Bearer-Token, das kein JWT aus drei Teilen ist, wird mit `401` und dem Problem-Detail „opaque access tokens
-      are not supported; configure the identity provider to issue JWT access tokens“ abgelehnt (FA-AUTH-05).
-    - Alle anderen Fehler ergeben `401` ohne Begründung. Die Begründung wird geloggt.
+    - A bearer token that is not a JWT of three parts is rejected with `401` and the problem detail "opaque access tokens are not supported; configure the identity provider to issue JWT access tokens" (FA-AUTH-05).
+    - All other errors result in `401` without a reason. The reason is logged.
 2. **Header:**
-    - `alg` muss in `OIDC_ALGORITHMS` stehen (Standard `RS256`; erlaubt sind `RS256`, `ES256`, `EdDSA`).
-    - Der `alg` des Schlüssels im JWKS muss übereinstimmen, `kid` ist Pflicht.
-    - RSA-Schlüssel müssen mindestens 2048 Bit haben.
+    - `alg` must be in `OIDC_ALGORITHMS` (default `RS256`; allowed are `RS256`, `ES256`, `EdDSA`).
+    - The `alg` of the key in the JWKS must match, `kid` is mandatory.
+    - RSA keys must have at least 2048 bits.
 3. **Claims:**
-    - `iss` ist exakt gleich `OIDC_ISSUER`.
-    - `aud` enthält `OIDC_AUDIENCE`. Das ist Pflicht, damit Tokens, die der IdP für andere Anwendungen ausstellt, nicht
-      gelten. Bei Zitadel ist es die Projekt-ID.
-    - `azp` steht in `OIDC_CLIENT_IDS` (Standard: die SPA-Client-ID), sofern der Claim vorhanden ist.
-    - Hat das Token kein `azp`, wird es nur angenommen, wenn `OIDC_REQUIRE_AZP=false` gesetzt ist (Standard `true`;
-      manche IdPs setzen `azp` nicht).
-    - `sub` ist nicht leer.
-    - Für `exp`, `nbf` und `iat` gelten 30 s Leeway wie lokal.
-4. **Laufzeit:**
-    - `exp − iat` darf höchstens `OIDC_MAX_TOKEN_TTL` betragen (Standard **1 h**).
-    - Lange Laufzeiten wie der Zitadel-Standard von 12 h werden damit bewusst abgelehnt. Rollenentzug und Sperren beim
-      IdP wirken erst, wenn das Token abläuft.
-    - Die Doku empfiehlt 15 min. Beim Start loggt der Voter einen Hinweis auf diese Einstellung.
-5. **Mandant und Rollen:** liefert das Profil (siehe unten). Bleibt keine gültige Rolle übrig, folgt `403` (FA-AUTH-06).
-   Ein gesperrter Mandant ergibt `403`.
+    - `iss` is exactly equal to `OIDC_ISSUER`.
+    - `aud` contains `OIDC_AUDIENCE`. This is mandatory, so that tokens the IdP issues for other applications do not count. With Zitadel it is the project ID.
+    - `azp` is in `OIDC_CLIENT_IDS` (default: the SPA client ID), provided the claim is present.
+    - If the token has no `azp`, it is only accepted if `OIDC_REQUIRE_AZP=false` is set (default `true`; some IdPs do not set `azp`).
+    - `sub` is not empty.
+    - For `exp`, `nbf` and `iat` a 30 s leeway applies, as locally.
+4. **Lifetime:**
+    - `exp − iat` may be at most `OIDC_MAX_TOKEN_TTL` (default **1 h**).
+    - Long lifetimes such as Zitadel's default of 12 h are deliberately rejected. Role withdrawal and blocking at the IdP take effect only when the token expires.
+    - The documentation recommends 15 min. At startup the voter logs a note about this setting.
+5. **Tenant and roles:** supplied by the profile (see below). If no valid role remains, `403` follows (FA-AUTH-06). A blocked tenant results in `403`.
 6. **Principal:**
-    - `UserID` = `sub`, `TenantID` und `Roles` aus dem Profil, `ExpiresAt` = `exp`.
-    - `Username` = `sub`. Den Anzeigenamen nimmt die SPA aus dem ID-Token.
-    - Pro Anfrage gibt es keinen Aufruf beim IdP.
+    - `UserID` = `sub`, `TenantID` and `Roles` from the profile, `ExpiresAt` = `exp`.
+    - `Username` = `sub`. The SPA takes the display name from the ID token.
+    - There is no call to the IdP per request.
 
-### Profil `generic`
+### Profile `generic`
 
-- **Mandant:** immer `default`. Mandanten-Claims im Token werden ignoriert.
-- **Rollen:**
-    - Gelesen wird der Claim `OIDC_ROLES_CLAIM` (Pflicht). Erlaubt sind ein Punktpfad für verschachtelte Objekte, z.B.
-      `realm_access.roles`, und ein Array aus Strings oder ein einzelner String.
-    - `OIDC_ROLE_MAP` ordnet Werte aus dem IdP den vier Rollen zu, z.B.
-      `uptime-admins=tenant-admin,ops=tenant-editor,staff=tenant-viewer,platform=platform-admin`.
-    - Ohne `OIDC_ROLE_MAP` gelten nur Werte, die exakt einer der vier Rollen entsprechen.
-    - Unbekannte Werte werden ignoriert.
-- **`platform-admin`:** ist in diesem Profil möglich. Es gibt nur einen Mandanten, und den Betreiber stellt der
-  IdP-Admin.
-- **Doku:** Einrichtungsbeispiele für Keycloak, Authentik und Entra ID (Audience-Mapper, Rollen-Claim,
-  JWT-Access-Tokens). Sie werden als Beispiele gekennzeichnet, solange sie nicht gegen eine echte Instanz geprüft sind.
+- **Tenant:** always `default`. Tenant claims in the token are ignored.
+- **Roles:**
+    - The claim `OIDC_ROLES_CLAIM` is read (mandatory). Allowed are a dot path for nested objects, e.g. `realm_access.roles`, and an array of strings or a single string.
+    - `OIDC_ROLE_MAP` maps values from the IdP to the four roles, e.g. `uptime-admins=tenant-admin,ops=tenant-editor,staff=tenant-viewer,platform=platform-admin`.
+    - Without `OIDC_ROLE_MAP`, only values that exactly match one of the four roles count.
+    - Unknown values are ignored.
+- **`platform-admin`:** is possible in this profile. There is only one tenant, and the IdP admin provides the operator.
+- **Documentation:** setup examples for Keycloak, Authentik and Entra ID (audience mapper, role claim, JWT access tokens). They are marked as examples for as long as they have not been checked against a real instance.
 
-### Profil `zitadel`
+### Profile `zitadel`
 
-- **Audience:** `OIDC_AUDIENCE` ist die Projekt-ID.
-- **Rollen:**
-    - Gezählt werden nur die Schlüssel aus `urn:zitadel:iam:org:project:{projectId}:roles`, **deren Organisations-Map
-      die Organisation des Nutzers enthält**.
-    - Die Organisation ist `urn:zitadel:iam:user:resourceowner:id`.
-    - Unbekannte Rollennamen werden ignoriert.
-- **`OIDC_TENANCY=single` (Standard):**
-    - Mandant ist `default`.
-    - Die Organisation des Nutzers muss gleich `ZITADEL_PLATFORM_ORG_ID` sein. Sonst folgt `403`, damit Nutzer fremder
-      Organisationen nicht in den einzigen Mandanten gelangen.
+- **Audience:** `OIDC_AUDIENCE` is the project ID.
+- **Roles:**
+    - Only the keys from `urn:zitadel:iam:org:project:{projectId}:roles` count **whose organization map contains the user's organization**.
+    - The organization is `urn:zitadel:iam:user:resourceowner:id`.
+    - Unknown role names are ignored.
+- **`OIDC_TENANCY=single` (default):**
+    - The tenant is `default`.
+    - The user's organization must equal `ZITADEL_PLATFORM_ORG_ID`. Otherwise `403` follows, so that users of foreign organizations cannot get into the only tenant.
 - **`OIDC_TENANCY=multi`:**
-    - Gesucht wird der Mandant mit `zitadel_org_id` = Organisation. Gibt es keinen, folgt `403` „organization is not
-      provisioned“. Die automatische Anlage kommt mit AP-4.2 (FA-TEN-03).
-    - `platform-admin` wird nur anerkannt, wenn die Organisation gleich `ZITADEL_PLATFORM_ORG_ID` ist. Damit kann eine
-      berechtigte Kundenorganisation keinen Plattform-Admin erzeugen, auch wenn ein Grant falsch konfiguriert ist.
-- **Neuer FSM-Befehl (nur für `multi`):** `BindTenantOrg{tenant_id, org_id}` setzt `tenants.zitadel_org_id`. Er bekommt
-  Befehlsversion 7 und wird per Feature-Gate erst angewandt, wenn alle Voter Version 7 können (ADR 0018).
-- **Regeln für `BindTenantOrg`:**
-    - Abgelehnt werden: `_system`, eine leere Org-ID und eine Org-ID, die schon einem anderen Mandanten gehört.
-    - Ein Mandant, der schon gebunden ist, wird nur über die Admin-API aus AP-4.2 neu gebunden.
-- **Start:** Ist `default` noch ungebunden, bindet der Leader ihn beim Start an `ZITADEL_PLATFORM_ORG_ID`. Damit kann
-  sich der erste Plattform-Admin anmelden.
-- **Wechsel von `single` zu `multi`:** Die Daten in `default` bleiben erhalten und gehören dann der
-  Plattform-Organisation.
-- **Sperre von `_system`:** `_system` hat nie eine `zitadel_org_id`. FSM und Store lehnen das ab, und `FromContext`
-  bleibt die zweite Sperre.
-- **Bestehende lokale Daten:** Die Übernahme lokaler Konten und Daten bleibt AP-4.5 (FA-AUTH-08) und gilt für beide
-  Profile.
+    - The tenant with `zitadel_org_id` = organization is looked up. If there is none, `403` "organization is not provisioned" follows. Automatic creation comes with AP-4.2 (FA-TEN-03).
+    - `platform-admin` is only recognized if the organization equals `ZITADEL_PLATFORM_ORG_ID`. This way an authorized customer organization cannot create a platform admin, even if a grant is misconfigured.
+- **New FSM command (only for `multi`):** `BindTenantOrg{tenant_id, org_id}` sets `tenants.zitadel_org_id`. It gets command version 7 and is applied via a feature gate only once all voters can handle version 7 (ADR 0018).
+- **Rules for `BindTenantOrg`:**
+    - Rejected are: `_system`, an empty org ID, and an org ID that already belongs to another tenant.
+    - A tenant that is already bound is only rebound via the admin API from AP-4.2.
+- **Start:** If `default` is still unbound, the leader binds it to `ZITADEL_PLATFORM_ORG_ID` at startup. This way the first platform admin can sign in.
+- **Change from `single` to `multi`:** The data in `default` is preserved and then belongs to the platform organization.
+- **Protection of `_system`:** `_system` never has a `zitadel_org_id`. The FSM and the store reject this, and `FromContext` remains the second barrier.
+- **Existing local data:** The takeover of local accounts and data remains AP-4.5 (FA-AUTH-08) and applies to both profiles.
 
-### Backend: JWKS-Cache
+### Backend: JWKS cache
 
-- **Form:** eigener Typ, der `oidc.KeySet` erfüllt. Die Schlüssel liegen als `jose.JSONWebKeySet` vor.
-- **Schlüsselwahl:** nach `kid`. Hat der JWK ein `alg`, muss es zum `alg` im Header passen. Der Schlüsseltyp muss zum
-  Algorithmus passen. RSA-Schlüssel unter 2048 Bit werden beim Laden verworfen. Schlüssel mit `use` ≠ `sig` werden
-  ignoriert.
-- **Discovery:** Beim Start wird das Discovery-Dokument geladen. Sein `issuer` muss exakt gleich `OIDC_ISSUER` sein.
-  `jwks_uri` wird daraus übernommen.
-- **Regelmäßiges Nachladen:** alle 5 min, oder früher, wenn `max-age` kürzer ist.
-- **Unbekanntes `kid`:** löst sofort ein Nachladen aus, höchstens einmal je 30 s pro Voter. Parallele Anfragen warten
-  auf denselben Abruf (single-flight).
-- **Fehlschlag:** Schlägt ein Abruf fehl, bleiben die letzten gültigen Schlüssel unbegrenzt in Gebrauch (FA-AUTH-07).
-  Die Metrik `pulsequorum_auth_jwks_fetch_failures_total` zählt die Fehlschläge mit. Ein Systemalert dazu folgt bei
-  Bedarf in P5.
-- **Wechsel:** Ein erfolgreich geladenes Schlüsselset ersetzt das alte vollständig. Damit verschwinden auch Schlüssel,
-  die der IdP entfernt hat.
-- **Datei:** Erfolgreich geladene Daten werden atomar nach `<DATA_DIR>/oidc-jwks.json` geschrieben (Rechte 0600). Beim
-  Start wird zuerst diese Datei gelesen.
-- **Ohne Schlüssel:** Hat ein Voter weder Datei noch Verbindung, lehnt er jede Anfrage mit `503` ab und meldet
-  `/health/ready` als nicht bereit. Checks und Alerts laufen weiter.
-- **Verbindung zum IdP:**
-    - Der HTTP-Client hat Timeouts und eine Größenbegrenzung (JWKS ≤ 64 KiB).
-    - Der IdP wird nur über HTTPS angesprochen. Ausnahme ist `OIDC_INSECURE_HTTP=true` für die Entwicklung, dann gibt es
-      eine Log-Warnung.
-    - Weiterleitungen werden nicht befolgt.
+- **Form:** own type that fulfills `oidc.KeySet`. The keys are held as `jose.JSONWebKeySet`.
+- **Key selection:** by `kid`. If the JWK has an `alg`, it must match the `alg` in the header. The key type must match the algorithm. RSA keys under 2048 bits are discarded on load. Keys with `use` ≠ `sig` are ignored.
+- **Discovery:** The discovery document is loaded at startup. Its `issuer` must be exactly equal to `OIDC_ISSUER`. `jwks_uri` is taken from it.
+- **Regular reload:** every 5 min, or earlier if `max-age` is shorter.
+- **Unknown `kid`:** triggers an immediate reload, at most once every 30 s per voter. Parallel requests wait for the same fetch (single-flight).
+- **Failure:** If a fetch fails, the last valid keys remain in use indefinitely (FA-AUTH-07). The metric `pulsequorum_auth_jwks_fetch_failures_total` counts the failures. A system alert for it follows in P5 if needed.
+- **Replacement:** A successfully loaded key set completely replaces the old one. This also removes keys that the IdP has withdrawn.
+- **File:** Successfully loaded data is written atomically to `<DATA_DIR>/oidc-jwks.json` (permissions 0600). At startup this file is read first.
+- **Without keys:** If a voter has neither a file nor a connection, it rejects every request with `503` and reports `/health/ready` as not ready. Checks and alerts keep running.
+- **Connection to the IdP:**
+    - The HTTP client has timeouts and a size limit (JWKS ≤ 64 KiB).
+    - The IdP is contacted only via HTTPS. The exception is `OIDC_INSECURE_HTTP=true` for development, which then logs a warning.
+    - Redirects are not followed.
 
-### API und Vertrag
+### API and contract
 
-- **`Me.id`:** wird im OpenAPI-Vertrag von `format: uuid` auf `string` gelockert. Für Clients ist das
-  rückwärtskompatibel.
-- **`Me.authMode`:** bekommt den Wert `oidc`.
-- **WebSocket:** Das Ticket bekommt als Sitzungsende das `exp` des Access-Tokens. `revalidate` prüft im Modus `oidc` den
-  Mandanten, ob er noch existiert und nicht gesperrt ist. Beim Ablauf schließt der Server die Verbindung, und die SPA
-  verbindet sich mit neuem Token und Ticket wieder.
-- **`/config.json`:** liefert im Modus `oidc` die Felder `issuer`, `clientId` und `scopes`.
-    - Die Scopes kommen aus `OIDC_SCOPES`.
-    - Standard im Profil `generic`: `openid profile offline_access`.
-    - Standard im Profil `zitadel`: zusätzlich `urn:zitadel:iam:user:resourceowner`,
-      `urn:zitadel:iam:org:project:id:{projectId}:aud` und `urn:zitadel:iam:org:projects:roles`.
-- **CSP (NFA-SEC-05):** Im Modus `oidc` wird `connect-src` um den Origin des Issuers erweitert. Für alles andere bleibt
-  die CSP unverändert.
+- **`Me.id`:** is relaxed from `format: uuid` to `string` in the OpenAPI contract. This is backward-compatible for clients.
+- **`Me.authMode`:** gets the value `oidc`.
+- **WebSocket:** The ticket gets the `exp` of the access token as session end. In mode `oidc`, `revalidate` checks whether the tenant still exists and is not blocked. At expiry the server closes the connection, and the SPA reconnects with a new token and ticket.
+- **`/config.json`:** in mode `oidc` returns the fields `issuer`, `clientId` and `scopes`.
+    - The scopes come from `OIDC_SCOPES`.
+    - Default in profile `generic`: `openid profile offline_access`.
+    - Default in profile `zitadel`: additionally `urn:zitadel:iam:user:resourceowner`, `urn:zitadel:iam:org:project:id:{projectId}:aud` and `urn:zitadel:iam:org:projects:roles`.
+- **CSP (NFA-SEC-05):** In mode `oidc`, `connect-src` is extended by the origin of the issuer. For everything else the CSP stays unchanged.
 
 ### SPA
 
-- **Bibliothek:** `angular-auth-oidc-client` (MIT), gekapselt in einen `OidcAuthStrategy` hinter dem bestehenden
-  `AuthService` (ADR 0008). Die Strategy ist für alle Profile gleich. Die Konfiguration kommt zur Laufzeit aus
-  `/config.json` (Loader der Bibliothek), nie fest im Build.
-- **Speicherorte:**
-    - Access-, ID- und Refresh-Token liegen nur im Speicher.
-    - Nur der kurzlebige Zustand des Redirects (`state`, `nonce`, `code_verifier`) liegt in `sessionStorage` und wird
-      nach dem Callback gelöscht.
-    - Umgesetzt wird das über einen eigenen Speicher-Provider der Bibliothek (`AbstractSecurityStorage`). Er legt
-      Token-Einträge im RAM ab und nur die Einträge des Redirect-Zustands in `sessionStorage`.
-- **Auflage:** Der erste Umsetzungsschritt prüft an der aktuellen Version, dass sich Tokens und Redirect-Zustand so
-  trennen lassen. Geht das nicht, ohne NFA-SEC-04 zu verletzen, wird dieser ADR vor der weiteren Umsetzung wieder
-  geöffnet. Ausweichen würde man dann auf 2A.
-- **Verlängerung:** über Refresh-Tokens (`useRefreshToken: true`, `silentRenew: true`), ohne iframe.
-- **Nach einem Reload:** Die Tokens sind dann weg. Die SPA leitet auf oberster Ebene mit `prompt=none` zum IdP um und
-  kommt mit der IdP-Sitzung ohne Eingabe zurück. Es gibt kein iframe, und es sind keine Third-Party-Cookies nötig.
-  Liefert der IdP `login_required`, startet ein normaler Login.
-- **Logout:** über `end_session_endpoint` mit `id_token_hint`, falls der IdP ihn anbietet. Sonst wird nur lokal
-  abgemeldet, und die SPA weist darauf hin.
+- **Library:** `angular-auth-oidc-client` (MIT), encapsulated in an `OidcAuthStrategy` behind the existing `AuthService` (ADR 0008). The strategy is the same for all profiles. The configuration comes at runtime from `/config.json` (loader of the library), never hard-coded in the build.
+- **Storage locations:**
+    - Access, ID and refresh tokens are held only in memory.
+    - Only the short-lived redirect state (`state`, `nonce`, `code_verifier`) lies in `sessionStorage` and is deleted after the callback.
+    - This is implemented through a custom storage provider of the library (`AbstractSecurityStorage`). It stores token entries in RAM and only the redirect-state entries in `sessionStorage`.
+- **Condition:** The first implementation step checks against the current version that tokens and redirect state can be separated this way. If that is not possible without violating NFA-SEC-04, this ADR is reopened before further implementation. The fallback would then be 2A.
+- **Renewal:** via refresh tokens (`useRefreshToken: true`, `silentRenew: true`), without an iframe.
+- **After a reload:** The tokens are then gone. The SPA redirects at top level with `prompt=none` to the IdP and comes back with the IdP session without input. There is no iframe, and no third-party cookies are needed. If the IdP returns `login_required`, a normal login starts.
+- **Logout:** via `end_session_endpoint` with `id_token_hint`, if the IdP offers it. Otherwise only a local sign-out takes place, and the SPA points this out.
 
-### Konfiguration
+### Configuration
 
-| Variable                  | Bedeutung                                               |
+| Variable                  | Meaning                                                 |
 |---------------------------|---------------------------------------------------------|
-| `AUTH_MODE`               | `local` (Standard) oder `oidc`; `zitadel` ist ein Alias |
-| `OIDC_PROFILE`            | `generic` (Standard) oder `zitadel`                     |
-| `OIDC_ISSUER`             | Pflicht                                                 |
-| `OIDC_AUDIENCE`           | Pflicht; bei Zitadel die Projekt-ID                     |
-| `OIDC_CLIENT_IDS`         | Pflicht, kommagetrennt; die erste ID ist die SPA        |
-| `OIDC_REQUIRE_AZP`        | Standard `true`                                         |
-| `OIDC_ALGORITHMS`         | Standard `RS256`                                        |
-| `OIDC_MAX_TOKEN_TTL`      | Standard `1h`, höchstens `12h`                          |
-| `OIDC_SCOPES`             | Standard abhängig vom Profil                            |
-| `OIDC_INSECURE_HTTP`      | Standard `false`                                        |
-| `OIDC_ROLES_CLAIM`        | Pflicht im Profil `generic`                             |
-| `OIDC_ROLE_MAP`           | optional, Profil `generic`                              |
-| `OIDC_TENANCY`            | `single` (Standard) oder `multi`, nur Profil `zitadel`  |
-| `ZITADEL_PLATFORM_ORG_ID` | Pflicht im Profil `zitadel`                             |
+| `AUTH_MODE`               | `local` (default) or `oidc`; `zitadel` is an alias      |
+| `OIDC_PROFILE`            | `generic` (default) or `zitadel`                        |
+| `OIDC_ISSUER`             | Required                                                |
+| `OIDC_AUDIENCE`           | Required; with Zitadel the project ID                   |
+| `OIDC_CLIENT_IDS`         | Required, comma-separated; the first ID is the SPA      |
+| `OIDC_REQUIRE_AZP`        | Default `true`                                          |
+| `OIDC_ALGORITHMS`         | Default `RS256`                                         |
+| `OIDC_MAX_TOKEN_TTL`      | Default `1h`, at most `12h`                             |
+| `OIDC_SCOPES`             | Default depends on the profile                          |
+| `OIDC_INSECURE_HTTP`      | Default `false`                                         |
+| `OIDC_ROLES_CLAIM`        | Required in profile `generic`                           |
+| `OIDC_ROLE_MAP`           | optional, profile `generic`                             |
+| `OIDC_TENANCY`            | `single` (default) or `multi`, profile `zitadel` only   |
+| `ZITADEL_PLATFORM_ORG_ID` | Required in profile `zitadel`                           |
 
-Ist die Konfiguration unvollständig oder widersprüchlich, startet der Voter nicht, z.B. bei `OIDC_TENANCY=multi` mit dem
-Profil `generic`.
+If the configuration is incomplete or contradictory, the voter does not start, e.g. with `OIDC_TENANCY=multi` and profile `generic`.
 
-### Testkonzept
+### Test concept
 
-- **Fake-IdP:** `internal/auth/oidctest` ist ein Fake-IdP auf Basis von `httptest`, ohne Abhängigkeit. Er bietet
-  Discovery, JWKS und das Signieren beliebiger Claims mit RSA, EC und Ed25519. Er kann Schlüssel rotieren, sich
-  abschalten, mit 500 antworten und Antworten verzögern. Er zählt die Abrufe, damit sich das Rate-Limit prüfen lässt.
-- **Tabellentests für die gemeinsamen Prüfregeln:**
-    - opakes Token
-    - `alg=none`, HS256 mit dem öffentlichen Schlüssel als Secret, `alg`-Mismatch zum JWK
-    - falscher Issuer, z.B. mit angehängtem Slash
-    - fremde Audience, fremder `azp`, fehlender `azp`
-    - abgelaufenes Token, zu lange Laufzeit
-- **Tabellentests für das Profil `generic`:**
-    - Rollen-Claim als Array, als einzelner String und als Punktpfad
-    - Rollen-Mapping, nur unbekannte Werte, Claim fehlt
-- **Tabellentests für das Profil `zitadel`:**
-    - Rolle in fremder Organisation
-    - `single` mit fremder Organisation
-    - `multi`: unbekannte Organisation, gesperrter Mandant, `platform-admin` aus einer Kundenorganisation, `_system`
-- **Fuzzing:** ein Fuzz-Test für den Parser.
-- **Ausfall (FA-AUTH-07):** IdP abschalten. Gecachte Tokens werden weiter akzeptiert, das Nachladen bleibt gedrosselt.
-  Ein Neustart mit Cache-Datei funktioniert.
-- **FSM:** Tests für `BindTenantOrg`, einschließlich Feature-Gate und Sperre von `_system`.
-- **Konfiguration:** Tabellentests für Pflichtfelder, Widersprüche und den Alias `AUTH_MODE=zitadel`.
+- **Fake IdP:** `internal/auth/oidctest` is a fake IdP based on `httptest`, without dependencies. It offers discovery, JWKS and signing of arbitrary claims with RSA, EC and Ed25519. It can rotate keys, shut itself off, respond with 500 and delay responses. It counts the fetches so that the rate limit can be checked.
+- **Table tests for the shared verification rules:**
+    - opaque token
+    - `alg=none`, HS256 with the public key as secret, `alg` mismatch with the JWK
+    - wrong issuer, e.g. with an appended slash
+    - foreign audience, foreign `azp`, missing `azp`
+    - expired token, lifetime too long
+- **Table tests for profile `generic`:**
+    - role claim as array, as single string and as dot path
+    - role mapping, only unknown values, claim missing
+- **Table tests for profile `zitadel`:**
+    - role in a foreign organization
+    - `single` with a foreign organization
+    - `multi`: unknown organization, blocked tenant, `platform-admin` from a customer organization, `_system`
+- **Fuzzing:** a fuzz test for the parser.
+- **Outage (FA-AUTH-07):** switch off the IdP. Cached tokens continue to be accepted, the reload remains throttled. A restart with the cache file works.
+- **FSM:** tests for `BindTenantOrg`, including feature gate and the protection of `_system`.
+- **Configuration:** table tests for required fields, contradictions and the alias `AUTH_MODE=zitadel`.
 - **SPA:**
-    - Unit-Tests der Strategy mit gemocktem `OidcSecurityService`.
-    - Tests des Speicher-Providers: Token-Einträge landen nie in `localStorage` oder `sessionStorage`, und der
-      Redirect-Zustand wird nach dem Callback gelöscht.
-- **Konfiguration der Bibliothek:** Ein Test stellt sicher, dass am `oidc.Config` keiner der Schalter `Skip*` oder
-  `InsecureSkipSignatureCheck` gesetzt ist.
-- **Gegen echte IdPs:**
-    - `deploy/oidc-dev/` bietet Compose-Beispiele mit Zitadel und Keycloak für manuelle End-to-End-Läufe, nicht in CI.
-    - Je IdP dient ein dabei aufgezeichnetes, echtes Token (ohne Signaturschlüssel) als Fixture für die Claim-Formen.
-    - Zitadel ist Pflicht für die Abnahme von AS-06. Keycloak wird nach Möglichkeit geprüft.
+    - Unit tests of the strategy with a mocked `OidcSecurityService`.
+    - Tests of the storage provider: token entries never end up in `localStorage` or `sessionStorage`, and the redirect state is deleted after the callback.
+- **Library configuration:** A test ensures that none of the switches `Skip*` or `InsecureSkipSignatureCheck` is set on the `oidc.Config`.
+- **Against real IdPs:**
+    - `deploy/oidc-dev/` provides Compose examples with Zitadel and Keycloak for manual end-to-end runs, not in CI.
+    - For each IdP, a recorded real token (without signing key) serves as fixture for the claim forms.
+    - Zitadel is mandatory for the acceptance of AS-06. Keycloak is checked where possible.
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - Jeder OIDC-Anbieter mit JWT-Access-Tokens ist nutzbar, nicht nur Zitadel.
-    - Die Prüfung von Signatur und Standard-Claims übernimmt eine viel genutzte Bibliothek. Eigener Sicherheitscode
-      bleibt nur für Schlüsselspeicher, Zusatz-Claims und Mapping.
-    - Die SPA nutzt eine Angular-Bibliothek, die mit jedem OIDC-Anbieter funktioniert.
-    - Die Autorisierung prüft immer Mandant und Rolle zusammen (PF-31).
-    - Ein Ausfall des IdP stört bestehende Sitzungen und Neustarts mit Cache-Datei nicht.
-    - Es sind keine Third-Party-Cookies nötig.
-- **Negativ / Risiken:**
-    - Mehr Konfiguration und mehr Testfälle, etwa 20–30 % mehr Aufwand für AP-4.1.
-    - Mehrere Mandanten gibt es nur mit Zitadel.
-    - Fehler im Rollen-Mapping des Profils `generic` können Rechte verschieben. Das wird abgefedert: Unbekannte Werte
-      zählen nicht, und `OIDC_AUDIENCE` ist Pflicht.
-    - Neue Go-Abhängigkeiten: `github.com/coreos/go-oidc/v3`, `github.com/go-jose/go-jose/v4` und `golang.org/x/oauth2`
-      (alle Apache-2.0 bzw. BSD-3-Clause, passend zur Allow-List aus ADR 0010; `make licenses` bestätigt das bei der
-      Umsetzung). Sicherheitsmeldungen zu go-jose sind wahrscheinlich und müssen zügig nachgezogen werden.
-    - Der eigene `KeySet` und die Zusatzprüfungen bleiben sicherheitskritisch. Das wird durch strenge Negativtests und
-      Fuzzing abgefedert.
-    - Für den Token-Speicher in der SPA gibt es eine Auflage (siehe Abschnitt SPA). Schlägt sie fehl, muss der ADR
-      erneut entschieden werden.
-    - Rollenentzug wirkt erst nach Ablauf des Tokens, höchstens nach `OIDC_MAX_TOKEN_TTL`.
-    - Ein Reload kostet einen Redirect zum IdP. Ist der IdP dabei nicht erreichbar, ist nach dem Reload keine Anmeldung
-      möglich, eine bestehende Sitzung ohne Reload dagegen schon.
-    - Neue npm-Abhängigkeit `angular-auth-oidc-client` (MIT, Abhängigkeiten `tslib` und `rfc4648`, passt zur Allow-List
-      aus ADR 0010).
-- **Folgearbeiten:**
-    - **Pflichtenheft:** FA-AUTH-05..08 sprechen von „Zitadel“ und werden auf „OIDC (Profil `zitadel` für mehrere
-      Mandanten)“ verallgemeinert. FA-TEN-03 (Auto-Provisionierung) gilt nur für das Profil `zitadel` mit `multi`. Die
-      Änderung wird im selben Commit gemacht, in dem der ADR angenommen wird.
-    - AP-4.2: automatische Anlage beim ersten Login und Admin-API zur Org-Bindung.
-    - AP-4.5: Migration lokaler Konten.
-    - Doku „IdP einrichten“:
-        - Zitadel: Token-Typ JWT, Access-Token-Laufzeit 15 min, „Assert Roles on Authentication“, Projekt-Grants,
-          Redirect-URIs.
-        - Beispiele für Keycloak, Authentik und Entra ID.
-    - STRIDE-Ergänzung unter `docs/security/` (NFA-SEC-08).
+- **Positive:**
+    - Every OIDC provider with JWT access tokens is usable, not only Zitadel.
+    - Verification of the signature and the standard claims is done by a widely used library. Our own security code remains only for key storage, additional claims and mapping.
+    - The SPA uses an Angular library that works with every OIDC provider.
+    - Authorization always checks tenant and role together (PF-31).
+    - An IdP outage does not disturb existing sessions or restarts with a cache file.
+    - No third-party cookies are needed.
+- **Negative / risks:**
+    - More configuration and more test cases, about 20–30% more effort for AP-4.1.
+    - Multiple tenants exist only with Zitadel.
+    - Errors in the role mapping of profile `generic` can shift rights. This is mitigated: unknown values do not count, and `OIDC_AUDIENCE` is mandatory.
+    - New Go dependencies: `github.com/coreos/go-oidc/v3`, `github.com/go-jose/go-jose/v4` and `golang.org/x/oauth2` (all Apache-2.0 or BSD-3-Clause, matching the allow list from ADR 0010; `make licenses` confirms this during implementation). Security advisories for go-jose are likely and must be followed up quickly.
+    - Our own `KeySet` and the additional checks remain security-critical. This is mitigated by strict negative tests and fuzzing.
+    - For the token storage in the SPA there is a condition (see SPA section). If it fails, the ADR must be decided again.
+    - Role withdrawal takes effect only after the token expires, at the latest after `OIDC_MAX_TOKEN_TTL`.
+    - A reload costs a redirect to the IdP. If the IdP is unreachable at that moment, sign-in after the reload is not possible, whereas an existing session without a reload still works.
+    - New npm dependency `angular-auth-oidc-client` (MIT, dependencies `tslib` and `rfc4648`, matches the allow list from ADR 0010).
+- **Follow-up work:**
+    - **Requirements specification:** FA-AUTH-05..08 speak of "Zitadel" and are generalized to "OIDC (profile `zitadel` for multiple tenants)". FA-TEN-03 (auto-provisioning) applies only to profile `zitadel` with `multi`. The change is made in the same commit in which this ADR is accepted.
+    - AP-4.2: automatic creation at first login and admin API for the org binding.
+    - AP-4.5: migration of local accounts.
+    - Documentation "Set up an IdP":
+        - Zitadel: token type JWT, access token lifetime 15 min, "Assert Roles on Authentication", project grants, redirect URIs.
+        - Examples for Keycloak, Authentik and Entra ID.
+    - STRIDE supplement under `docs/security/` (NFA-SEC-08).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                                                                                                                                          |
-|------------|----------|----------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| 2026-11-17 | Proposed | Claude   | erster Entwurf nur für Zitadel                                                                                                                                     |
-| 2026-11-17 | Proposed | Claude   | überarbeitet: generisches OIDC mit Profilen, ein Mandant als Standard, mehrere Mandanten über Zitadel (Richtung im Chat vorgegeben)                                |
-| 2026-11-17 | Proposed | Claude   | nach Review von Projektinhaber: 0B, 2B, 3A, 4A festgelegt; Frage 1 auf 1C (go-oidc mit eigenem `KeySet`), weil das weniger sicherheitskritischen Eigenbau braucht als 1B |
-| 2026-11-17 | Accepted | Projektinhaber | im Chat angenommen („Annehmen, umsetzen“), eingetragen durch Claude                                                                                                |
+| Date       | Status   | By             | Note                                                                                                                                                               |
+|------------|----------|----------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| 2026-11-17 | Proposed | Claude         | first draft for Zitadel only                                                                                                                                       |
+| 2026-11-17 | Proposed | Claude         | revised: generic OIDC with profiles, one tenant as default, multiple tenants via Zitadel (direction given in the chat)                                             |
+| 2026-11-17 | Proposed | Claude         | after review by the project owner: 0B, 2B, 3A, 4A set; question 1 on 1C (go-oidc with own `KeySet`), because it requires less security-critical home-grown code than 1B |
+| 2026-11-17 | Accepted | Project owner  | accepted in the chat ("Accept, implement"), entered by Claude                                                                                                      |
