@@ -1,134 +1,134 @@
-# Recovery: Quorumverlust, abweichender Zustand und Admin-Passwort
+# Recovery: loss of quorum, diverging state, and admin password
 
-Dieses Runbook beschreibt die Befehle unter `pulsequorum admin` (ADR 0019, FA-OBS-04, FA-CLU-08). Sie laufen im selben Image wie der Server und lesen dieselbe Konfiguration (`DATA_DIR`, `CLUSTER_ADVERTISE`, …), z.B. mit `docker compose run --rm <dienst> admin …` bei gestopptem Node oder `docker compose exec <dienst> /pulsequorum admin …` bei laufendem. In den Beispielen unten steht verkürzt `pulsequorum admin …`.
+This runbook describes the commands under `pulsequorum admin` (ADR 0019, FA-OBS-04, FA-CLU-08). They run in the same image as the server and read the same configuration (`DATA_DIR`, `CLUSTER_ADVERTISE`, …), for example with `docker compose run --rm <service> admin …` while the node is stopped, or `docker compose exec <service> /pulsequorum admin …` while it is running. The examples below shorten this to `pulsequorum admin …`.
 
-| Befehl | Node | Zweck |
-|--------|------|-------|
-| `admin raft-info [--json]` | gestoppt | Log-Position und letzte Raft-Konfiguration dieses Nodes anzeigen |
-| `admin recover [--yes]` | gestoppt | Diesen Node nach Quorumverlust zum einzigen Voter machen |
-| `admin reset-password --username <name>` | läuft | Neues Passwort für einen lokalen Nutzer setzen |
+| Command | Node | Purpose |
+|---------|------|---------|
+| `admin raft-info [--json]` | stopped | Show the log position and last Raft configuration of this node |
+| `admin recover [--yes]` | stopped | Make this node the only voter after loss of quorum |
+| `admin reset-password --username <name>` | running | Set a new password for a local user |
 
-## Quorumverlust
+## Loss of quorum
 
-**Woran man ihn erkennt:** Kein Node ist Leader, Schreibzugriffe enden mit 503 (`no leader available`), die Logs zeigen wiederholte Wahlen. Auch eine neue Anmeldung endet mit 503, weil sie eine Sitzung im Raft-Zustand anlegt; bestehende Access-Tokens funktionieren für Lesezugriffe bis zu ihrem Ablauf (15 min). Checks laufen weiter, Ergebnisse werden lokal gespeichert (NFA-REL-06).
+**How to recognize it:** no node is leader, write access ends with 503 (`no leader available`), and the logs show repeated elections. A new login also ends with 503, because it creates a session in the Raft state. Existing access tokens keep working for read access until they expire (15 min). Checks continue to run; results are stored locally (NFA-REL-06).
 
-**Erst prüfen, ob die ausgefallenen Nodes zurückkommen können.** Kommt die Mehrheit der Voter wieder, stellt sich das Quorum von selbst wieder her, ohne Datenverlust. `recover` ist nur für den Fall gedacht, dass die Mehrheit **dauerhaft** verloren ist.
+**First check whether the failed nodes can come back.** If the majority of voters returns, quorum restores itself without data loss. `recover` is meant only for the case where the majority is **permanently** lost.
 
-> **Achtung:** `recover` kann Daten verlieren. Änderungen, die nur auf den verlorenen Nodes bestätigt waren, sind danach weg. Änderungen, die auf dem gewählten Node noch nicht bestätigt waren, gelten danach als bestätigt.
+> **Warning:** `recover` can lose data. Changes that were confirmed only on the lost nodes are gone afterward. Changes that were not yet confirmed on the selected node are considered confirmed afterward.
 
-### 1. Alle überlebenden Nodes stoppen
+### 1. Stop all surviving nodes
 
-Jeder überlebende Voter wird gestoppt. Solange ein Node läuft, verweigern `raft-info` und `recover` die Arbeit (`the node is still running`).
+Every surviving voter is stopped. As long as a node is running, `raft-info` and `recover` refuse to work (`the node is still running`).
 
-### 2. Den Node mit dem neuesten Stand wählen
+### 2. Select the node with the newest state
 
-Auf jedem Überlebenden:
+On each survivor:
 
 ```bash
 pulsequorum admin raft-info
 ```
 
-Gewählt wird der Node mit dem **höchsten letzten Term**, bei Gleichstand dem **höchsten letzten Index**. Er verliert am wenigsten.
+The node with the **highest last term** is selected; in case of a tie, the one with the **highest last index**. It loses the least.
 
-### 3. Auf genau diesem Node `recover` ausführen
+### 3. Run `recover` on exactly this node
 
-Erst ohne `--yes`, um den Plan zu sehen (alte und neue Konfiguration, Nodes, die gesperrt werden):
+First without `--yes`, to see the plan (old and new configuration, nodes that will be revoked):
 
 ```bash
 pulsequorum admin recover
 ```
 
-Dann ausführen:
+Then run:
 
 ```bash
 pulsequorum admin recover --yes
 ```
 
-Der Befehl:
+The command:
 
-1. sichert `raft/` und `state.db` nach `DATA_DIR/recovery-backup-<zeit>/`,
-2. schreibt eine neue Raft-Konfiguration mit diesem Node als einzigem Voter,
-3. merkt sich die übrigen bisherigen Mitglieder in `DATA_DIR/recovery-revoke.json`.
+1. backs up `raft/` and `state.db` to `DATA_DIR/recovery-backup-<time>/`,
+2. writes a new Raft configuration with this node as the only voter,
+3. records the other previous members in `DATA_DIR/recovery-revoke.json`.
 
-**`recover` nie auf mehr als einem Node ausführen.** Zwei Nodes mit eigener Konfiguration wären zwei getrennte Cluster.
+**Never run `recover` on more than one node.** Two nodes with their own configuration would be two separate clusters.
 
-### 4. Den wiederhergestellten Node starten
+### 4. Start the recovered node
 
-Er wird sofort Leader. Sobald die Cluster-CA bereitsteht, sperrt er alle Zertifikate der übrigen bisherigen Mitglieder (`old members revoked after recovery` im Log) und löscht `recovery-revoke.json`. Ein alter Node, der später doch wieder anläuft, wird damit am Cluster-Port abgewiesen.
+It becomes leader immediately. As soon as the cluster CA is available, it revokes the certificates of all other previous members (`old members revoked after recovery` in the log) and deletes `recovery-revoke.json`. An old node that starts up again later is rejected at the cluster port.
 
-Prüfen: Die Node-Liste der Admin-API zeigt nur diesen Node, Schreibzugriffe funktionieren wieder.
+Check: the node list of the admin API shows only this node, and write access works again.
 
-### 5. Die anderen Nodes neu beitreten lassen
+### 5. Let the other nodes rejoin
 
-Die übrigen Überlebenden haben einen veralteten Zustand und gesperrte Zertifikate. Sie treten als **neue Nodes** bei:
+The other survivors have a stale state and revoked certificates. They rejoin as **new nodes**:
 
-1. Datenverzeichnis des Nodes beiseitelegen (umbenennen, nicht löschen, bis der Cluster wieder stabil läuft).
-2. Mit leerem Datenverzeichnis, neuem Join-Token (Admin-API) und `CLUSTER_JOIN` starten, wie unter [cluster.md](cluster.md#voter-hinzufügen) beschrieben. Der Node bekommt eine neue Node-ID.
-3. Einen Node nach dem anderen, bis wieder 3 (oder 5) Voter laufen.
+1. Set the node's data directory aside (rename it, do not delete it, until the cluster runs stably again).
+2. Start with an empty data directory, a new join token (admin API), and `CLUSTER_JOIN`, as described in [cluster.md](cluster.md#adding-a-voter). The node gets a new node ID.
+3. One node after another, until 3 (or 5) voters are running again.
 
-Lokal gespeicherte Heartbeats dieser Nodes gehen dabei verloren. Die Kopien, die der wiederhergestellte Node von ihnen hatte, bleiben erhalten.
+Locally stored heartbeats of these nodes are lost in the process. The copies that the recovered node had received from them remain.
 
-### 6. Aufräumen
+### 6. Clean up
 
-Läuft der Cluster wieder mit voller Ausfallreserve, können die Sicherung `recovery-backup-<zeit>/` und die beiseitegelegten Datenverzeichnisse gelöscht werden.
+Once the cluster runs again with full failure reserve, the backup `recovery-backup-<time>/` and the set-aside data directories can be deleted.
 
-## Fingerprint weicht ab
+## Diverging fingerprint
 
-**Woran man es erkennt:** Der Systemalert „FSM-Fingerprint weicht ab“ (`fingerprint_mismatch`), im Log des Leaders `fsm fingerprints differ`. Einmal pro Stunde bilden alle Voter eine Prüfsumme über ihren replizierten Zustand am selben Log-Index (ADR 0025). Unterscheiden sich die Prüfsummen, haben Nodes trotz gleichem Log verschiedene Daten. Der Cluster repariert das nicht selbst.
+**How to recognize it:** the system alert "FSM fingerprint mismatch" (`fingerprint_mismatch`); in the leader's log, `fsm fingerprints differ`. Once per hour, all voters form a checksum over their replicated state at the same log index (ADR 0025). If the checksums differ, nodes have different data despite the same log. The cluster does not repair this on its own.
 
-Häufige Ursachen sind ein Fehler im Programm, ein Eingriff in `state.db` von Hand oder ein defekter Datenträger. Ein Neustart behebt die Abweichung nicht, weil der Node mit seiner vorhandenen `state.db` weiterarbeitet.
+Common causes are a program error, a manual change to `state.db`, or a defective data carrier. A restart does not fix the divergence, because the node continues to work with its existing `state.db`.
 
-### 1. Den abweichenden Node bestimmen
+### 1. Identify the deviating node
 
-Das Feld `groups` im Alert und im Log fasst die Nodes mit gleicher Prüfsumme zusammen, die größte Gruppe zuerst. Bei `[["n1","n3"],["n2"]]` weicht `n2` ab.
+The field `groups` in the alert and in the log groups the nodes with the same checksum, largest group first. With `[["n1","n3"],["n2"]]`, `n2` deviates.
 
-Gibt es **keine Mehrheit** (`[["n1"],["n2"]]`), hatte vermutlich noch nicht jeder Voter den Prüfpunkt gemeldet. Den nächsten Prüfpunkt nach einer Stunde abwarten; er löst einen eigenen Alert aus. Bleibt es ohne Mehrheit, **nichts ersetzen**, sondern von jedem Voter eine Kopie sichern (Schritt 2) und den Fall melden.
+If there is **no majority** (`[["n1"],["n2"]]`), probably not every voter had reported its checkpoint yet. Wait for the next checkpoint after one hour; it triggers its own alert. If there is still no majority, **do not replace anything**. Instead, back up a copy from each voter (step 2) and report the case.
 
-### 2. Beweise sichern
+### 2. Secure evidence
 
-Den abweichenden Node stoppen und sein `DATA_DIR` vollständig kopieren. Die Kopie enthält Schlüssel (`master.key`, Zertifikate) und gehört an einen geschützten Ort. Solange der Node steht, fehlt eine Ausfallreserve; bei drei Votern darf kein weiterer ausfallen.
+Stop the deviating node and copy its `DATA_DIR` completely. The copy contains keys (`master.key`, certificates) and belongs in a protected location. While the node is down, a failure reserve is missing; with three voters, no other voter may fail.
 
-Ist der abweichende Node der **Leader**, gibt er beim regulären Stopp die Führung ab. Vor Schritt 3 prüfen, dass der neue Leader zur Mehrheitsgruppe gehört: Ein beitretender Node erhält seinen Zustand vom Leader.
+If the deviating node is the **leader**, it hands over leadership on a regular stop. Before step 3, check that the new leader belongs to the majority group: a joining node receives its state from the leader.
 
-### 3. Den Node ersetzen
+### 3. Replace the node
 
-Den Node nach [cluster.md, „Node ersetzen“](cluster.md#node-ersetzen) entfernen, sein Datenverzeichnis leeren und ihn mit neuem Join-Token beitreten lassen. Er erhält den Zustand der Mehrheit. Messdaten, die er noch nicht an andere Voter übertragen hatte, gehen verloren.
+Remove the node as described in [cluster.md, "Node ersetzen"](cluster.md#replacing-a-node), empty its data directory, and let it join with a new join token. It receives the state of the majority. Measurement data that it had not yet transferred to other voters is lost.
 
-Mit externem Master-Key muss `MASTER_KEY` bzw. `MASTER_KEY_FILE` wie bisher gesetzt sein.
+With an external master key, `MASTER_KEY` or `MASTER_KEY_FILE` must be set as before.
 
-### 4. Prüfen
+### 4. Check
 
-Nach dem nächsten Prüfpunkt, also spätestens nach einer Stunde, darf kein neuer Alert erscheinen. Tritt die Abweichung erneut auf, liegt es nicht am Datenbestand des Nodes: Datenträger und Arbeitsspeicher des Hosts prüfen und den Fall mit der Kopie aus Schritt 2 melden.
+After the next checkpoint, i.e. at the latest after one hour, no new alert may appear. If the divergence occurs again, the cause is not the node's data: check the host's data carrier and memory, and report the case with the copy from step 2.
 
-## Admin-Passwort zurücksetzen
+## Reset admin password
 
-Wenn sich kein `platform-admin` mehr anmelden kann. Voraussetzungen: Der Node läuft, der Cluster hat einen Leader, `AUTH_MODE=local`. Nach dem Rückwechsel auf `local` müssen sich alle lokalen Nutzer mit ihrem Passwort neu anmelden; der Ablauf steht in [oidc.md](oidc.md#9-wechsel-von-local-zu-oidc).
+Use this when no `platform-admin` can sign in any more. Prerequisites: the node runs, the cluster has a leader, and `AUTH_MODE=local`. After switching back to `local`, all local users must sign in again with their password; the procedure is described in [oidc.md](oidc.md#9-switching-from-local-to-oidc).
 
 ```bash
-docker compose exec -it <dienst> /pulsequorum admin reset-password --username admin
+docker compose exec -it <service> /pulsequorum admin reset-password --username admin
 ```
 
-Das Passwort wird zweimal ohne Anzeige abgefragt. Für Skripte: `--password-file <datei>` oder über stdin (`printf '%s\n' "$PW" | … reset-password --username admin`). Das Passwort steht nie in den Argumenten oder im Log.
+The password is requested twice without display. For scripts: `--password-file <file>` or via stdin (`printf '%s\n' "$PW" | … reset-password --username admin`). The password never appears in the arguments or in the log.
 
-Der Befehl setzt das neue Passwort im ganzen Cluster und beendet alle Sitzungen des Nutzers. Ein gesperrter Nutzer bleibt gesperrt, außer mit `--enable`. Der Befehl trägt als Akteur `cli:<node-id>`; das Audit-Log (P3) zeigt ihn dann so an.
+The command sets the new password across the whole cluster and ends all sessions of the user. A locked user stays locked, unless `--enable` is used. The command records `cli:<node-id>` as the actor; the audit log (P3) shows it that way.
 
-Wer `admin`-Befehle ausführen kann, hat Zugriff auf `DATA_DIR` und damit auf den Master-Key und den Schlüssel des Nodes. Der Zugriff auf Container und Volumes muss entsprechend geschützt sein.
+Anyone who can run `admin` commands has access to `DATA_DIR` and therefore to the master key and the node's key. Access to containers and volumes must be protected accordingly.
 
-## Fehlerbilder
+## Error messages
 
-| Meldung | Bedeutung | Vorgehen |
+| Message | Meaning | Action |
 |---------|-----------|----------|
-| `the node is still running` | Der Raft-Log ist von einem laufenden Prozess gesperrt. | Node stoppen, Befehl wiederholen. |
-| `no Raft state in …` | Das Datenverzeichnis gehörte nie zu einem Cluster, oder `DATA_DIR` zeigt woandershin. | `DATA_DIR` prüfen. |
-| `this node is not a member of its last configuration` | Der Node war zuletzt nicht mehr Mitglied. | `recover` auf einem anderen Überlebenden ausführen. |
-| `the cluster has no leader` | `reset-password` braucht ein Quorum. | Erst das Quorum wiederherstellen (siehe oben). |
-| `this node at … does not answer` | Der Node läuft nicht oder `CLUSTER_ADVERTISE` stimmt nicht. | Node starten bzw. Konfiguration prüfen. |
-| `the user was changed in the meantime, or this node has not caught up …` | Der Nutzer wurde gerade geändert, oder dieser Node hinkt dem Leader hinterher. | Nach ein paar Sekunden wiederholen. |
-| `no local user …` | Den Nutzernamen gibt es nicht. | Nutzernamen prüfen (Groß-/Kleinschreibung egal). |
-| `password must have 12 to … characters` | Das Passwort ist zu kurz oder zu lang. | Längeres Passwort wählen. |
+| `the node is still running` | The Raft log is locked by a running process. | Stop the node, repeat the command. |
+| `no Raft state in …` | The data directory never belonged to a cluster, or `DATA_DIR` points elsewhere. | Check `DATA_DIR`. |
+| `this node is not a member of its last configuration` | The node was no longer a member at its last configuration. | Run `recover` on another survivor. |
+| `the cluster has no leader` | `reset-password` requires quorum. | First restore quorum (see above). |
+| `this node at … does not answer` | The node is not running, or `CLUSTER_ADVERTISE` is wrong. | Start the node or check the configuration. |
+| `the user was changed in the meantime, or this node has not caught up …` | The user was just changed, or this node lags behind the leader. | Repeat after a few seconds. |
+| `no local user …` | The user name does not exist. | Check the user name (case-insensitive). |
+| `password must have 12 to … characters` | The password is too short or too long. | Choose a longer password. |
 
-## Verwandte Dokumente
+## Related documents
 
-- [cluster.md](cluster.md): Cluster erweitern, Nodes entfernen, Rolling Updates
-- [ca-rotation.md](ca-rotation.md): CA-Rotation und Notfallrotation
-- ADR 0019: Entscheidung und Begründung
+- [cluster.md](cluster.md): expand the cluster, remove nodes, rolling updates
+- [ca-rotation.md](ca-rotation.md): CA rotation and emergency rotation
+- ADR 0019: decision and rationale

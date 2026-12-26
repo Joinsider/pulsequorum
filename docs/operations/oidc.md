@@ -1,79 +1,79 @@
-# Anmeldung über einen OIDC-Anbieter
+# Sign-in via an OIDC provider
 
-Dieses Dokument beschreibt, wie der Cluster die Anmeldung an einen externen OpenID-Connect-Anbieter (IdP) delegiert: PocketID, Keycloak, Authentik, Entra ID, Zitadel oder ein anderer Anbieter mit JWT-Access-Tokens. Grundlage sind ADR 0027 (FA-AUTH-05 bis FA-AUTH-07, FA-TEN-02/03, NFA-SEC-04/05) und ADR 0028 (Rollen aus `/userinfo`, `client_id`). Die Variablen entsprechen `internal/config/config.go`.
+This document describes how the cluster delegates sign-in to an external OpenID Connect provider (IdP): PocketID, Keycloak, Authentik, Entra ID, Zitadel or another provider with JWT access tokens. It is based on ADR 0027 (FA-AUTH-05 to FA-AUTH-07, FA-TEN-02/03, NFA-SEC-04/05) and ADR 0028 (roles from `/userinfo`, `client_id`). The variables correspond to `internal/config/config.go`.
 
-Die Grundkonfiguration eines Einzelknotens steht in [compose.md](compose.md). Der Notzugang bei Ausfall des IdP ist in [recovery.md](recovery.md) beschrieben.
+The basic configuration of a single node is described in [compose.md](compose.md). Emergency access in case of an IdP outage is described in [recovery.md](recovery.md).
 
-## 1. Überblick
+## 1. Overview
 
-Die Anmeldung wird über `AUTH_MODE` gewählt. Im Modus `oidc` wählt `OIDC_PROFILE` das Claim-Mapping, und bei Zitadel `OIDC_TENANCY` die Zahl der Mandanten:
+Sign-in is selected via `AUTH_MODE`. In mode `oidc`, `OIDC_PROFILE` selects the claim mapping, and for Zitadel `OIDC_TENANCY` selects the number of tenants:
 
-| `AUTH_MODE` | `OIDC_PROFILE` | `OIDC_TENANCY` | Mandanten | Rollenquelle |
+| `AUTH_MODE` | `OIDC_PROFILE` | `OIDC_TENANCY` | Tenants | Role source |
 | --- | --- | --- | --- | --- |
-| `local` (Standard) | – | – | einer (`default`) | lokale Nutzer |
-| `oidc` | `generic` (Standard) | – | einer (`default`) | konfigurierbarer Claim, z. B. `groups`, `roles`, `realm_access.roles`, aus dem Access-Token oder aus `/userinfo` (`OIDC_ROLES_SOURCE`) |
-| `oidc` | `zitadel` | `single` (Standard) | einer (`default`), gebunden an die Plattform-Organisation | Zitadel-Projekt-Rollen |
-| `oidc` | `zitadel` | `multi` | einer je Organisation | Zitadel-Projekt-Rollen |
+| `local` (default) | – | – | one (`default`) | local users |
+| `oidc` | `generic` (default) | – | one (`default`) | configurable claim, e.g. `groups`, `roles`, `realm_access.roles`, from the access token or from `/userinfo` (`OIDC_ROLES_SOURCE`) |
+| `oidc` | `zitadel` | `single` (default) | one (`default`), bound to the platform organization | Zitadel project roles |
+| `oidc` | `zitadel` | `multi` | one per organization | Zitadel project roles |
 
-- `AUTH_MODE=zitadel` ist ein Alias für `AUTH_MODE=oidc` mit `OIDC_PROFILE=zitadel`. Der Start protokolliert dazu einen Hinweis.
-- Ein Cluster vertraut genau einem Issuer.
-- Mehrere Mandanten gibt es nur mit dem Profil `zitadel` und `OIDC_TENANCY=multi`.
+- `AUTH_MODE=zitadel` is an alias for `AUTH_MODE=oidc` with `OIDC_PROFILE=zitadel`. Startup logs a note about this.
+- A cluster trusts exactly one issuer.
+- Multiple tenants exist only with the profile `zitadel` and `OIDC_TENANCY=multi`.
 
-**Was lokal bleibt:** Im Modus `oidc` gibt es keine lokale Anmeldung mehr. Anmeldung mit Passwort, Passwortänderung, Token-Erneuerung über den lokalen Pfad und die Nutzerverwaltung antworten mit `409 Conflict` und dem Hinweis „users are managed by the identity provider“.
+**What stays local:** In mode `oidc` there is no local sign-in any more. Sign-in with a password, password change, token renewal via the local path and user management respond with `409 Conflict` and the message "users are managed by the identity provider".
 
-**Notzugang:** Ist der IdP dauerhaft nicht erreichbar, bleibt nur die Recovery-CLI (ADR 0019). Dafür wird `AUTH_MODE` vorübergehend auf `local` gesetzt. `reset-password` setzt `AUTH_MODE=local` voraus. Das Vorgehen steht in [recovery.md](recovery.md).
+**Emergency access:** If the IdP is permanently unreachable, only the recovery CLI remains (ADR 0019). For this, `AUTH_MODE` is temporarily set to `local`. `reset-password` requires `AUTH_MODE=local`. The procedure is described in [recovery.md](recovery.md).
 
-## 2. Voraussetzungen beim IdP
+## 2. Prerequisites at the IdP
 
-Diese Punkte gelten für jeden Anbieter:
+These points apply to every provider:
 
-- **JWT-Access-Tokens.** Der Cluster prüft Access-Tokens lokal mit den Signaturschlüsseln des IdP. Opake Tokens werden mit `401` und der Meldung `opaque access tokens are not supported; configure the identity provider to issue JWT access tokens` abgelehnt.
-- **Authorization Code Flow mit PKCE** für die SPA als öffentlichen Client (ohne Client-Secret). Die Methode `S256` ist zu verwenden.
-- **Redirect-URI:** `https://<host>/auth/callback`.
-- **Post-Logout-URI:** `https://<host>/login`.
-- **Refresh-Tokens** über den Scope `offline_access`. Die SPA erneuert Tokens damit ohne iframe.
-- **Audience:** Das Access-Token enthält im Claim `aud` den Wert aus `OIDC_AUDIENCE`. Tokens für andere Anwendungen werden abgelehnt.
-- **Client-Kennung (`azp` oder `client_id`):** Der Cluster prüft die Client-Kennung des Tokens. Er liest den Claim `azp`, und wenn der fehlt, den Claim `client_id` (RFC 9068). Beide zählen gleich. Der Wert muss in `OIDC_CLIENT_IDS` stehen. Sind beide Claims vorhanden, müssen sie gleich sein; sonst wird das Token abgelehnt. Fehlen beide, wird das Token nur mit `OIDC_REQUIRE_AZP=false` angenommen. PocketID und Zitadel setzen nur `client_id` und brauchen deshalb keine Ausnahme.
-- **ID-Tokens** werden nicht als Access-Token akzeptiert.
-- **Laufzeit des Access-Tokens:** empfohlen werden **15 min**. Ein Token, dessen Laufzeit (`exp` minus `iat`) über `OIDC_MAX_TOKEN_TTL` liegt (Standard 1 h), wird abgelehnt. Wird ein Rollenentzug beim IdP wirksam, erst wenn das Token abläuft.
-- **CORS:** Der Token-Endpunkt des IdP muss den Ursprung der SPA (`https://<host>`) erlauben.
-- **Discovery:** Der Wert `issuer` im Dokument `/.well-known/openid-configuration` muss exakt `OIDC_ISSUER` entsprechen. Die Signaturschlüssel werden über die dort genannte `jwks_uri` geladen.
-- **Signaturalgorithmus:** Standard ist `RS256`. Über `OIDC_ALGORITHMS` sind auch `ES256` und `EdDSA` möglich. Der Algorithmus muss zu dem Schlüssel im JWKS passen.
+- **JWT access tokens.** The cluster checks access tokens locally with the signing keys of the IdP. Opaque tokens are rejected with `401` and the message `opaque access tokens are not supported; configure the identity provider to issue JWT access tokens`.
+- **Authorization code flow with PKCE** for the SPA as a public client (without client secret). The method `S256` must be used.
+- **Redirect URI:** `https://<host>/auth/callback`.
+- **Post-logout URI:** `https://<host>/login`.
+- **Refresh tokens** via the scope `offline_access`. The SPA renews tokens with it without an iframe.
+- **Audience:** The access token contains in the claim `aud` the value from `OIDC_AUDIENCE`. Tokens for other applications are rejected.
+- **Client identifier (`azp` or `client_id`):** The cluster checks the client identifier of the token. It reads the claim `azp`, and if that is missing, the claim `client_id` (RFC 9068). Both count equally. The value must be in `OIDC_CLIENT_IDS`. If both claims are present, they must be equal; otherwise the token is rejected. If both are missing, the token is accepted only with `OIDC_REQUIRE_AZP=false`. PocketID and Zitadel set only `client_id` and therefore need no exception.
+- **ID tokens** are not accepted as access tokens.
+- **Lifetime of the access token:** **15 min** is recommended. A token whose lifetime (`exp` minus `iat`) exceeds `OIDC_MAX_TOKEN_TTL` (default 1 h) is rejected. If a role revocation takes effect at the IdP, it takes effect only when the token expires.
+- **CORS:** The token endpoint of the IdP must allow the origin of the SPA (`https://<host>`).
+- **Discovery:** The value `issuer` in the document `/.well-known/openid-configuration` must match `OIDC_ISSUER` exactly. The signing keys are loaded via the `jwks_uri` named there.
+- **Signing algorithm:** The default is `RS256`. Via `OIDC_ALGORITHMS`, `ES256` and `EdDSA` are also possible. The algorithm must match the key in the JWKS.
 
-## 3. Variablen
+## 3. Variables
 
-Alle Variablen werden beim Start gelesen. Ungültige oder widersprüchliche Werte beenden den Start, und die Meldung nennt alle Fehler auf einmal. Boolesche Werte sind nur `true` oder `false`.
+All variables are read at startup. Invalid or contradictory values abort the startup, and the message names all errors at once. Boolean values are only `true` or `false`.
 
-| Variable | Standard | Bedeutung |
+| Variable | Default | Meaning |
 | --- | --- | --- |
-| `AUTH_MODE` | `local` | `local` oder `oidc`. `zitadel` ist ein Alias für `oidc` mit `OIDC_PROFILE=zitadel`. |
-| `OIDC_PROFILE` | `generic` | `generic` oder `zitadel`. Mit `AUTH_MODE=zitadel` ist nur `zitadel` erlaubt. |
-| `OIDC_ISSUER` | – (Pflicht) | Issuer-URL. Muss **exakt** dem Claim `iss` entsprechen, einschließlich eines abschließenden `/`. Nur `https`; `http` nur mit `OIDC_INSECURE_HTTP=true`. Ohne Query und Fragment. |
-| `OIDC_AUDIENCE` | – (Pflicht) | Wert, der im Claim `aud` enthalten sein muss. Bei Zitadel die Projekt-ID. |
-| `OIDC_CLIENT_IDS` | – (Pflicht) | Kommagetrennte Liste der erlaubten Client-Kennungen (`azp` bzw. `client_id`). Der erste Eintrag ist die Client-ID der SPA. Leere und doppelte Einträge sind Fehler. |
-| `OIDC_REQUIRE_AZP` | `true` | `true`: Das Token braucht den Claim `azp` oder `client_id`. `false`: Tokens ohne beide Claims werden angenommen. Ist einer der Claims vorhanden, muss sein Wert trotzdem in `OIDC_CLIENT_IDS` stehen. |
-| `OIDC_ALGORITHMS` | `RS256` | Erlaubte Signaturalgorithmen, kommagetrennt aus `RS256`, `ES256` und `EdDSA`. |
-| `OIDC_MAX_TOKEN_TTL` | `1h` | Höchstlaufzeit eines Access-Tokens (`exp` minus `iat`). Größer als `0`, höchstens `12h`. |
-| `OIDC_SCOPES` | je Profil, siehe unten | Angeforderte Scopes, durch Komma oder Leerzeichen getrennt. Muss `openid` enthalten. |
-| `OIDC_INSECURE_HTTP` | `false` | Erlaubt einen `http`-Issuer. Nur für die Entwicklung; der Start protokolliert eine Warnung. |
-| `OIDC_ROLES_CLAIM` | – (Pflicht bei `generic`) | Claim mit den Rollen als Punktpfad, z. B. `realm_access.roles`. Der Wert ist ein Array aus Strings oder ein einzelner String. Bei `OIDC_ROLES_SOURCE=access_token` wird er im Access-Token gelesen, bei `userinfo` in der Antwort von `/userinfo`. Bei `zitadel` nicht erlaubt. |
-| `OIDC_ROLE_MAP` | leer | Ordnet Werte des IdP den Rollen zu, Format `idpWert=rolle,idpWert2=rolle2`. Nur bei `generic`. Doppelte IdP-Werte sind ein Fehler. |
-| `OIDC_ROLES_SOURCE` | `access_token` | `access_token`: Rollen-Claim aus dem Access-Token (bisheriges Verhalten). `userinfo`: Rollen-Claim aus `/userinfo`, siehe Abschnitt 4. Nur bei `generic`. |
-| `OIDC_DEFAULT_ROLE` | leer | Rolle für ein gültiges Token, wenn die gewählte Rollenquelle keine gültige Rolle liefert. Leer, `tenant-admin`, `tenant-editor` oder `tenant-viewer`. `platform-admin` ist nicht erlaubt. Nur bei `generic`, siehe Abschnitt 4. |
-| `OIDC_TENANCY` | `single` | `single` oder `multi`. Nur bei `zitadel`; bei `generic` nicht erlaubt. |
-| `ZITADEL_PLATFORM_ORG_ID` | – (Pflicht bei `zitadel`) | ID der Zitadel-Organisation der Plattform. Nur bei `zitadel`. |
-| `OIDC_AUTO_PROVISION` | `false` | Legt bei der ersten Anmeldung einer Organisation automatisch einen Mandanten an. Nur mit `zitadel` und `OIDC_TENANCY=multi`, siehe unten. |
-| `OIDC_AUTO_PROVISION_PLAN` | `default` | Plan der automatisch angelegten Mandanten. Muss existieren. Nur zusammen mit `OIDC_AUTO_PROVISION=true`. |
-| `OIDC_AUTO_PROVISION_MAX` | `100` | Höchstzahl automatisch angelegter Mandanten, clusterweit gezählt. Mindestens `1`. Nur zusammen mit `OIDC_AUTO_PROVISION=true`. |
+| `AUTH_MODE` | `local` | `local` or `oidc`. `zitadel` is an alias for `oidc` with `OIDC_PROFILE=zitadel`. |
+| `OIDC_PROFILE` | `generic` | `generic` or `zitadel`. With `AUTH_MODE=zitadel`, only `zitadel` is allowed. |
+| `OIDC_ISSUER` | – (required) | Issuer URL. Must match the claim `iss` **exactly**, including a trailing `/`. Only `https`; `http` only with `OIDC_INSECURE_HTTP=true`. No query and no fragment. |
+| `OIDC_AUDIENCE` | – (required) | Value that must be contained in the claim `aud`. For Zitadel, the project ID. |
+| `OIDC_CLIENT_IDS` | – (required) | Comma-separated list of the allowed client identifiers (`azp` or `client_id`). The first entry is the client ID of the SPA. Empty and duplicate entries are errors. |
+| `OIDC_REQUIRE_AZP` | `true` | `true`: The token needs the claim `azp` or `client_id`. `false`: Tokens without either claim are accepted. If one of the claims is present, its value must still be in `OIDC_CLIENT_IDS`. |
+| `OIDC_ALGORITHMS` | `RS256` | Permitted signing algorithms, comma-separated from `RS256`, `ES256` and `EdDSA`. |
+| `OIDC_MAX_TOKEN_TTL` | `1h` | Maximum lifetime of an access token (`exp` minus `iat`). Greater than `0`, at most `12h`. |
+| `OIDC_SCOPES` | depends on the profile, see below | Requested scopes, separated by comma or space. Must contain `openid`. |
+| `OIDC_INSECURE_HTTP` | `false` | Allows an `http` issuer. Only for development; startup logs a warning. |
+| `OIDC_ROLES_CLAIM` | – (required with `generic`) | Claim with the roles as a dot path, e.g. `realm_access.roles`. The value is an array of strings or a single string. With `OIDC_ROLES_SOURCE=access_token` it is read from the access token, with `userinfo` from the response of `/userinfo`. Not allowed with `zitadel`. |
+| `OIDC_ROLE_MAP` | empty | Maps values of the IdP to roles, format `idpValue=role,idpValue2=role2`. Only with `generic`. Duplicate IdP values are an error. |
+| `OIDC_ROLES_SOURCE` | `access_token` | `access_token`: roles claim from the access token (previous behavior). `userinfo`: roles claim from `/userinfo`, see section 4. Only with `generic`. |
+| `OIDC_DEFAULT_ROLE` | empty | Role for a valid token if the chosen role source yields no valid role. Empty, `tenant-admin`, `tenant-editor` or `tenant-viewer`. `platform-admin` is not allowed. Only with `generic`, see section 4. |
+| `OIDC_TENANCY` | `single` | `single` or `multi`. Only with `zitadel`; not allowed with `generic`. |
+| `ZITADEL_PLATFORM_ORG_ID` | – (required with `zitadel`) | ID of the Zitadel organization of the platform. Only with `zitadel`. |
+| `OIDC_AUTO_PROVISION` | `false` | Automatically creates a tenant on the first sign-in of an organization. Only with `zitadel` and `OIDC_TENANCY=multi`, see below. |
+| `OIDC_AUTO_PROVISION_PLAN` | `default` | Plan of the automatically created tenants. Must exist. Only together with `OIDC_AUTO_PROVISION=true`. |
+| `OIDC_AUTO_PROVISION_MAX` | `100` | Maximum number of automatically created tenants, counted cluster-wide. At least `1`. Only together with `OIDC_AUTO_PROVISION=true`. |
 
-**Standard von `OIDC_SCOPES`:**
+**Default of `OIDC_SCOPES`:**
 
-- Profil `generic`: `openid profile offline_access`
-- Profil `zitadel`: `openid profile offline_access urn:zitadel:iam:user:resourceowner urn:zitadel:iam:org:project:id:<OIDC_AUDIENCE>:aud urn:zitadel:iam:org:projects:roles`
+- Profile `generic`: `openid profile offline_access`
+- Profile `zitadel`: `openid profile offline_access urn:zitadel:iam:user:resourceowner urn:zitadel:iam:org:project:id:<OIDC_AUDIENCE>:aud urn:zitadel:iam:org:projects:roles`
 
-Variablen des anderen Profils sind ein Startfehler, zum Beispiel `OIDC_ROLES_CLAIM` mit `zitadel` oder `OIDC_TENANCY` mit `generic`.
+Variables of the other profile are a startup error, for example `OIDC_ROLES_CLAIM` with `zitadel` or `OIDC_TENANCY` with `generic`.
 
-**Beispiel für das Profil `generic`:**
+**Example for the profile `generic`:**
 
 ```bash
 AUTH_MODE=oidc
@@ -84,202 +84,202 @@ OIDC_CLIENT_IDS=pulsequorum-spa
 OIDC_ROLES_CLAIM=roles
 ```
 
-## 4. Rollen
+## 4. Roles
 
-Es gibt vier Rollen. Sie gelten im Cluster unabhängig vom Profil:
+There are four roles. They apply in the cluster regardless of the profile:
 
-| Rolle | Bedeutung |
+| Role | Meaning |
 | --- | --- |
-| `platform-admin` | Plattform-Administrator, z. B. für Join-Tokens und das Entfernen von Nodes |
-| `tenant-admin` | Administrator im eigenen Mandanten |
-| `tenant-editor` | Bearbeitung im eigenen Mandanten |
-| `tenant-viewer` | Nur Lesezugriff im eigenen Mandanten |
+| `platform-admin` | Platform administrator, e.g. for join tokens and removing nodes |
+| `tenant-admin` | Administrator in the own tenant |
+| `tenant-editor` | Editing in the own tenant |
+| `tenant-viewer` | Read-only access in the own tenant |
 
-Ein Token ohne gültige Rolle wird mit `403` abgelehnt (`the token grants no role for this application`). Ausnahme ist `OIDC_DEFAULT_ROLE` im Profil `generic`, siehe unten.
+A token without a valid role is rejected with `403` (`the token grants no role for this application`). The exception is `OIDC_DEFAULT_ROLE` in the profile `generic`, see below.
 
-### Profil `generic`
+### Profile `generic`
 
-Der Claim `OIDC_ROLES_CLAIM` wird gelesen, und `OIDC_ROLE_MAP` ordnet seine Werte den Rollen zu. Ohne `OIDC_ROLE_MAP` zählen nur Werte, die genau einem der vier Rollennamen entsprechen. Unbekannte Werte werden ignoriert. Der Mandant ist immer `default`. Mandanten-Claims im Token werden ignoriert.
+The claim `OIDC_ROLES_CLAIM` is read, and `OIDC_ROLE_MAP` maps its values to roles. Without `OIDC_ROLE_MAP`, only values that exactly match one of the four role names count. Unknown values are ignored. The tenant is always `default`. Tenant claims in the token are ignored.
 
-Beispiel:
+Example:
 
 ```bash
 OIDC_ROLE_MAP=uptime-admins=tenant-admin,ops=tenant-editor,staff=tenant-viewer,platform=platform-admin
 ```
 
-`platform-admin` ist in diesem Profil möglich, weil es nur einen Mandanten gibt und der IdP-Administrator die Rolle vergibt. Fehler in der Zuordnung können Rechte verschieben. Deshalb die Zuordnung klein halten und mit einem Testnutzer prüfen.
+`platform-admin` is possible in this profile, because there is only one tenant and the IdP administrator assigns the role. Errors in the mapping can shift rights. Therefore keep the mapping small and check it with a test user.
 
-#### Rollen aus `/userinfo` (`OIDC_ROLES_SOURCE=userinfo`)
+#### Roles from `/userinfo` (`OIDC_ROLES_SOURCE=userinfo`)
 
-Manche Anbieter schreiben Gruppen oder Rollen nicht ins Access-Token, sondern nur in die Antwort des `userinfo_endpoint` (PocketID, siehe Abschnitt 6). Mit `OIDC_ROLES_SOURCE=userinfo` liest der Voter den Rollen-Claim aus dieser Antwort:
+Some providers do not write groups or roles into the access token, only into the response of the `userinfo_endpoint` (PocketID, see section 6). With `OIDC_ROLES_SOURCE=userinfo`, the voter reads the roles claim from this response:
 
-- **Ablauf:** Das Access-Token wird zuerst vollständig geprüft. Erst danach ruft der Voter mit diesem Token den `userinfo_endpoint` aus der Discovery auf. Ungültige Tokens erzeugen also keinen Aufruf beim IdP.
-- **Aufrufe:** Pro neuem Access-Token und Voter gibt es höchstens einen Aufruf. Das Ergebnis wird bis zum Ablauf des Tokens (`exp`) zwischengespeichert. Gleichzeitige Anfragen mit demselben Token teilen sich einen Aufruf.
-- **Cache:** Der Cache liegt im Speicher und hält höchstens 10 000 Einträge. Nach einem Neustart des Voters ist er leer.
-- **Prüfung der Antwort:** Die Antwort muss JSON sein und ein `sub` haben, das dem `sub` des Access-Tokens entspricht. Sonst wird das Token abgelehnt.
-- **Schutz des Aufrufs:** Wie bei den JWKS gilt nur HTTPS (außer bei `OIDC_INSECURE_HTTP`), keine Weiterleitungen, Antworten höchstens 64 KiB, Zeitlimit 5 s.
-- **Fehlerabbildung:** Lehnt der IdP das Token ab (`401` oder `403` von `/userinfo`), antwortet der Cluster mit `401`. Ist der IdP nicht erreichbar, antwortet er mit `503`.
-- **Ausfall des IdP:** Tokens, die schon im Cache sind, funktionieren weiter. Neue Tokens schlagen während des Ausfalls fehl (`503`). Ein Token, das kurz vor dem Ausfall ausgestellt wurde, ist die Ausnahme, weil es noch nicht im Cache liegt.
-- **Metriken:** `pulsequorum_auth_userinfo_requests_total` zählt die Aufrufe bei `/userinfo`, `pulsequorum_auth_userinfo_failures_total` die fehlgeschlagenen. Ein Anstieg der Fehler ist ein Hinweis auf einen IdP-Ausfall oder eine falsche `userinfo_endpoint`-Adresse.
+- **Procedure:** The access token is first fully checked. Only then does the voter call the `userinfo_endpoint` from the discovery with this token. Invalid tokens therefore cause no call to the IdP.
+- **Calls:** At most one call per new access token and voter. The result is cached until the token expires (`exp`). Concurrent requests with the same token share one call.
+- **Cache:** The cache is in memory and holds at most 10,000 entries. After a restart of the voter it is empty.
+- **Checking the response:** The response must be JSON and must have a `sub` that matches the `sub` of the access token. Otherwise the token is rejected.
+- **Protection of the call:** As with the JWKS, only HTTPS applies (except with `OIDC_INSECURE_HTTP`), there are no redirects, responses are at most 64 KiB, and the timeout is 5 s.
+- **Error mapping:** If the IdP rejects the token (`401` or `403` from `/userinfo`), the cluster responds with `401`. If the IdP is unreachable, it responds with `503`.
+- **Outage of the IdP:** Tokens already in the cache keep working. New tokens fail during the outage (`503`). A token that was issued shortly before the outage is the exception, because it is not yet in the cache.
+- **Metrics:** `pulsequorum_auth_userinfo_requests_total` counts the calls to `/userinfo`, `pulsequorum_auth_userinfo_failures_total` counts the failed ones. A rise in failures indicates an IdP outage or a wrong `userinfo_endpoint` address.
 
-Die Rollen werden mit `OIDC_ROLE_MAP` zugeordnet wie bisher.
+The roles are mapped with `OIDC_ROLE_MAP` as before.
 
-#### Feste Rolle (`OIDC_DEFAULT_ROLE`)
+#### Fixed role (`OIDC_DEFAULT_ROLE`)
 
-Ist die gewählte Rollenquelle leer oder liefert sie keine gültige Rolle, bekommt jedes gültige Token dieses Clients die Rolle aus `OIDC_DEFAULT_ROLE`. Das gilt auch, wenn der Rollen-Claim vorhanden ist, aber keiner seiner Werte zugeordnet werden kann. Ohne diese Variable bleibt es bei `403`.
+If the chosen role source is empty or yields no valid role, every valid token of this client receives the role from `OIDC_DEFAULT_ROLE`. This also applies when the roles claim is present but none of its values can be mapped. Without this variable, the result remains `403`.
 
-> **Achtung: Die Zugangskontrolle liegt dann vollständig beim IdP.** Jeder Nutzer, den der IdP für diesen Client anmeldet, bekommt die Standardrolle, und der Cluster prüft keine Gruppe mehr. Der Client muss beim IdP auf die erlaubten Gruppen beschränkt sein (bei PocketID „Allowed user groups“). Ein Fehler in dieser Beschränkung öffnet den Cluster mit der Standardrolle. Die Standardrolle deshalb nur setzen, wenn der IdP den Zugang tatsächlich steuert.
+> **Caution: Access control then lies entirely with the IdP.** Every user whom the IdP signs in for this client receives the default role, and the cluster no longer checks any group. The client must be restricted at the IdP to the permitted groups (in PocketID: "Allowed user groups"). An error in this restriction opens the cluster with the default role. Set the default role only if the IdP actually controls access.
 
-Die Standardrolle ist nie `platform-admin`. Mehrere Rollen über einen Client lassen sich damit nicht abbilden.
+The default role is never `platform-admin`. Several roles via one client cannot be represented this way.
 
-### Profil `zitadel`
+### Profile `zitadel`
 
-- Gezählt werden nur die Projekt-Rollen, die in der **Organisation des Nutzers** vergeben sind. Eine Rolle aus einer fremden Organisation hat keine Wirkung.
-- Die Rollen müssen die Schlüssel `platform-admin`, `tenant-admin`, `tenant-editor` und `tenant-viewer` haben. Andere Schlüssel werden ignoriert.
-- `platform-admin` wird nur anerkannt, wenn die Organisation des Nutzers gleich `ZITADEL_PLATFORM_ORG_ID` ist. Das gilt in beiden Tenancy-Modi.
+- Only the project roles that are assigned in the **organization of the user** count. A role from a foreign organization has no effect.
+- The roles must have the keys `platform-admin`, `tenant-admin`, `tenant-editor` and `tenant-viewer`. Other keys are ignored.
+- `platform-admin` is recognized only if the organization of the user equals `ZITADEL_PLATFORM_ORG_ID`. This applies in both tenancy modes.
 
-## 5. Zitadel einrichten
+## 5. Setting up Zitadel
 
-Schritte in der Zitadel-Konsole:
+Steps in the Zitadel console:
 
-1. **Projekt anlegen.** Die Projekt-ID notieren. Sie ist `OIDC_AUDIENCE`.
-2. **Rollen im Projekt anlegen** mit den Schlüsseln `platform-admin`, `tenant-admin`, `tenant-editor` und `tenant-viewer`. Die Schlüssel müssen genau so geschrieben werden.
-3. **Im Projekt „Assert Roles on Authentication“ aktivieren.** Ohne diese Einstellung enthält das Token keine Rollen.
-4. **Anwendung vom Typ „User Agent“ anlegen** (SPA mit PKCE). Redirect-URI `https://<host>/auth/callback`, Post-Logout-URI `https://<host>/login`. Die Client-ID notieren. Sie ist der erste Eintrag in `OIDC_CLIENT_IDS`.
-5. **Token-Typ der Anwendung auf JWT setzen** (Token Settings → Token Type). Der Standard ist opak, und opake Tokens werden abgelehnt.
-6. **Token-Laufzeit prüfen.** Sie wird instanzweit in den Standardeinstellungen der Instanz festgelegt. Zitadel liefert standardmäßig 12 h. Für den Cluster die **Access-Token-Laufzeit auf 15 min** setzen. Längere Laufzeiten werden nach dem Standard von `OIDC_MAX_TOKEN_TTL` (1 h) abgelehnt.
-7. **Plattform-Organisation bestimmen.** Ihre ID steht in `ZITADEL_PLATFORM_ORG_ID`. Plattform-Administratoren gehören zu dieser Organisation und erhalten die Rolle `platform-admin`.
-8. **Rollen an Nutzer vergeben.** Die Rollen gelten nur in der Organisation, in der sie vergeben wurden.
+1. **Create a project.** Note the project ID. It is `OIDC_AUDIENCE`.
+2. **Create roles in the project** with the keys `platform-admin`, `tenant-admin`, `tenant-editor` and `tenant-viewer`. The keys must be written exactly like this.
+3. **Enable "Assert Roles on Authentication" in the project.** Without this setting, the token contains no roles.
+4. **Create an application of type "User Agent"** (SPA with PKCE). Redirect URI `https://<host>/auth/callback`, post-logout URI `https://<host>/login`. Note the client ID. It is the first entry in `OIDC_CLIENT_IDS`.
+5. **Set the token type of the application to JWT** (Token Settings → Token Type). The default is opaque, and opaque tokens are rejected.
+6. **Check the token lifetime.** It is set instance-wide in the default settings of the instance. Zitadel delivers 12 h by default. For the cluster, set the **access token lifetime to 15 min**. Longer lifetimes are rejected under the default of `OIDC_MAX_TOKEN_TTL` (1 h).
+7. **Determine the platform organization.** Its ID is in `ZITADEL_PLATFORM_ORG_ID`. Platform administrators belong to this organization and receive the role `platform-admin`.
+8. **Assign roles to users.** The roles apply only in the organization in which they were assigned.
 
-Beispiel für die Umgebung eines Einzelmandanten-Clusters:
+Example for the environment of a single-tenant cluster:
 
 ```bash
 AUTH_MODE=oidc
 OIDC_PROFILE=zitadel
-OIDC_ISSUER=<issuer aus der Discovery-Datei der Instanz>
-OIDC_AUDIENCE=<Projekt-ID>
-OIDC_CLIENT_IDS=<Client-ID der SPA>
+OIDC_ISSUER=<issuer from the discovery file of the instance>
+OIDC_AUDIENCE=<project ID>
+OIDC_CLIENT_IDS=<client ID of the SPA>
 OIDC_TENANCY=single
-ZITADEL_PLATFORM_ORG_ID=<ID der Plattform-Organisation>
+ZITADEL_PLATFORM_ORG_ID=<ID of the platform organization>
 ```
 
-### Mehrere Mandanten (`OIDC_TENANCY=multi`)
+### Multiple tenants (`OIDC_TENANCY=multi`)
 
-- **Projekt-Grants an Kundenorganisationen.** Der Eigentümer des Projekts gibt das Projekt an jede Kundenorganisation frei und wählt die Rollen aus, die sie vergeben darf. Laut Zitadel-Dokumentation können Administratoren einer Kundenorganisation nur diese freigegebenen Rollen vergeben. Dieses Verhalten ist nicht selbst geprüft.
-- **Standard-Mandant.** Ist der Mandant `default` noch nicht an eine Organisation gebunden, bindet ihn der Leader beim Start an `ZITADEL_PLATFORM_ORG_ID`. So kann sich der erste Plattform-Administrator anmelden. Ein Wechsel von `single` zu `multi` lässt die Daten in `default` unverändert. Sie gehören dann der Plattform-Organisation.
-- **Neue Organisationen.** Eine Organisation ohne Mandanten wird mit `403` (`organization is not provisioned`) abgelehnt, solange die automatische Anlage aus ist. Siehe den nächsten Abschnitt.
+- **Project grants to customer organizations.** The owner of the project grants the project to each customer organization and selects the roles that it may assign. According to Zitadel documentation, administrators of a customer organization can assign only these granted roles. This behavior has not been verified independently.
+- **Default tenant.** If the tenant `default` is not yet bound to an organization, the leader binds it to `ZITADEL_PLATFORM_ORG_ID` at startup. This allows the first platform administrator to sign in. A change from `single` to `multi` leaves the data in `default` unchanged. The data then belongs to the platform organization.
+- **New organizations.** An organization without tenants is rejected with `403` (`organization is not provisioned`) as long as automatic provisioning is off. See the next section.
 
-### Automatische Anlage von Mandanten (ADR 0029)
+### Automatic provisioning of tenants (ADR 0029)
 
-Mit `OIDC_AUTO_PROVISION=true` legt der Cluster bei der ersten Anmeldung einer Organisation ohne Mandanten einen Mandanten an. Der Name kommt aus der Organisation, der Plan aus `OIDC_AUTO_PROVISION_PLAN`. Die Anlage ist standardmäßig aus.
+With `OIDC_AUTO_PROVISION=true`, the cluster creates a tenant on the first sign-in of an organization that has no tenant. The name comes from the organization, the plan from `OIDC_AUTO_PROVISION_PLAN`. Provisioning is off by default.
 
-- **Voraussetzung im IdP:** Das Token muss mindestens eine Projektrolle in dieser Organisation tragen. Dafür muss der Betreiber von Zitadel dem Projekt in der Organisation einen Project Grant mit Rollen geben. Eine reine Selbstregistrierung legt damit noch keinen Mandanten an. `platform-admin` aus einer Kundenorganisation wird weiterhin abgelehnt.
-- **Begrenzung:** `OIDC_AUTO_PROVISION_MAX` (Standard `100`) begrenzt die Zahl der automatisch angelegten Mandanten über den ganzen Cluster. Die Zählung läuft über den Raft-Zustand, nicht je Node.
-- **Missbrauchsschutz je Node:** höchstens 10 Anlagen je Minute. Lehnt der Cluster eine Organisation ab, wird sie 60 s lang nicht erneut versucht. Die Antwort bleibt `403` (`organization is not provisioned`). Der Grund steht im Log des Nodes.
-- **Plan prüfen:** Beim Start protokolliert der Node einen Fehler, solange der Plan fehlt, und prüft weiter. Fehlt der Plan, schlagen alle Anlagen fehl, bis er existiert.
-- **Gleichzeitige Erstanmeldungen** über mehrere Nodes enden beim selben Mandanten.
-- **Rate-Limit zählt Versuche:** Auch gleichzeitige Erstanmeldungen derselben Organisation verbrauchen je einen der 10 Versuche pro Minute, obwohl nur ein Mandant entsteht.
+- **Requirement at the IdP:** The token must carry at least one project role in this organization. For this, the operator of Zitadel must give the project a project grant with roles in the organization. Pure self-registration therefore does not create a tenant. `platform-admin` from a customer organization is still rejected.
+- **Limit:** `OIDC_AUTO_PROVISION_MAX` (default `100`) limits the number of automatically created tenants across the whole cluster. The count runs via the Raft state, not per node.
+- **Abuse protection per node:** At most 10 creations per minute. If the cluster rejects an organization, it is not retried for 60 s. The response remains `403` (`organization is not provisioned`). The reason is in the log of the node.
+- **Plan check:** At startup, the node logs an error as long as the plan is missing, and it continues to check. If the plan is missing, all creations fail until it exists.
+- **Concurrent first sign-ins** across several nodes end at the same tenant.
+- **The rate limit counts attempts:** Even concurrent first sign-ins of the same organization each consume one of the 10 attempts per minute, although only one tenant is created.
 
-### Mandanten sperren und löschen (ADR 0029)
+### Suspending and deleting tenants (ADR 0029)
 
-- **Sperren:** Nutzer des Mandanten erhalten `403` (`tenant is suspended`), auch im lokalen Modus. Offene Live-Verbindungen schließt der Server spätestens nach einer Minute (`4003`). Checks und Auswertung ruhen, die Daten bleiben. Alerts, die beim Sperren schon ausstanden, werden nach dem Entsperren noch gesendet.
-- **Löschen** geht nur bei einem gesperrten Mandanten und verlangt dessen Namen als Bestätigung. `default` und `_system` sind nicht löschbar. Alle replizierten Daten verschwinden in einem Schritt; jeder Node löscht die Messdaten des Mandanten danach selbst (Takt 30 s). Die Organisation wird frei: Meldet sie sich wieder an, entsteht bei eingeschalteter automatischer Anlage ein neuer, leerer Mandant mit neuer ID.
-- **Grenze:** Raft-Log, ältere Snapshots und Backups enthalten die Konfiguration des gelöschten Mandanten noch, bis sie überschrieben sind. Der Node stößt nach dem Löschen einen Snapshot an; danach bleiben bis zu `TrailingLogs` (20000) Einträge im Log. Wer eine nachweisbare Löschung braucht, muss auch die Backups entsprechend behandeln.
+- **Suspending:** Users of the tenant receive `403` (`tenant is suspended`), also in local mode. Open live connections are closed by the server within one minute at the latest (`4003`). Checks and evaluation pause; the data remains. Alerts that were pending at the time of suspension are still sent after the tenant is unsuspended.
+- **Deleting** is possible only for a suspended tenant and requires its name as confirmation. `default` and `_system` cannot be deleted. All replicated data disappears in one step; each node then deletes the measurement data of the tenant itself (cycle 30 s). The organization becomes free: if it signs in again, a new, empty tenant with a new ID is created (if automatic provisioning is enabled).
+- **Boundary:** The Raft log, older snapshots and backups still contain the configuration of the deleted tenant until they are overwritten. The node triggers a snapshot after deletion; after that, up to `TrailingLogs` (20000) entries remain in the log. Whoever needs provable deletion must also handle the backups accordingly.
 
-### Befunde aus dem Test mit Zitadel v4.20.3
+### Findings from the test with Zitadel v4.20.3
 
-Gemessen mit Zitadel v4.20.3 und Login V2 (Umgebung unter `deploy/oidc-dev/zitadel`):
+Measured with Zitadel v4.20.3 and Login V2 (environment under `deploy/oidc-dev/zitadel`):
 
-- **Client-Kennung:** Die Tokens tragen `client_id`, kein `azp`. Das ist seit ADR 0028 gültig, weil `client_id` wie `azp` geprüft wird.
-- **Login V2 ist Pflicht** in Zitadel v4 und läuft als eigener Container. Die Anmeldeseite wird nicht von Zitadel selbst ausgeliefert.
-- **Reload ohne Zitadel-Sitzung:** Mit Login V2 zeigt `prompt=none` ohne bestehende Sitzung das Anmeldeformular von Zitadel an, statt `login_required` zu liefern. Nach einem Neuladen der SPA landen Nutzer ohne Zitadel-Sitzung deshalb direkt auf der Anmeldeseite von Zitadel. Das hat keine Auswirkung auf die Sicherheit.
-- **Maschinenbenutzer:** Zitadel verwendet als Client-ID den Benutzernamen, nicht die Benutzer-ID. Der Token-Typ der Anwendung muss JWT sein.
+- **Client identifier:** The tokens carry `client_id`, not `azp`. This has been valid since ADR 0028, because `client_id` is checked like `azp`.
+- **Login V2 is required** in Zitadel v4 and runs as its own container. The sign-in page is not served by Zitadel itself.
+- **Reload without a Zitadel session:** With Login V2, `prompt=none` without an existing session shows Zitadel's sign-in form instead of returning `login_required`. After a reload of the SPA, users without a Zitadel session therefore land directly on Zitadel's sign-in page. This has no effect on security.
+- **Machine user:** Zitadel uses the user name as client ID, not the user ID. The token type of the application must be JWT.
 
-### Ende-zu-Ende-Test der Mandantenverwaltung (AP-4.2, 2026-11-17)
+### End-to-end test of tenant management (AP-4.2, 2026-11-17)
 
-Ein Voter mit `OIDC_TENANCY=multi` und `OIDC_AUTO_PROVISION=true` gegen Zitadel v4.20.3 (`deploy/oidc-dev/zitadel`, Bots über Client Credentials, Plattform-Admin im Browser):
+A voter with `OIDC_TENANCY=multi` and `OIDC_AUTO_PROVISION=true` against Zitadel v4.20.3 (`deploy/oidc-dev/zitadel`, bots via client credentials, platform admin in the browser):
 
-| Prüfung | Ergebnis |
+| Check | Result |
 | --- | --- |
-| Organisation `initech` ohne Project Grant | `403 organization is not provisioned`, kein Mandant |
-| Erstanmeldung `acme` und `globex` | je ein Mandant, Name aus `urn:zitadel:iam:user:resourceowner:name`; weitere Anmeldungen landen beim selben Mandanten |
-| Sechs gleichzeitige Erstanmeldungen | ein Mandant, fünfmal „provisioned concurrently“ im Log |
-| `globex` greift auf Monitor von `acme` zu (Lesen, Ändern, Löschen, Pause, Klonen, Test, Heartbeats, Uptime) | jeweils `404`; Listen und Incidents nur eigene Daten |
-| Live-Verbindungen beider Mandanten | `acme` erhält seine Ereignisse, `globex` keine |
-| Plan mit `maxMonitors` 2 und `minIntervalSeconds` 60 | dritter Monitor `403` mit Meldung; bestehendes 20-s-Intervall bleibt änderbar, Verkürzung `403`; Override `null` hebt das Limit auf; Plan in Benutzung nicht löschbar |
-| Sperren und Entsperren | `403` für alle Nutzer, Stream nach ~60 s geschlossen, keine Heartbeats; danach läuft alles wieder |
-| Löschen | nicht gesperrt `409`, falscher Name `422`, `default` `422`, `_system` `404`, `tenant-admin` `403`; danach keine Zeile mit der Mandanten-ID in `state.db`, Grabstein vorhanden, `metrics.db` nach ~13 s leer, Snapshot angestoßen |
-| SPA als Plattform-Admin | Seiten „Tenants“ und „Plans“, Löschen nur bei gesperrten Mandanten; nach Login und Reloads kein Token in `localStorage`, `sessionStorage` oder IndexedDB |
+| Organization `initech` without project grant | `403 organization is not provisioned`, no tenant |
+| First sign-in of `acme` and `globex` | one tenant each, name from `urn:zitadel:iam:user:resourceowner:name`; further sign-ins land on the same tenant |
+| Six concurrent first sign-ins | one tenant; five times "provisioned concurrently" in the log |
+| `globex` accesses a monitor of `acme` (read, change, delete, pause, clone, test, heartbeats, uptime) | each `404`; lists and incidents show only own data |
+| Live connections of both tenants | `acme` receives its events, `globex` none |
+| Plan with `maxMonitors` 2 and `minIntervalSeconds` 60 | third monitor `403` with message; existing 20-s interval remains changeable, shortening it `403`; override `null` lifts the limit; plan in use cannot be deleted |
+| Suspending and unsuspending | `403` for all users, stream closed after ~60 s, no heartbeats; afterwards everything runs again |
+| Deleting | not suspended `409`, wrong name `422`, `default` `422`, `_system` `404`, `tenant-admin` `403`; afterwards no row with the tenant ID in `state.db`, tombstone present, `metrics.db` empty after ~13 s, snapshot triggered |
+| SPA as platform admin | pages "Tenants" and "Plans", deletion only for suspended tenants; after login and reloads no token in `localStorage`, `sessionStorage` or IndexedDB |
 
-Befund: Die Einheit „s“ stand auch hinter „–“ und „unlimited“; behoben. Übersetzungsdateien werden eine Stunde ohne Inhalts-Hash zwischengespeichert, nach einem Update kann die SPA deshalb bis zu einer Stunde alte Texte zeigen (offen, nicht Teil von AP-4.2).
+Finding: The unit "s" also appeared after "–" and "unlimited"; fixed. Translation files are cached for one hour without a content hash, so after an update the SPA may show old texts for up to an hour (open, not part of AP-4.2).
 
 ## 6. PocketID
 
-Am 2026-11-17 Ende zu Ende gegen eine öffentlich erreichbare PocketID-Instanz geprüft: Passkey-Anmeldung in der SPA, Rollen aus `/userinfo`, Anzeigename, mehrere Reloads ohne erneute Anmeldung, Browser-Speicher ohne Tokens und Profildaten, 401 ohne Token und für opake Tokens.
+Checked end-to-end on 2026-11-17 against a publicly reachable PocketID instance: passkey sign-in in the SPA, roles from `/userinfo`, display name, multiple reloads without renewed sign-in, browser storage without tokens and profile data, 401 without a token and for opaque tokens.
 
-PocketID ist ein schlanker, selbst hostbarer Anbieter mit Passkeys. Die Angaben beruhen auf dem Quelltext von PocketID v2.19.3 (Fork `pocket-id/fosite` v1.4.3):
+PocketID is a lean, self-hostable provider with passkeys. The details are based on the source code of PocketID v2.19.3 (fork `pocket-id/fosite` v1.4.3):
 
-- **Access-Token:** Ein JWT nach RFC 9068 (`typ: at+jwt`), standardmäßig mit RS256. Andere Algorithmen sind nur über die CLI `pocket-id key-rotate --alg` möglich.
-- **Claims im Access-Token:** `iss`, `sub`, `aud` (Client-ID und `APP_URL`), `client_id`, `exp`, `iat`, `jti`, `scope`. Kein `azp`.
-- **Keine Gruppen im Access-Token.** Der Claim `groups` steht nur im ID-Token und unter `/userinfo`. Er ist ein Array der Gruppen-**Namen** und erscheint nur, wenn der Scope `groups` angefordert wird.
-- **Folgerung:** Mit dem Profil `generic` ist `OIDC_ROLES_SOURCE=userinfo` nötig, damit die Rollen aus `groups` kommen.
+- **Access token:** A JWT according to RFC 9068 (`typ: at+jwt`), by default with RS256. Other algorithms are possible only via the CLI `pocket-id key-rotate --alg`.
+- **Claims in the access token:** `iss`, `sub`, `aud` (client ID and `APP_URL`), `client_id`, `exp`, `iat`, `jti`, `scope`. No `azp`.
+- **No groups in the access token.** The claim `groups` appears only in the ID token and under `/userinfo`. It is an array of group **names** and appears only when the scope `groups` is requested.
+- **Consequence:** With the profile `generic`, `OIDC_ROLES_SOURCE=userinfo` is needed so that the roles come from `groups`.
 
-### Umgebung
+### Environment
 
 ```bash
 AUTH_MODE=oidc
 OIDC_PROFILE=generic
 OIDC_ISSUER=https://id.example.com
-OIDC_AUDIENCE=<Client-ID>
-OIDC_CLIENT_IDS=<Client-ID>
+OIDC_AUDIENCE=<client ID>
+OIDC_CLIENT_IDS=<client ID>
 OIDC_ROLES_SOURCE=userinfo
 OIDC_ROLES_CLAIM=groups
 OIDC_SCOPES="openid profile email groups offline_access"
 OIDC_ROLE_MAP=pulsequorum_admins=tenant-admin,pulsequorum_editors=tenant-editor,pulsequorum_viewers=tenant-viewer
 ```
 
-- `OIDC_ISSUER` ist die `APP_URL` von PocketID ohne abschließendes `/`. Der Wert muss exakt dem `issuer` der Discovery entsprechen.
-- `OIDC_AUDIENCE` und `OIDC_CLIENT_IDS` sind die Client-ID. Der Claim `aud` enthält sie, und `client_id` ist der Claim, den der Cluster prüft.
-- `OIDC_SCOPES`: Der Scope `groups` ist für den Rollen-Claim nötig. `offline_access` ist laut Quelltext für Refresh-Tokens nicht zwingend, wenn der Client den Refresh-Grant erlaubt. Er schadet nicht und entspricht dem Standard, daher bleibt er in der Liste.
-- `OIDC_ROLE_MAP` ist ein Beispiel. Gruppennamen und Rollen wählt man selbst, die Zuordnung steht nur in dieser Variable. Maßgeblich ist das Feld **Name** der Gruppe in PocketID, nicht der Anzeigename, und zwar Zeichen für Zeichen (`pulsequorum_admins` ist nicht `pulsequorum-admins`). Ist ein Nutzer in mehreren zugeordneten Gruppen, bekommt er alle Rollen. Passt keine Gruppe, antwortet der Cluster mit 403 und schreibt „the token grants no role for this application“ ins Log.
+- `OIDC_ISSUER` is the `APP_URL` of PocketID without a trailing `/`. The value must match the `issuer` of the discovery exactly.
+- `OIDC_AUDIENCE` and `OIDC_CLIENT_IDS` are the client ID. The claim `aud` contains it, and `client_id` is the claim that the cluster checks.
+- `OIDC_SCOPES`: The scope `groups` is needed for the roles claim. According to the source code, `offline_access` is not strictly necessary for refresh tokens if the client allows the refresh grant. It does no harm and corresponds to the default, so it stays in the list.
+- `OIDC_ROLE_MAP` is an example. You choose the group names and roles yourself; the mapping lives only in this variable. Decisive is the field **Name** of the group in PocketID, not the display name, and it must match character for character (`pulsequorum_admins` is not `pulsequorum-admins`). If a user is in several mapped groups, the user gets all of their roles. If no group matches, the cluster responds with 403 and writes "the token grants no role for this application" to the log.
 
-### Einrichtung in PocketID
+### Setup in PocketID
 
-1. **Gruppen anlegen**, zum Beispiel `pulsequorum_admins`, `pulsequorum_editors` und `pulsequorum_viewers`, und die Nutzer zuweisen.
-2. **OIDC-Client anlegen:**
-   - **Public Client** aktivieren. PKCE wird automatisch verlangt. PocketID akzeptiert zusätzlich `plain`, die SPA sendet aber immer `S256`.
-   - **Callback-URL:** `https://<host>/auth/callback`
-   - **Logout-Callback-URL:** `https://<host>/login`
-   - **Access-Token-Laufzeit:** 15 min empfohlen. Der Standard von PocketID ist 60 min. Solche Tokens haben `exp - iat = 3601 s`; der Cluster akzeptiert sie mit `OIDC_MAX_TOKEN_TTL=1h`, weil für die Laufzeit dieselbe Toleranz von 30 s gilt wie für `iat` und `nbf`. Kürzere Tokens verkürzen aber die Zeit, in der entzogene Gruppen noch wirken.
-   - **Allowed user groups:** auf die Gruppen beschränken, die Zugang haben sollen. Nur Mitglieder dieser Gruppen bekommen ein Token. Das ist die Zugangskontrolle, wenn `OIDC_DEFAULT_ROLE` gesetzt ist (siehe Abschnitt 4).
-   - Die Client-ID notieren. Sie geht in `OIDC_AUDIENCE` und `OIDC_CLIENT_IDS`.
-3. **`INTERNAL_APP_URL` nicht setzen** oder auf eine Adresse, die sowohl die Voter als auch der Browser erreichen. PocketID schreibt diesen Wert in die Discovery-Daten, in `jwks_uri` und `token_endpoint`. Zeigt er auf eine Adresse, die nur intern gilt, kann der Browser den Token-Endpunkt nicht erreichen, und die Voter scheitern beim Abruf der Schlüssel.
-4. **Erreichbarkeit prüfen:** Die Voter müssen `jwks_uri` und `userinfo_endpoint` aus der Discovery erreichen. Der `userinfo_endpoint` wird für `OIDC_ROLES_SOURCE=userinfo` gebraucht. Der Browser braucht den `token_endpoint`.
+1. **Create groups**, for example `pulsequorum_admins`, `pulsequorum_editors` and `pulsequorum_viewers`, and assign the users.
+2. **Create an OIDC client:**
+   - Enable **Public client**. PKCE is required automatically. PocketID additionally accepts `plain`, but the SPA always sends `S256`.
+   - **Callback URL:** `https://<host>/auth/callback`
+   - **Logout callback URL:** `https://<host>/login`
+   - **Access token lifetime:** 15 min recommended. PocketID's default is 60 min. Such tokens have `exp - iat = 3601 s`; the cluster accepts them with `OIDC_MAX_TOKEN_TTL=1h`, because the lifetime check uses the same 30-s tolerance as for `iat` and `nbf`. Shorter tokens, however, shorten the time in which revoked groups still have an effect.
+   - **Allowed user groups:** Restrict to the groups that should have access. Only members of these groups receive a token. This is the access control if `OIDC_DEFAULT_ROLE` is set (see section 4).
+   - Note the client ID. It goes into `OIDC_AUDIENCE` and `OIDC_CLIENT_IDS`.
+3. **Do not set `INTERNAL_APP_URL`**, or set it to an address that both the voters and the browser can reach. PocketID writes this value into the discovery data, into `jwks_uri` and `token_endpoint`. If it points to an address that is only internal, the browser cannot reach the token endpoint, and the voters fail when retrieving the keys.
+4. **Check reachability:** The voters must reach `jwks_uri` and `userinfo_endpoint` from the discovery. The `userinfo_endpoint` is needed for `OIDC_ROLES_SOURCE=userinfo`. The browser needs the `token_endpoint`.
 
-### Weitere Hinweise zu PocketID
+### Further notes on PocketID
 
-- **CORS:** PocketID antwortet auf Token-, Userinfo- und JWKS-Endpunkt mit `Access-Control-Allow-Origin: *`. Ein CORS-Eintrag im IdP ist deshalb nicht nötig.
-- **Anmeldung:** Nutzer melden sich bei PocketID mit Passkeys an. Für Einrichtung und Wiederherstellung gibt es Einmal-Links.
+- **CORS:** PocketID answers on the token, userinfo and JWKS endpoints with `Access-Control-Allow-Origin: *`. A CORS entry at the IdP is therefore not needed.
+- **Sign-in:** Users sign in to PocketID with passkeys. One-time links are available for setup and recovery.
 
-### Befunde aus dem Test mit PocketID
+### Findings from the test with PocketID
 
-- **Laufzeit 3601 s:** Tokens mit der Standardlaufzeit wurden zunächst abgelehnt („lifetime 3601s exceeds the maximum 1h0m0s“). Behoben durch die Toleranz bei der Laufzeitprüfung.
-- **Reload:** Nach einem erfolgreichen stillen Login (`prompt=none`) war der zweite Reload im selben Tab wieder auf der Login-Seite. Behoben: Jede erfolgreiche Anmeldung erlaubt den nächsten stillen Login wieder; ein fehlgeschlagener sperrt ihn weiter für den Tab.
-- **Gruppen-Namen:** Ein Tippfehler zwischen `-` und `_` führt zu 403. Das ist erwartet, siehe `OIDC_ROLE_MAP` oben.
-- **Stiller Login:** PocketID beachtet `prompt=none`. Mit bestehender PocketID-Sitzung erscheint nach dem Reload weder die Login-Seite noch eine Passkey-Abfrage.
+- **Lifetime 3601 s:** Tokens with the default lifetime were initially rejected ("lifetime 3601s exceeds the maximum 1h0m0s"). Fixed by the tolerance in the lifetime check.
+- **Reload:** After a successful silent sign-in (`prompt=none`), the second reload in the same tab showed the sign-in page again. Fixed: each successful sign-in allows the next silent sign-in again; a failed one blocks it further for the tab.
+- **Group names:** A typo between `-` and `_` leads to 403. This is expected; see `OIDC_ROLE_MAP` above.
+- **Silent sign-in:** PocketID respects `prompt=none`. With an existing PocketID session, neither the sign-in page nor a passkey prompt appears after the reload.
 
-## 7. Beispiele für andere Anbieter
+## 7. Examples for other providers
 
 ### Keycloak
 
-Gegen Keycloak 26.8.2 Ende zu Ende geprüft: API mit echten Tokens und Anmeldung in der SPA.
+Checked end-to-end against Keycloak 26.8.2: API with real tokens and sign-in in the SPA.
 
-1. Realm anlegen. Der Issuer lautet `https://kc.example.com/realms/<realm>`.
-2. Client `pulsequorum-spa` anlegen: Client-Typ **public**, Standard-Flow aktiviert, PKCE mit Code Challenge Method `S256`. Valid Redirect URIs `https://<host>/auth/callback`, Valid Post Logout Redirect URIs `https://<host>/login`, Web Origins `https://<host>`.
-3. Audience sicherstellen: Ein Audience-Mapper im Client-Scope des SPA-Clients nimmt den API-Client `pulsequorum-api` in `aud` auf. Im Token steht `aud` dann zusätzlich `account`. Das ist unschädlich, weil der Cluster nur verlangt, dass `OIDC_AUDIENCE` enthalten ist.
-4. Den Scope `offline_access` dem SPA-Client zuweisen.
-5. Realm-Rollen `platform-admin`, `tenant-admin`, `tenant-editor` und `tenant-viewer` anlegen oder über eigene Namen zuordnen. Keycloak legt die Realm-Rollen im Token unter `realm_access.roles` ab.
-6. Die Access-Token-Laufzeit im Realm auf 15 min setzen.
+1. Create a realm. The issuer is `https://kc.example.com/realms/<realm>`.
+2. Create the client `pulsequorum-spa`: client type **public**, standard flow enabled, PKCE with code challenge method `S256`. Valid redirect URIs `https://<host>/auth/callback`, valid post-logout redirect URIs `https://<host>/login`, web origins `https://<host>`.
+3. Ensure the audience: an audience mapper in the client scope of the SPA client adds the API client `pulsequorum-api` to `aud`. The token's `aud` then additionally contains `account`. This is harmless, because the cluster only requires that `OIDC_AUDIENCE` be contained.
+4. Assign the scope `offline_access` to the SPA client.
+5. Create the realm roles `platform-admin`, `tenant-admin`, `tenant-editor` and `tenant-viewer`, or map them via your own names. Keycloak puts the realm roles into the token under `realm_access.roles`.
+6. Set the access token lifetime in the realm to 15 min.
 
 ```bash
 AUTH_MODE=oidc
@@ -292,14 +292,14 @@ OIDC_ROLES_CLAIM=realm_access.roles
 
 ### Authentik
 
-> **Nicht gegen eine echte Instanz geprüft.** Die Angaben stammen aus der allgemeinen Dokumentation der Anbieter. Namen von Menüs und Feldern können je nach Version abweichen.
+> **Not checked against a real instance.** The details come from the general documentation of the providers. Names of menus and fields may differ depending on the version.
 
-1. Einen OAuth2/OpenID-Provider mit Client-Typ **Public** anlegen. Redirect-URIs wie oben setzen.
-2. Einen **Signing Key** (RSA) auswählen, damit Access-Tokens als JWT signiert werden.
-3. Die Gültigkeit des Access-Tokens auf 15 min setzen.
-4. Ein Scope-Mapping, das die Gruppen als Claim `groups` ausgibt, dem Provider zuweisen.
-5. Bei Authentik ist `aud` standardmäßig die Client-ID des Providers. In diesem Fall ist `OIDC_AUDIENCE` gleich der Client-ID der SPA. Das Token-`aud` vorab prüfen.
-6. Die Issuer-URL von Authentik endet mit `/`. Den Wert exakt aus der Discovery-Datei übernehmen.
+1. Create an OAuth2/OpenID provider with client type **Public**. Set the redirect URIs as above.
+2. Select a **signing key** (RSA), so that access tokens are signed as JWT.
+3. Set the validity of the access token to 15 min.
+4. Assign to the provider a scope mapping that outputs the groups as the claim `groups`.
+5. With Authentik, `aud` is by default the client ID of the provider. In this case `OIDC_AUDIENCE` equals the client ID of the SPA. Check the token's `aud` in advance.
+6. The issuer URL of Authentik ends with `/`. Take the value exactly from the discovery file.
 
 ```bash
 AUTH_MODE=oidc
@@ -313,161 +313,161 @@ OIDC_ROLE_MAP=uptime-admins=tenant-admin,ops=tenant-editor,staff=tenant-viewer,p
 
 ### Entra ID (Microsoft)
 
-> **Nicht gegen eine echte Instanz geprüft.** Die Angaben stammen aus der allgemeinen Dokumentation der Anbieter. Namen von Menüs und Feldern können je nach Version abweichen.
+> **Not checked against a real instance.** The details come from the general documentation of the providers. Names of menus and fields may differ depending on the version.
 
-1. App-Registrierung für die SPA anlegen: Plattform „Single-page application“, Redirect-URI `https://<host>/auth/callback`, Post-Logout-URI `https://<host>/login`.
-2. App-Registrierung für die API anlegen. Unter „Eine API verfügbar machen“ die **Application-ID-URI** setzen und einen Scope definieren, z. B. `access_as_user`.
-3. Unter „App-Rollen“ die Rollen `platform-admin`, `tenant-admin`, `tenant-editor` und `tenant-viewer` anlegen. Sie landen im Claim `roles`. Den Nutzern oder Gruppen die Rollen zuweisen.
-4. Im Manifest der API-Anwendung `requestedAccessTokenVersion` auf `2` setzen. Dann hat das Token `aud` gleich der Application-ID der API und `azp` gleich der Client-ID der SPA.
-5. Die Access-Token-Laufzeit prüfen. Entra liefert laut Microsoft-Dokumentation meist 60 bis 90 min. Solche Tokens überschreiten den Standard von `OIDC_MAX_TOKEN_TTL` (1 h) und werden abgelehnt. Entweder die Laufzeit über eine Token-Lebensdauer-Richtlinie verkürzen oder `OIDC_MAX_TOKEN_TTL` bewusst anheben.
-6. Der Scope der API muss in `OIDC_SCOPES` stehen, sonst liefert der Endpunkt kein Access-Token für die API.
-7. Manche Entra-Konfigurationen liefern weder `azp` noch `client_id`. Dann `OIDC_REQUIRE_AZP=false` setzen, und zwar nur, wenn das Token wirklich keine Client-Kennung hat.
+1. Create an app registration for the SPA: platform "Single-page application", redirect URI `https://<host>/auth/callback`, post-logout URI `https://<host>/login`.
+2. Create an app registration for the API. Under "Expose an API", set the **Application ID URI** and define a scope, e.g. `access_as_user`.
+3. Under "App roles", create the roles `platform-admin`, `tenant-admin`, `tenant-editor` and `tenant-viewer`. They appear in the claim `roles`. Assign the roles to users or groups.
+4. In the manifest of the API application, set `requestedAccessTokenVersion` to `2`. The token then has `aud` equal to the application ID of the API and `azp` equal to the client ID of the SPA.
+5. Check the access token lifetime. According to Microsoft documentation, Entra usually delivers 60 to 90 min. Such tokens exceed the default of `OIDC_MAX_TOKEN_TTL` (1 h) and are rejected. Either shorten the lifetime via a token lifetime policy or deliberately raise `OIDC_MAX_TOKEN_TTL`.
+6. The scope of the API must be in `OIDC_SCOPES`; otherwise the endpoint does not provide an access token for the API.
+7. Some Entra configurations deliver neither `azp` nor `client_id`. Then set `OIDC_REQUIRE_AZP=false`, but only if the token really has no client identifier.
 
 ```bash
 AUTH_MODE=oidc
 OIDC_PROFILE=generic
 OIDC_ISSUER=https://login.microsoftonline.com/<tenant-id>/v2.0
-OIDC_AUDIENCE=<Application-ID der API>
-OIDC_CLIENT_IDS=<Client-ID der SPA>
-OIDC_SCOPES=openid,profile,offline_access,api://<Application-ID der API>/access_as_user
+OIDC_AUDIENCE=<application ID of the API>
+OIDC_CLIENT_IDS=<client ID of the SPA>
+OIDC_SCOPES=openid,profile,offline_access,api://<application ID of the API>/access_as_user
 OIDC_ROLES_CLAIM=roles
 ```
 
-## 8. Betrieb und Ausfall
+## 8. Operation and outage
 
-**Schlüssel-Cache.** Jeder Voter speichert die Discovery-Daten und die Signaturschlüssel in `<DATA_DIR>/oidc-jwks.json` mit den Rechten `0600`. Die Datei wird atomar geschrieben. Beim Start liest der Voter zuerst diese Datei.
+**Key cache.** Each voter stores the discovery data and the signing keys in `<DATA_DIR>/oidc-jwks.json` with the permissions `0600`. The file is written atomically. At startup the voter reads this file first.
 
-**Aktualisierung:**
+**Refresh:**
 
-- Die Schlüssel werden alle 5 min neu geladen, oder früher, wenn der IdP ein kürzeres `max-age` angibt.
-- Ist ein `kid` im Token unbekannt, lädt der Voter die Schlüssel nach. Das geschieht höchstens einmal je 30 s pro Voter. Parallele Anfragen warten auf denselben Abruf.
-- Ein erfolgreich geladener Schlüsselsatz ersetzt den alten vollständig. Entfernte Schlüssel werden damit ungültig.
+- The keys are reloaded every 5 min, or earlier if the IdP specifies a shorter `max-age`.
+- If a `kid` in a token is unknown, the voter reloads the keys. This happens at most once every 30 s per voter. Parallel requests wait for the same fetch.
+- A successfully loaded key set replaces the old one completely. Removed keys are thereby invalidated.
 
-**Ausfall des IdP:**
+**Outage of the IdP:**
 
-- Die Prüfung von Access-Tokens erfolgt lokal, ohne Aufruf beim IdP. Bestehende Sitzungen laufen deshalb weiter, solange die Rollenquelle keinen Aufruf braucht.
-- Mit `OIDC_ROLES_SOURCE=userinfo` braucht jedes neue Token einen Aufruf bei `/userinfo`. Während eines Ausfalls schlagen neue Tokens mit `503` fehl. Tokens, die schon im Cache sind, laufen weiter (siehe Abschnitt 4).
-- Die letzten gültigen Schlüssel bleiben in Gebrauch, auch über längere Zeit.
-- Ein Neustart funktioniert mit der Cache-Datei, auch wenn der IdP nicht erreichbar ist. Der Cache für `/userinfo` ist dagegen nach einem Neustart leer.
-- Ein Fehlschlag beim Laden zählt die Metrik `pulsequorum_auth_jwks_fetch_failures_total`.
-- Checks und Alarme laufen unabhängig vom IdP weiter.
-- Ein Voter ohne Cache-Datei und ohne Verbindung zum IdP beantwortet Anfragen mit `503` und meldet `/readyz` als nicht bereit. Der Grund steht in der Antwort.
-- **Reload der SPA:** Die Tokens liegen nur im Speicher und sind nach einem Neuladen weg. Die SPA leitet dann mit `prompt=none` zum IdP um. Dafür muss der IdP erreichbar sein. Liefert er `login_required`, folgt ein normaler Login. Zu Zitadel mit Login V2 siehe Abschnitt 5.
+- The checking of access tokens happens locally, without a call to the IdP. Existing sessions therefore continue to work, as long as the role source needs no call.
+- With `OIDC_ROLES_SOURCE=userinfo`, every new token needs a call to `/userinfo`. During an outage, new tokens fail with `503`. Tokens already in the cache continue to work (see section 4).
+- The last valid keys remain in use, even over a longer period.
+- A restart works with the cache file, even if the IdP is unreachable. The cache for `/userinfo`, by contrast, is empty after a restart.
+- A failed key load counts toward the metric `pulsequorum_auth_jwks_fetch_failures_total`.
+- Checks and alerts continue to run independently of the IdP.
+- A voter without a cache file and without a connection to the IdP answers requests with `503` and reports `/readyz` as not ready. The reason is given in the response.
+- **Reload of the SPA:** The tokens exist only in memory and are gone after a reload. The SPA then redirects to the IdP with `prompt=none`. For this, the IdP must be reachable. If it returns `login_required`, a normal sign-in follows. For Zitadel with Login V2, see section 5.
 
-**Sicherheit der Verbindung zum IdP:**
+**Security of the connection to the IdP:**
 
-- Der IdP wird nur über HTTPS angesprochen, außer bei `OIDC_INSECURE_HTTP=true`.
-- Antworten sind auf 64 KiB begrenzt. Es gibt Zeitlimits, und Weiterleitungen werden nicht befolgt.
-- Im Modus `oidc` erweitert der Voter die Content-Security-Policy `connect-src` automatisch um den Ursprung (Origin) des Issuers.
+- The IdP is contacted only via HTTPS, except with `OIDC_INSECURE_HTTP=true`.
+- Responses are limited to 64 KiB. There are timeouts, and redirects are not followed.
+- In mode `oidc`, the voter automatically extends the Content-Security-Policy `connect-src` by the origin of the issuer.
 
-## 9. Wechsel von `local` zu `oidc`
+## 9. Switching from `local` to `oidc`
 
-Dieser Abschnitt beschreibt den Umstieg eines laufenden Clusters von `AUTH_MODE=local` auf `oidc`. Grundlage sind FA-AUTH-08 und ADR 0032.
+This section describes switching a running cluster from `AUTH_MODE=local` to `oidc`. It is based on FA-AUTH-08 and ADR 0032.
 
-### Was bleibt
+### What remains
 
-- **Alle Daten bleiben.** Monitore, Kanäle, Wartungsfenster, Incidents und Heartbeats werden nicht verändert, weder im Mandanten `default` noch in anderen Mandanten.
-- **Mandantendaten hängen nicht an Nutzern.** Ein Wechsel des Anmeldemodus ändert sie daher nicht. Lokale Konten werden nicht übernommen, und das ist für die Daten unerheblich.
-- **Der Mandant `default` bleibt derselbe.** Im Profil `zitadel` wird er an `ZITADEL_PLATFORM_ORG_ID` gebunden.
+- **All data remains.** Monitors, channels, maintenance windows, incidents and heartbeats are not changed, neither in the tenant `default` nor in other tenants.
+- **Tenant data does not depend on users.** A change of the sign-in mode therefore does not change them. Local accounts are not carried over, which is immaterial for the data.
+- **The tenant `default` remains the same.** In the profile `zitadel` it is bound to `ZITADEL_PLATFORM_ORG_ID`.
 
-### Ablauf
+### Procedure
 
-1. **Backup.** Das Datenverzeichnis (`DATA_DIR`) jedes Voters vor dem Wechsel sichern. In `docs/betrieb` gibt es dazu keine eigene Anleitung.
-2. **IdP einrichten.** Den Anbieter nach den Abschnitten 2 bis 6 einrichten (Zitadel: Abschnitt 5, PocketID: Abschnitt 6). Die Variablen stehen in Abschnitt 3. Bei `zitadel` die Plattform-Organisation festlegen: Ihre ID kommt in `ZITADEL_PLATFORM_ORG_ID`, und `default` wird an diese Organisation gebunden.
-3. **Voter umstellen.** Auf jedem Voter `AUTH_MODE=oidc` (oder `zitadel`), die `OIDC_*`-Variablen und bei Bedarf `ZITADEL_PLATFORM_ORG_ID` setzen. Die Voter dann nacheinander neu starten, wie unter [Cluster aktualisieren](cluster.md#cluster-aktualisieren-rolling-update). Während des Neustarts laufen Voter in gemischten Modi (siehe unten).
-4. **Prüfen.**
-   - Die Anmeldung über den IdP im Browser funktioniert.
-   - Monitore und Incidents des Mandanten `default` sind sichtbar.
-   - Eine Anmeldung mit Passwort antwortet mit `409 Conflict`.
-   - Das Log des Leaders enthält die Meldungen aus den Abschnitten unten. Ein Fehler zu `default` erscheint nicht.
+1. **Backup.** Back up the data directory (`DATA_DIR`) of every voter before the switch. There is no separate guide for this in `docs/betrieb`.
+2. **Set up the IdP.** Set up the provider according to sections 2 to 6 (Zitadel: section 5, PocketID: section 6). The variables are in section 3. For `zitadel`, determine the platform organization: its ID goes into `ZITADEL_PLATFORM_ORG_ID`, and `default` is bound to this organization.
+3. **Switch the voters.** On every voter, set `AUTH_MODE=oidc` (or `zitadel`), the `OIDC_*` variables and, if needed, `ZITADEL_PLATFORM_ORG_ID`. Then restart the voters one after another, as described under [Update the cluster](cluster.md#updating-the-cluster-rolling-update). During the restart, voters run in mixed modes (see below).
+4. **Check.**
+   - Sign-in via the IdP works in the browser.
+   - Monitors and incidents of the tenant `default` are visible.
+   - A sign-in with a password responds with `409 Conflict`.
+   - The log of the leader contains the messages from the sections below. An error about `default` does not appear.
 
-### Was mit dem Bestand passiert
+### What happens to existing data
 
-| Bestand | Verhalten im Modus `oidc` |
+| Existing data | Behavior in mode `oidc` |
 | --- | --- |
-| **Lokale Konten** (`users`) | Bleiben in der Datenbank und werden ignoriert. Anmeldung, Token-Erneuerung und Nutzerverwaltung antworten mit `409`. Sie bleiben der Notzugang (siehe Rückweg). |
-| **Refresh-Sitzungen** | Der Leader widerruft die Sitzungen lokaler Nutzer alle 30 s, das erste Mal spätestens 30 s nach seiner Wahl. Log: `revoked local refresh sessions after the switch to oidc`, mit der Zahl der Nutzer (`users`). |
-| **Lokale Access-Tokens** | Werden im Modus `oidc` abgewiesen. Nach einem Rückwechsel auf `local` gelten noch nicht abgelaufene Tokens bis zu 15 min weiter. |
-| **API-Tokens** (`uct_…`) | Bleiben gültig, weil sie dem Mandanten gehören. Der Leader protokolliert einmal je Mandant die Zahl der Tokens, die lokale Nutzer angelegt haben (`API tokens created by local users stay valid …`). Widerruf mit `DELETE /api/v1/api-tokens/{id}`. |
-| **Audit-Log** | Alte Einträge zeigen die lokale UUID und den Nutzernamen, neue das `sub`. Beides wird nicht verknüpft. Eine Person sucht man über den Namen. |
-| **Mandant `default`** | Im Profil `zitadel` bindet der Leader `default` beim Start an `ZITADEL_PLATFORM_ORG_ID` und wiederholt den Versuch alle 30 s, bis er gelingt. Bei `single` landet die Plattform-Organisation in `default`. Bei `generic` landet jeder Nutzer in `default`. |
-| **Weitere Mandanten** | Daten bleiben unverändert. Der Leader warnt einmal beim Start, dass die Mandanten keine Organisation haben. Mit `zitadel` und `multi` bindet ein `platform-admin` sie mit `PATCH /api/v1/admin/tenants/{tenantId}` und `orgId`. Mit `single` und `generic` sind sie nicht erreichbar; eine Bindung über `PATCH` wird zwar gespeichert, macht sie aber nicht erreichbar. |
+| **Local accounts** (`users`) | Remain in the database and are ignored. Sign-in, token renewal and user management respond with `409`. They remain the emergency access (see fallback). |
+| **Refresh sessions** | The leader revokes the sessions of local users every 30 s, the first time at the latest 30 s after its election. Log: `revoked local refresh sessions after the switch to oidc`, with the number of users (`users`). |
+| **Local access tokens** | Are rejected in mode `oidc`. After a switch back to `local`, tokens that have not yet expired remain valid for up to 15 min. |
+| **API tokens** (`uct_…`) | Remain valid, because they belong to the tenant. The leader logs once per tenant the number of tokens that local users created (`API tokens created by local users stay valid …`). Revoke with `DELETE /api/v1/api-tokens/{id}`. |
+| **Audit log** | Old entries show the local UUID and the user name, new ones the `sub`. The two are not linked. A person is found via the name. |
+| **Tenant `default`** | In the profile `zitadel`, the leader binds `default` to `ZITADEL_PLATFORM_ORG_ID` at startup and retries every 30 s until it succeeds. With `single`, the platform organization ends up in `default`. With `generic`, every user ends up in `default`. |
+| **Further tenants** | Data remains unchanged. The leader warns once at startup that the tenants have no organization. With `zitadel` and `multi`, a `platform-admin` binds them with `PATCH /api/v1/admin/tenants/{tenantId}` and `orgId`. With `single` and `generic` they are not reachable; a binding via `PATCH` is stored, but does not make them reachable. |
 
-### Rolling-Restart
+### Rolling restart
 
-Während des Neustarts laufen Voter in gemischten Modi:
+During the restart, voters run in mixed modes:
 
-- Ein Voter im Modus `local` kann kurz Refresh-Sitzungen ausstellen.
-- Der Leader im Modus `oidc` widerruft sie spätestens 30 s, nachdem er läuft. Ist der Leader noch im Modus `local`, wartet der Widerruf, bis er wechselt.
-- Die Bindung von `default` übernimmt ebenfalls erst ein Leader im Modus `oidc`.
+- A voter in mode `local` can briefly issue refresh sessions.
+- The leader in mode `oidc` revokes them at the latest 30 s after it starts. If the leader is still in mode `local`, the revocation waits until it switches.
+- The binding of `default` is also taken over only by a leader in mode `oidc`.
 
-### Rückweg auf `local` (Notzugang)
+### Fallback to `local` (emergency access)
 
-Ist der IdP dauerhaft nicht erreichbar, werden alle Voter auf `AUTH_MODE=local` zurückgestellt und neu gestartet.
+If the IdP is permanently unreachable, all voters are reset to `AUTH_MODE=local` and restarted.
 
-- Alle lokalen Nutzer sind abgemeldet. Sie melden sich mit ihrem Passwort neu an, alte Refresh-Cookies gelten nicht mehr.
-- Ein Passwort setzt man mit `reset-password` neu, siehe [recovery.md](recovery.md#admin-passwort-zurücksetzen). Der Befehl setzt `AUTH_MODE=local` voraus.
-- Die Bindung von `default` an eine Organisation (`zitadel_org_id`) bleibt gesetzt. Im Modus `local` stört sie nicht.
+- All local users are signed out. They sign in again with their password; old refresh cookies no longer apply.
+- A password is reset with `reset-password`; see [recovery.md](recovery.md#reset-admin-password). The command requires `AUTH_MODE=local`.
+- The binding of `default` to an organization (`zitadel_org_id`) remains set. In mode `local` it does no harm.
 
-### Fall: `default` ist an eine andere Organisation gebunden
+### Case: `default` is bound to another organization
 
-Ist `default` schon an eine andere Organisation gebunden als `ZITADEL_PLATFORM_ORG_ID`, schreibt der Leader diesen Fehler ins Log (Level `ERROR`):
+If `default` is already bound to an organization other than `ZITADEL_PLATFORM_ORG_ID`, the leader writes this error to the log (level `ERROR`):
 
 `the default tenant is bound to another organization than ZITADEL_PLATFORM_ORG_ID; set ZITADEL_PLATFORM_ORG_ID back to the bound organization (ADR 0032)`
 
-Die Felder `bound_org` (die gebundene Organisation) und `platform_org` (der konfigurierte Wert) zeigen den Unterschied.
+The fields `bound_org` (the bound organization) and `platform_org` (the configured value) show the difference.
 
-- **Abhilfe:** `ZITADEL_PLATFORM_ORG_ID` auf den Wert von `bound_org` setzen und die Voter neu starten.
-- Ein Wechsel der Plattform-Organisation ist nicht vorgesehen. FSM und Admin-API lehnen das Umbinden von `default` ab. Die Option dafür (ADR 0032, Option 4B) ist offen. Sie bräuchte einen eigenen ADR.
+- **Remedy:** Set `ZITADEL_PLATFORM_ORG_ID` to the value of `bound_org` and restart the voters.
+- A change of the platform organization is not intended. The FSM and the admin API reject rebinding `default`. The option for this (ADR 0032, option 4B) is open. It would need its own ADR.
 
-### Ende-zu-Ende-Test der Migration (AP-4.5, 2026-11-18)
+### End-to-end test of the migration (AP-4.5, 2026-11-18)
 
-Ein einzelner Voter (Stand `3296256`) lief nacheinander im Modus `local`, `oidc` und wieder `local` auf demselben Datenverzeichnis. Im Modus `local` wurden ein Admin, ein Monitor, ein Webhook-Kanal, ein API-Token und ein zweiter Mandant `legacy` angelegt.
+A single voter (state `3296256`) ran in succession in mode `local`, `oidc` and again `local` on the same data directory. In mode `local`, an admin, a monitor, a webhook channel, an API token and a second tenant `legacy` were created.
 
-| Szenario | Geprüft | Ergebnis |
+| Scenario | Checked | Result |
 | --- | --- | --- |
-| Zitadel v4.20.3, `multi` | Log: Sitzungen widerrufen (`users=1`), `default` gebunden, Warnung zu `legacy`, Hinweis auf 1 API-Token. `platform-admin-bot` sieht Monitor und Kanal. API-Token 200, Passwort-Login 409, alter lokaler Access-Token 401. `legacy` mit `PATCH` an `globex` gebunden, `globex-admin-bot` sieht `legacy`. `acme-admin-bot` 403 („not provisioned“). Zurück auf `local`: altes Refresh-Cookie 401, Passwort-Login 200, Monitor vorhanden. | bestanden |
-| Zitadel v4.20.3, `single` | wie oben, Warnung „not reachable“ zu `legacy`, `acme-admin-bot` 403 („not admitted“), Rückweg wie oben | bestanden |
-| Keycloak 26.8.2, `generic` | Log: Sitzungen widerrufen, Hinweis auf API-Token, Warnung zu `legacy`, keine Bindung. `admin@example.test` sieht Monitor und Kanal, API-Token 200, Passwort-Login 409, alter Access-Token 401, `nobody@example.test` 403 | bestanden |
+| Zitadel v4.20.3, `multi` | Log: sessions revoked (`users=1`), `default` bound, warning about `legacy`, note about 1 API token. `platform-admin-bot` sees monitor and channel. API token 200, password sign-in 409, old local access token 401. `legacy` bound to `globex` with `PATCH`, `globex-admin-bot` sees `legacy`. `acme-admin-bot` 403 ("not provisioned"). Back to `local`: old refresh cookie 401, password sign-in 200, monitor present. | passed |
+| Zitadel v4.20.3, `single` | as above, warning "not reachable" for `legacy`, `acme-admin-bot` 403 ("not admitted"), return path as above | passed |
+| Keycloak 26.8.2, `generic` | Log: sessions revoked, note about API token, warning for `legacy`, no binding. `admin@example.test` sees monitor and channel, API token 200, password sign-in 409, old access token 401, `nobody@example.test` 403 | passed |
 
-Befunde:
+Findings:
 
-- Der erste Widerruf und die Bindung kamen 42 bis 51 s nach dem Start, also rund 30 s nach der Leader-Wahl. Der erste Takt beim Start fällt auf eine Zeit ohne Leader.
-- Direkt nach dem ersten Setup im Modus `local` antworteten `POST /api-tokens` einmal mit 409 und `POST /admin/tenants` einmal mit 503; drei Sekunden später gelangen beide. Nicht reproduziert, Ursache offen (vermutlich Anheben der Befehlsstufe nach dem Bootstrap).
+- The first revocation and the binding came 42 to 51 s after startup, i.e. about 30 s after the leader election. The first tick at startup falls on a time without a leader.
+- Directly after the first setup in mode `local`, `POST /api-tokens` once responded with 409 and `POST /admin/tenants` once with 503; three seconds later both succeeded. Not reproduced; cause open (presumably raising the command level after bootstrap).
 
-## 10. Fehlersuche
+## 10. Troubleshooting
 
-Die Begründung für `401` steht nicht in der Antwort, sondern im Log. Der Voter schreibt bei jeder abgelehnten Anfrage eine Zeile `oidc: token rejected` mit dem Feld `reason`.
+The reason for a `401` is not in the response but in the log. The voter writes a line `oidc: token rejected` with the field `reason` for every rejected request.
 
-| Symptom | Ursache | Vorgehen |
+| Symptom | Cause | Remedy |
 | --- | --- | --- |
-| `401`, Meldung `opaque access tokens are not supported …` | Der IdP stellt opake Tokens aus. | Den Token-Typ auf JWT umstellen (Zitadel: Token Type der Anwendung). |
-| `401` ohne Detail, `reason` im Log | Ein Prüfschritt ist fehlgeschlagen. | Das `reason` auswerten, siehe unten. |
-| `401`, `reason` mit fehlender Client-Kennung (kein `azp` und kein `client_id`) | Das Token enthält keinen der beiden Claims. | Client-ID im IdP prüfen oder `OIDC_REQUIRE_AZP=false` setzen (nur wenn nötig). |
-| `401`, `reason` z. B. `azp is not an allowed client` | Das Token stammt von einem anderen Client. | Client-ID der SPA in `OIDC_CLIENT_IDS` prüfen. |
-| `401`, `reason` mit `lifetime … exceeds the maximum` | Das Token lebt länger als `OIDC_MAX_TOKEN_TTL`. | Access-Token-Laufzeit auf 15 min setzen oder `OIDC_MAX_TOKEN_TTL` anheben (höchstens `12h`). |
-| `401`, `reason` mit `ID token presented as access token` | Die SPA sendet das ID-Token statt des Access-Tokens. | Im Client das Access-Token senden. |
-| `401`, `reason` mit Issuer-, Audience- oder Signaturfehler | `OIDC_ISSUER`, `OIDC_AUDIENCE` oder die Algorithmen passen nicht. | Den `iss`- und `aud`-Claim eines Tokens mit der Konfiguration vergleichen. Auf einen abschließenden `/` achten. |
-| `401` bei `OIDC_ROLES_SOURCE=userinfo` | `/userinfo` lehnt das Token ab. | Gültigkeit des Tokens im IdP prüfen, Laufzeit und Scopes (z. B. `groups`) kontrollieren. |
-| `401` bei `OIDC_ROLES_SOURCE=userinfo`, die Antwort von `/userinfo` hat kein passendes `sub` oder ist kein JSON | Die Antwort gehört zu einem anderen Nutzer oder ist unbrauchbar. | IdP-Konfiguration und `userinfo_endpoint` prüfen. |
-| `403`, `the token grants no role for this application` | Keine gültige Rolle im Token oder in `/userinfo`, und keine `OIDC_DEFAULT_ROLE`. | Bei `generic`: `OIDC_ROLES_SOURCE`, `OIDC_ROLES_CLAIM` und `OIDC_ROLE_MAP` prüfen, bei `userinfo` die Gruppen des Nutzers. Bei `zitadel`: „Assert Roles on Authentication“, Rollenschlüssel und Organisation des Nutzers prüfen. |
-| `403`, `organization is not admitted` | `single`: Die Organisation des Nutzers ist nicht `ZITADEL_PLATFORM_ORG_ID`. | Nutzer in die Plattform-Organisation holen oder auf `multi` umstellen. |
-| `403`, `organization is not provisioned` | `multi`: Der Organisation ist kein Mandant zugeordnet. | Mandant anlegen und binden (Automatik und Admin-API mit AP-4.2). |
-| `403`, `the token names no organization …` | Der Scope `urn:zitadel:iam:user:resourceowner` fehlt. | Den Scope in `OIDC_SCOPES` ergänzen. |
-| `403`, `tenant does not exist`, `tenant is suspended` | Der Mandant fehlt oder ist gesperrt. | Mandanten in der Verwaltung prüfen. |
-| `503` | Keine Signaturschlüssel vorhanden oder ein Dienst ist vorübergehend nicht erreichbar. Bei `userinfo` auch: `/userinfo` ist nicht erreichbar. | `/readyz` abfragen, Log prüfen, Metriken `pulsequorum_auth_jwks_fetch_failures_total` und `pulsequorum_auth_userinfo_failures_total` ansehen, Verbindung vom Voter zum IdP prüfen. |
-| Start schlägt mit `invalid configuration` fehl | Eine OIDC-Variable ist ungültig oder passt nicht zum Profil. | Die Fehlerliste im Log lesen und die Tabelle in Abschnitt 3 vergleichen. |
-| Browser meldet CORS-Fehler am Token-Endpunkt | Der IdP erlaubt den Ursprung der SPA nicht. | Web Origins bzw. CORS-Einstellungen im IdP ergänzen. |
-| `409 Conflict`, „users are managed by the identity provider“ | Im Modus `oidc` ist lokale Anmeldung abgeschaltet. | Erwartet. Anmeldung über den IdP verwenden. |
+| `401`, message `opaque access tokens are not supported …` | The IdP issues opaque tokens. | Switch the token type to JWT (Zitadel: token type of the application). |
+| `401` without detail, `reason` in the log | A check step has failed. | Evaluate the `reason`, see below. |
+| `401`, `reason` with missing client identifier (no `azp` and no `client_id`) | The token contains neither of the two claims. | Check the client ID at the IdP, or set `OIDC_REQUIRE_AZP=false` (only if necessary). |
+| `401`, `reason` e.g. `azp is not an allowed client` | The token comes from another client. | Check the client ID of the SPA in `OIDC_CLIENT_IDS`. |
+| `401`, `reason` with `lifetime … exceeds the maximum` | The token lives longer than `OIDC_MAX_TOKEN_TTL`. | Set the access token lifetime to 15 min, or raise `OIDC_MAX_TOKEN_TTL` (at most `12h`). |
+| `401`, `reason` with `ID token presented as access token` | The SPA sends the ID token instead of the access token. | Send the access token in the client. |
+| `401`, `reason` with an issuer, audience or signature error | `OIDC_ISSUER`, `OIDC_AUDIENCE` or the algorithms do not match. | Compare the `iss` and `aud` claims of a token with the configuration. Watch for a trailing `/`. |
+| `401` with `OIDC_ROLES_SOURCE=userinfo` | `/userinfo` rejects the token. | Check the validity of the token at the IdP; check the lifetime and scopes (e.g. `groups`). |
+| `401` with `OIDC_ROLES_SOURCE=userinfo`, the response of `/userinfo` has no matching `sub` or is not JSON | The response belongs to another user or is unusable. | Check the IdP configuration and the `userinfo_endpoint`. |
+| `403`, `the token grants no role for this application` | No valid role in the token or in `/userinfo`, and no `OIDC_DEFAULT_ROLE`. | With `generic`: check `OIDC_ROLES_SOURCE`, `OIDC_ROLES_CLAIM` and `OIDC_ROLE_MAP`; with `userinfo`, the groups of the user. With `zitadel`: "Assert Roles on Authentication", the role keys and the organization of the user. |
+| `403`, `organization is not admitted` | `single`: The organization of the user is not `ZITADEL_PLATFORM_ORG_ID`. | Move the user into the platform organization, or switch to `multi`. |
+| `403`, `organization is not provisioned` | `multi`: No tenant is assigned to the organization. | Create and bind a tenant (automation and admin API with AP-4.2). |
+| `403`, `the token names no organization …` | The scope `urn:zitadel:iam:user:resourceowner` is missing. | Add the scope to `OIDC_SCOPES`. |
+| `403`, `tenant does not exist`, `tenant is suspended` | The tenant is missing or suspended. | Check the tenants in the administration. |
+| `503` | No signing keys present, or a service is temporarily unreachable. With `userinfo` also: `/userinfo` is unreachable. | Query `/readyz`, check the log, check the metrics `pulsequorum_auth_jwks_fetch_failures_total` and `pulsequorum_auth_userinfo_failures_total`, and check the connection from the voter to the IdP. |
+| Start fails with `invalid configuration` | An OIDC variable is invalid or does not match the profile. | Read the error list in the log and compare it with the table in section 3. |
+| Browser reports a CORS error at the token endpoint | The IdP does not allow the origin of the SPA. | Add the web origins or CORS settings at the IdP. |
+| `409 Conflict`, "users are managed by the identity provider" | In mode `oidc`, local sign-in is disabled. | Expected. Sign in via the IdP. |
 
-## 11. Tests gegen echte Anbieter
+## 11. Tests against real providers
 
-Für die manuelle Ende-zu-Ende-Prüfung gegen lokale Instanzen gibt es Umgebungen unter `deploy/oidc-dev/`: Keycloak 26.8.2 und Zitadel v4.20.3. PocketID wurde gegen eine bestehende Instanz geprüft (Abschnitt 6), weil Passkeys eine echte Domain mit HTTPS brauchen. Anleitung, Testnutzer, Clients und Start der Container stehen in [deploy/oidc-dev/README.md](../../deploy/oidc-dev/README.md).
+For the manual end-to-end check against local instances, there are environments under `deploy/oidc-dev/`: Keycloak 26.8.2 and Zitadel v4.20.3. PocketID was checked against an existing instance (section 6), because passkeys need a real domain with HTTPS. Instructions, test users, clients and starting the containers are described in [deploy/oidc-dev/README.md](../../deploy/oidc-dev/README.md).
 
-## Verwandte Dokumente
+## Related documents
 
-- [compose.md](compose.md): Grundkonfiguration und Umgebungsvariablen
-- [recovery.md](recovery.md): Notzugang und Recovery-CLI
-- [cluster.md](cluster.md): Voter hinzufügen und entfernen
-- ADR 0027: Entscheidung und Begründung
-- ADR 0028: Rollen aus `/userinfo` und `client_id` als Ersatz für `azp`
+- [compose.md](compose.md): basic configuration and environment variables
+- [recovery.md](recovery.md): emergency access and recovery CLI
+- [cluster.md](cluster.md): adding and removing voters
+- ADR 0027: decision and rationale
+- ADR 0028: roles from `/userinfo` and `client_id` as a replacement for `azp`

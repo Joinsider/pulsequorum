@@ -1,59 +1,59 @@
-# Push-Monitore
+# Push monitors
 
-Bei einem Push-Monitor meldet sich das überwachte System selbst, zum Beispiel ein Cronjob nach einem Backup. Bleibt die Meldung („Ping“) aus, geht der Monitor auf DOWN (ADR 0045).
+With a push monitor, the monitored system reports in by itself, for example a cron job after a backup. If the report ("ping") stays out, the monitor goes to DOWN (ADR 0045).
 
-## Einrichten
+## Setup
 
-1. Monitor vom Typ „Push“ anlegen:
-   - **Erwartetes Intervall:** längste Zeit zwischen zwei Pings, 30 Sekunden bis 31 Tage. Für einen täglichen Job 86400.
-   - **Karenzzeit:** Zusatzzeit, bevor das Ausbleiben zählt. Sie sollte Laufzeit und Schwankungen des Jobs abdecken.
-   - Das **Prüfintervall** legt nur fest, wie oft der Cluster nachsieht.
-2. Auf der Detailseite „Push-URL erstellen“ wählen und die URL kopieren. Sie wird nur einmal angezeigt.
-3. Den Aufruf ans Ende des Jobs setzen.
+1. Create a monitor of type "Push":
+   - **Expected interval:** longest time between two pings, 30 seconds to 31 days. For a daily job, 86400.
+   - **Grace period:** additional time before a missing ping counts. It should cover the job's runtime and fluctuations.
+   - The **check interval** only determines how often the cluster looks.
+2. On the detail page, choose "Create push URL" and copy the URL. It is shown only once.
+3. Add the call to the end of the job.
 
-Bis zum ersten Ping bleibt der Monitor auf PENDING und löst keinen Alert aus.
+Until the first ping, the monitor stays on PENDING and triggers no alert.
 
-## Senden
+## Sending
 
 ```bash
 backup.sh && curl -fsS --retry 3 "https://pulsequorum.example.com/api/v1/push/<token>"
 ```
 
-`GET` und `POST` sind gleichwertig. Optionale Parameter:
+`GET` and `POST` are equivalent. Optional parameters:
 
-| Parameter | Bedeutung |
-|-----------|-----------|
-| `status` | `up` (Standard) oder `down`, um einen Fehler sofort zu melden |
-| `msg` | kurze Meldung, höchstens 250 Zeichen |
+| Parameter | Meaning |
+|-----------|---------|
+| `status` | `up` (default) or `down`, to report a failure immediately |
+| `msg` | short message, at most 250 characters |
 
-Erfolg und Fehler melden:
+Report success and failure:
 
 ```bash
 if backup.sh; then status=up; else status=down; fi
 curl -fsS --retry 3 "https://pulsequorum.example.com/api/v1/push/<token>?status=$status"
 ```
 
-| Antwort | Bedeutung |
+| Response | Meaning |
 |---------|-----------|
-| 204 | gespeichert |
-| 202 | angenommen; wird gespeichert, sobald der Cluster wieder ein Quorum hat |
-| 400 | `status` ist weder `up` noch `down` |
-| 404 | Token unbekannt oder ersetzt, Monitor gelöscht oder Mandant gesperrt |
-| 429 | zu viele Aufrufe von dieser Adresse |
+| 204 | stored |
+| 202 | accepted; it is stored as soon as the cluster has quorum again |
+| 400 | `status` is neither `up` nor `down` |
+| 404 | token unknown or replaced, monitor deleted, or tenant suspended |
+| 429 | too many calls from this address |
 
-## Sicherheit
+## Security
 
-- Die URL ist ein Geheimnis. Wer sie kennt, kann Pings für diesen Monitor senden, aber nichts lesen.
-- Pulsequorum speichert nur den Hash des Tokens und schreibt die URL nicht in seine Logs. Ein vorgeschalteter Reverse-Proxy protokolliert den Pfad `/api/v1/push/…` in der Regel; das Zugriffslog dort ausnehmen oder kürzen.
-- Ist die URL bekannt geworden: „Push-URL ersetzen“. Die alte funktioniert sofort nicht mehr.
+- The URL is a secret. Anyone who knows it can send pings for this monitor, but cannot read anything.
+- Pulsequorum stores only the hash of the token and does not write the URL to its logs. An upstream reverse proxy usually logs the path `/api/v1/push/…`; exclude that access log or shorten it there.
+- If the URL has become known: "Replace push URL". The old one stops working immediately.
 
-## Verhalten bei Störungen des Clusters
+## Behavior during cluster disruptions
 
-- **Leaderwahl oder kurzer Quorumverlust:** Der angesprochene Voter merkt sich den Ping und antwortet mit 202. Startet dieser Voter vor der Rückkehr des Quorums neu, geht der Ping verloren.
-- **Voter ohne Leader** bewerten Push-Monitore nicht und melden deshalb kein DOWN.
-- **Der ganze Cluster ist nicht erreichbar:** Pings in dieser Zeit fehlen. Läuft die Frist währenddessen ab, geht der Monitor danach auf DOWN, bis der nächste Ping kommt. `--retry` überbrückt kurze Ausfälle.
-- **Nach einem Restore** gelten Token und letzter Ping aus dem Backup.
+- **Leader election or brief loss of quorum:** the voter addressed remembers the ping and answers with 202. If this voter restarts before quorum returns, the ping is lost.
+- **Voters without a leader** do not evaluate push monitors and therefore report no DOWN.
+- **The whole cluster is unreachable:** pings during this time are missing. If the deadline expires in the meantime, the monitor goes to DOWN afterward, until the next ping arrives. `--retry` bridges short outages.
+- **After a restore,** the tokens and the last ping from the backup apply.
 
-## Probes und Rolling Update
+## Probes and rolling update
 
-Push-Monitore laufen nur auf Votern. Eine Zuweisung an Probes hat keine Wirkung. Anlegen lassen sie sich erst, wenn alle Voter auf einer Version mit Befehlsstufe 14 laufen.
+Push monitors run only on voters. An assignment to probes has no effect. They can be created only after all voters run a version with command level 14.

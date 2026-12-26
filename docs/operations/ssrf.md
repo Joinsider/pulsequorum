@@ -1,132 +1,132 @@
-# SSRF-Schutz
+# SSRF protection
 
-Dieses Dokument beschreibt den SSRF-Schutz von Pulsequorum: was er sperrt, wann er greift, welche Fehlerbilder auftreten und was der Betrieb zusätzlich tun muss (Pflichtenheft FA-SEC-SSRF, FA-ALR-12, FA-CHK-04; Entscheidung in [ADR 0030](../adr/0030-ssrf-enforcement.md)). Die Variable `SSRF_PROTECTION` ist in [compose.md](compose.md) beschrieben.
+This document describes the SSRF protection of Pulsequorum: what it blocks, when it applies, which error patterns occur, and what operations must additionally do (requirements specification FA-SEC-SSRF, FA-ALR-12, FA-CHK-04; decision in [ADR 0030](../adr/0030-ssrf-enforcement.md)). The variable `SSRF_PROTECTION` is described in [compose.md](compose.md).
 
-## 1. Überblick
+## 1. Overview
 
-Monitore und Benachrichtigungsziele sind vom Mandanten frei wählbar. Ohne Schutz könnte ein Mandant über einen HTTP-Check oder einen Webhook interne Dienste des Betreibers ansprechen, etwa den Cloud-Metadaten-Dienst oder Dienste im privaten Netz. Der Schutz verhindert das.
+Monitors and notification targets can be freely chosen by the tenant. Without protection, a tenant could use an HTTP check or a webhook to reach internal services of the operator, such as the cloud metadata service or services in the private network. The protection prevents this.
 
-Der Schutz prüft die IP-Adresse, mit der sich eine ausgehende Verbindung tatsächlich verbindet, zum Zeitpunkt des Verbindungsaufbaus. Dadurch greifen auch DNS-Rebinding und Weiterleitungen (Redirects) auf interne Ziele.
+The protection checks the IP address to which an outgoing connection actually connects, at the time the connection is established. As a result, DNS rebinding and redirects to internal targets are also caught.
 
-Die Einstellung `SSRF_PROTECTION` steuert den Schutz:
+The setting `SSRF_PROTECTION` controls the protection:
 
 | `AUTH_MODE`                   | `OIDC_PROFILE` | `SSRF_PROTECTION=auto` | `SSRF_PROTECTION=on` | `SSRF_PROTECTION=off` |
 | ----------------------------- | -------------- | ---------------------- | -------------------- | --------------------- |
-| `local`                       | –              | aus                    | **an**               | aus                   |
-| `oidc`                        | `generic`      | aus                    | **an**               | aus                   |
-| `oidc` oder `zitadel` (Alias) | `zitadel`      | **an**                 | **an**               | aus                   |
+| `local`                       | –              | off                    | **on**               | off                   |
+| `oidc`                        | `generic`      | off                    | **on**               | off                   |
+| `oidc` or `zitadel` (alias)   | `zitadel`      | **on**                 | **on**               | off                   |
 
-`auto` ist also nur im Zitadel-Profil an. `off` schaltet den Schutz auch dort ab; davon ist abzuraten, wenn Mandanten Ziele anlegen können.
+`auto` is therefore on only in the Zitadel profile. `off` disables the protection there too; this is inadvisable if tenants can create targets.
 
-Die Einstellung gilt je Node (Umgebungsvariable), nicht für den Cluster. Weichen die Voter ab, kann ein Ziel auf einem Node angenommen und auf einem anderen beim Check gesperrt werden. Die Cluster-Ansicht zeigt den Status je Node.
+The setting applies per node (environment variable), not per cluster. If the voters differ, a target may be accepted on one node and blocked during the check on another. The cluster view shows the status per node.
 
-## 2. Gesperrte Bereiche
+## 2. Blocked ranges
 
-Die Liste ist fest im Code (`checker.BlockPrivate`, `internal/checker/dialer.go`) und lässt sich nicht konfigurieren. Es gibt bewusst keine Variablen für zusätzliche Sperren oder Freigaben (ADR 0030, Frage 1).
+The list is fixed in code (`checker.BlockPrivate`, `internal/checker/dialer.go`) and cannot be configured. Deliberately, there are no variables for additional blocks or exemptions (ADR 0030, question 1).
 
-| CIDR              | Grund                                                 |
-| ----------------- | ----------------------------------------------------- |
-| `0.0.0.0/8`       | nicht spezifiziert (unspecified)                      |
-| `10.0.0.0/8`      | privat                                                |
-| `100.64.0.0/10`   | Carrier-Grade-NAT                                     |
-| `127.0.0.0/8`     | Loopback                                              |
-| `169.254.0.0/16`  | Link-Local, inkl. Cloud-Metadaten (`169.254.169.254`) |
-| `172.16.0.0/12`   | privat                                                |
-| `192.0.0.0/24`    | IETF-Protokollzuweisungen                             |
-| `192.168.0.0/16`  | privat                                                |
-| `198.18.0.0/15`   | Benchmarking                                          |
-| `224.0.0.0/4`     | Multicast                                             |
-| `240.0.0.0/4`     | reserviert / Broadcast                                |
-| `::/96`           | IPv4-kompatibel / unspezifiziert / Loopback           |
-| `::ffff:0:0/96`   | IPv4-gemappt                                          |
-| `::ffff:0:0:0/96` | IPv4-übersetzt                                        |
-| `64:ff9b::/96`    | NAT64                                                 |
-| `64:ff9b:1::/48`  | lokales NAT64                                         |
-| `100::/64`        | Discard                                               |
-| `2001::/32`       | Teredo                                                |
-| `2002::/16`       | 6to4                                                  |
-| `fc00::/7`        | Unique Local (privat)                                 |
-| `fe80::/10`       | Link-Local                                            |
-| `fec0::/10`       | Site-Local (veraltet)                                 |
-| `ff00::/8`        | Multicast                                             |
+| CIDR              | Reason                                                 |
+| ----------------- | ------------------------------------------------------ |
+| `0.0.0.0/8`       | unspecified                                            |
+| `10.0.0.0/8`      | private                                                |
+| `100.64.0.0/10`   | carrier-grade NAT                                      |
+| `127.0.0.0/8`     | loopback                                               |
+| `169.254.0.0/16`  | link-local, incl. cloud metadata (`169.254.169.254`)   |
+| `172.16.0.0/12`   | private                                                |
+| `192.0.0.0/24`    | IETF protocol assignments                              |
+| `192.168.0.0/16`  | private                                                |
+| `198.18.0.0/15`   | benchmarking                                           |
+| `224.0.0.0/4`     | multicast                                              |
+| `240.0.0.0/4`     | reserved / broadcast                                   |
+| `::/96`           | IPv4-compatible / unspecified / loopback               |
+| `::ffff:0:0/96`   | IPv4-mapped                                            |
+| `::ffff:0:0:0/96` | IPv4-translated                                        |
+| `64:ff9b::/96`    | NAT64                                                  |
+| `64:ff9b:1::/48`  | local NAT64                                            |
+| `100::/64`        | discard                                                |
+| `2001::/32`       | Teredo                                                 |
+| `2002::/16`       | 6to4                                                   |
+| `fc00::/7`        | unique local (private)                                 |
+| `fe80::/10`       | link-local                                             |
+| `fec0::/10`       | site-local (obsolete)                                  |
+| `ff00::/8`        | multicast                                              |
 
-IPv6-Adressen mit Zone (z. B. `fe80::1%eth0`) lehnt die API beim Speichern immer ab, auch ohne Schutz (Abschnitt 3). Beim Verbindungsaufbau prüft der Schutz die Adresse ohne Zone, `fe80::1%eth0` fällt also unter `fe80::/10`.
+The API always rejects IPv6 addresses with a zone (e.g. `fe80::1%eth0`) when saving, even without protection (section 3). When establishing a connection, the protection checks the address without the zone, so `fe80::1%eth0` falls under `fe80::/10`.
 
-## 3. Prüfung beim Speichern und beim Verbindungsaufbau
+## 3. Check on save and on connection
 
-Der Schutz arbeitet an zwei Stellen.
+The protection works at two points.
 
-**Beim Speichern** (Monitor oder Benachrichtigungskanal) antwortet die API mit HTTP `422`, bevor etwas gespeichert wird:
+**On save** (monitor or notification channel), the API answers with HTTP `422` before anything is stored:
 
-- Immer, auch bei `SSRF_PROTECTION=off`: nicht kanonische IP-Schreibweisen (`0x7f.1`, `2130706433`, `0177.0.0.1`, `127.1`, Vollbreitenziffern, ein abschließender Punkt nach einer IP) und IPv6-Adressen mit Zone. Die Meldung lautet etwa `non-canonical IP address notation`.
-- Nur bei aktivem Schutz: IP-Literale in gesperrten Bereichen, z. B. `http://169.254.169.254/`. Die Meldung nennt den Grund, z. B. `blocked by SSRF protection (link-local / cloud metadata)`.
+- Always, even with `SSRF_PROTECTION=off`: non-canonical IP notations (`0x7f.1`, `2130706433`, `0177.0.0.1`, `127.1`, full-width digits, a trailing dot after an IP) and IPv6 addresses with a zone. The message reads, for example, `non-canonical IP address notation`.
+- Only with active protection: IP literals in blocked ranges, for example `http://169.254.169.254/`. The message names the reason, for example `blocked by SSRF protection (link-local / cloud metadata)`.
 
-Namen (z. B. `db.intern.example`) werden beim Speichern **nicht** aufgelöst. Sie werden erst beim Verbindungsaufbau geprüft.
+Names (for example `db.intern.example`) are **not** resolved on save. They are checked only when the connection is established.
 
-**Beim Verbindungsaufbau** (Check läuft) setzt der Schutz den Check auf **DOWN** mit der Fehlerklasse `ssrf_blocked`. Das betrifft Namen, die auf eine gesperrte Adresse auflösen, Weiterleitungen auf gesperrte Ziele und Webhook-Zustellungen, die bei aktivem Schutz nicht zugestellt werden.
+**When the connection is established** (the check runs), the protection sets the check to **DOWN** with the error class `ssrf_blocked`. This applies to names that resolve to a blocked address, to redirects to blocked targets, and to webhook deliveries, which are not delivered while protection is active.
 
-Beispiele:
+Examples:
 
-| Ziel                                                                | Schutz an    | Ergebnis                                                                           |
-| ------------------------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------- |
-| `http://169.254.169.254/latest/meta-data/`                          | ja           | 422 beim Speichern                                                                 |
-| `http://127.1/`                                                     | ja oder nein | 422 beim Speichern (nicht kanonisch)                                               |
-| `https://127.0.0.1.nip.io/`                                         | ja           | Speichern ok, Check **DOWN** `ssrf_blocked`, wenn der Name auf `127.0.0.1` auflöst |
-| `https://intern.example/` (löst auf `10.1.2.3` auf)                 | ja           | Speichern ok, Check **DOWN** `ssrf_blocked`                                        |
-| `https://intern.example/`                                           | nein         | Speichern ok, Check prüft normal                                                   |
-| Öffentliche Seite, die per Redirect auf `http://192.168.1.1/` zeigt | ja           | Check **DOWN** `ssrf_blocked`                                                      |
+| Target                                                              | Protection on | Result                                                                             |
+| ------------------------------------------------------------------- | ------------- | ---------------------------------------------------------------------------------- |
+| `http://169.254.169.254/latest/meta-data/`                          | yes           | 422 on save                                                                        |
+| `http://127.1/`                                                     | yes or no     | 422 on save (non-canonical)                                                        |
+| `https://127.0.0.1.nip.io/`                                         | yes           | Save ok, check **DOWN** `ssrf_blocked` if the name resolves to `127.0.0.1`         |
+| `https://intern.example/` (resolves to `10.1.2.3`)                  | yes           | Save ok, check **DOWN** `ssrf_blocked`                                             |
+| `https://intern.example/`                                           | no            | Save ok, check runs normally                                                       |
+| Public page that redirects to `http://192.168.1.1/`                 | yes           | Check **DOWN** `ssrf_blocked`                                                      |
 
-Bestehende Monitore und Kanäle werden durch eine Änderung des Schutzes nicht umgeschrieben. Die 422-Prüfung greift erst beim nächsten Speichern; bis dahin fängt der Verbindungsaufbau die Ziele ab.
+Existing monitors and channels are not rewritten by a change of the protection setting. The 422 check applies only at the next save; until then, the connection establishment catches the targets.
 
-## 4. DNS-Checks bei aktivem Schutz
+## 4. DNS checks with active protection
 
-Ein DNS-Check löst den Namen über einen Resolver auf. Mit aktivem Schutz gilt:
+A DNS check resolves the name via a resolver. With active protection:
 
-- Jede A- und AAAA-Antwort (auch über CNAME-Ketten) wird gegen die gesperrten Bereiche geprüft, unabhängig davon, welcher Resolver gefragt wurde.
-- Liegt eine Antwort in einem gesperrten Bereich, ist das Ergebnis **DOWN** mit der Fehlerklasse `ssrf_blocked`. Meldung und Details enthalten dann **keine** Adressen, nur den Grund (z. B. `answer in a blocked range: private`).
-- Als Resolver wird bei fehlender Angabe der Systemresolver angezeigt, als `system`.
-- Andere Abfragetypen (TXT, MX, NS usw.) bleiben unverändert. MX- und NS-Ziele sind Namen, keine Adressen.
+- Every A and AAAA answer (also via CNAME chains) is checked against the blocked ranges, regardless of which resolver was queried.
+- If an answer lies in a blocked range, the result is **DOWN** with the error class `ssrf_blocked`. The message and details then contain **no** addresses, only the reason (for example `answer in a blocked range: private`).
+- If no resolver is specified, the system resolver is shown as `system`.
+- Other query types (TXT, MX, NS, etc.) remain unchanged. MX and NS targets are names, not addresses.
 
-Die Abfrage selbst, also der Name, den der Mandant abfragt, ist kein Ziel und wird nicht gesperrt.
+The query itself, that is, the name the tenant asks for, is not a target and is not blocked.
 
-Folge: Ein DNS-Check auf einen Namen, der bewusst auf eine private Adresse zeigt, schlägt bei aktivem Schutz fehl. Abhilfe im Einzelbetrieb ist `SSRF_PROTECTION=off`; später lassen sich solche Prüfungen über private Probes (AP-5.2) ausführen.
+Consequence: a DNS check on a name that deliberately points to a private address fails with active protection. The remedy in single-tenant operation is `SSRF_PROTECTION=off`; later, such checks can be run via private probes (AP-5.2).
 
-## 5. Benachrichtigungen
+## 5. Notifications
 
-Webhooks und Shoutrrr-Dienste unterliegen demselben Schutz wie Checks (FA-ALR-12). Benachrichtigungen gehen immer von den Votern aus und folgen deren Einstellung.
+Webhooks and Shoutrrr services are subject to the same protection as checks (FA-ALR-12). Notifications always originate from the voters and follow their setting.
 
-- **Webhook:** Die URL wird beim Speichern geprüft (Abschnitt 3). Eine Zustellung an ein gesperrtes Ziel scheitert dauerhaft.
-- **Shoutrrr:** Dienste, die der Schutz nicht umlenken kann, werden bei aktivem Schutz **beim Speichern des Kanals abgelehnt**. Die Meldung lautet sinngemäß `this service cannot be used while SSRF protection is on`. Betroffen ist derzeit nur `logger`. Alle anderen Dienste senden über den geschützten Dialer; das belegt ein Test je Dienst (`internal/alert/shoutrrr_ssrf_test.go`).
-- **Host in der Shoutrrr-URL:** Bei Diensten, die den Host aus der URL kontaktieren (`bark`, `generic`, `gotify`, `googlechat`/`hangouts`, `homeassistant`, `matrix`, `mattermost`, `mqtt(s)`, `ntfy`, `opsgenie`, `pagerduty`, `rocketchat`, `signal`, `smtp`, `xmpp(s)`, `zulip`, bei `telegram` der Parameter `apiurl`), gelten beim Speichern dieselben Regeln wie für Webhook-URLs. Dienste mit festem Ziel im Internet (z. B. Discord, Slack, Pushover, Teams) nutzen den URL-Host nur für Token oder IDs; für sie greift allein die Prüfung beim Verbindungsaufbau.
+- **Webhook:** the URL is checked on save (section 3). Delivery to a blocked target fails permanently.
+- **Shoutrrr:** services that the protection cannot redirect are **rejected when the channel is saved** while protection is active. The message reads approximately `this service cannot be used while SSRF protection is on`. Currently only `logger` is affected. All other services send via the protected dialer; a test per service proves this (`internal/alert/shoutrrr_ssrf_test.go`).
+- **Host in the Shoutrrr URL:** for services that contact the host from the URL (`bark`, `generic`, `gotify`, `googlechat`/`hangouts`, `homeassistant`, `matrix`, `mattermost`, `mqtt(s)`, `ntfy`, `opsgenie`, `pagerduty`, `rocketchat`, `signal`, `smtp`, `xmpp(s)`, `zulip`, and for `telegram` the parameter `apiurl`), the same rules apply on save as for webhook URLs. Services with a fixed target on the internet (for example Discord, Slack, Pushover, Teams) use the URL host only for tokens or IDs; for them, only the check on connection establishment applies.
 
-Mit `SSRF_PROTECTION=off` lassen sich alle Shoutrrr-Dienste wie bisher anlegen.
+With `SSRF_PROTECTION=off`, all Shoutrrr services can be created as before.
 
-## 6. Was der Schutz nicht abdeckt und was der Betrieb tun muss
+## 6. What the protection does not cover, and what operations must do
 
-Der Schutz kennt nur die gesperrten Bereiche. Er erkennt nicht, ob eine öffentliche Adresse einem Dienst gehört, der dem Node nach Quell-IP vertraut. Dafür muss der Betrieb sorgen:
+The protection knows only the blocked ranges. It does not detect whether a public address belongs to a service that trusts the node by its source IP. Operations must ensure this:
 
-- **Öffentliche Adressen mit Vertrauen nach Quell-IP:** Die öffentlichen IPs der eigenen Nodes und Dienste beim Hoster, die nur bestimmte IPs zulassen, sind für Checks erreichbar. Ein Mandant kann sie als Ziel angeben. Solche Dienste nie allein über die Quell-IP absichern.
-- **Authentisierung statt IP-Vertrauen:** Dienste, die nur Nodes erreichen sollen, mit Token oder mTLS absichern. Die Kommunikation zwischen den Votern (Raft, gRPC) nutzt bereits mTLS.
-- **Metriken schützen:** `/metrics` nur an private Schnittstellen binden (`METRICS_ADDR` auf eine interne Adresse) oder mit `METRICS_TOKEN` bzw. `METRICS_TOKEN_FILE` absichern.
-- **Egress filtern:** Ausgehenden Verkehr der Nodes auf Netzwerkebene begrenzen, z. B. mit Host-Firewall oder Security Groups. Der Node braucht nur Ziel-Ports, die die Checks wirklich nutzen. Interne Netze und Metadaten-Adressen sind auch dort zu sperren.
-- **Fehlermeldungen (offener Punkt):** Die Meldung eines fehlgeschlagenen Checks kann bei Lesefehlern die lokale Adresse des Nodes enthalten. Das ist noch nicht behoben. Mandanten sehen diese Meldungen; bei sensiblen Netzen die Node-Adressen nicht an öffentlichen Schnittstellen verwenden und den Egress-Filter (oben) einrichten.
+- **Public addresses with trust by source IP:** the public IPs of the own nodes and of services at the hoster that allow only certain IPs are reachable for checks. A tenant can specify them as a target. Never secure such services solely via the source IP.
+- **Authentication instead of IP trust:** protect services that should be reached only by nodes with a token or mTLS. Communication between the voters (Raft, gRPC) already uses mTLS.
+- **Protect metrics:** bind `/metrics` only to private interfaces (`METRICS_ADDR` set to an internal address), or protect it with `METRICS_TOKEN` or `METRICS_TOKEN_FILE`.
+- **Filter egress:** restrict the outgoing traffic of the nodes at the network level, for example with a host firewall or security groups. A node needs only the target ports that the checks actually use. Internal networks and metadata addresses must be blocked there as well.
+- **Error messages (open point):** the message of a failed check may contain the node's local address on read errors. This is not yet fixed. Tenants see these messages; for sensitive networks, do not use the node addresses on public interfaces, and set up the egress filter (above).
 
-## 7. Fehlerbilder
+## 7. Error patterns
 
-| Symptom                                                                                               | Ursache                                                                                                      | Maßnahme                                                                                                                                                                                                         |
-| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422 `non-canonical IP address notation`                                                               | Das Ziel nutzt eine ungewöhnliche IP-Schreibweise (`0x7f.1`, `2130706433`, `127.1`, abschließender Punkt).   | Die Adresse in der Dezimalform mit vier Teilen angeben (`127.0.0.1`). Eine solche Adresse in einem Ziel ist fast immer ein Umgehungsversuch oder ein Tippfehler.                                                 |
-| 422 `… blocked by SSRF protection (link-local / cloud metadata)` (bzw. anderer Grund aus Abschnitt 2) | Das IP-Literal liegt in einem gesperrten Bereich und der Schutz ist an.                                      | Ziel mit einem öffentlichen Namen oder einer öffentlichen Adresse angeben. Interne Ziele sind mit diesem Schutz nicht vorgesehen; im Einzelbetrieb ggf. `SSRF_PROTECTION=off` setzen.                            |
-| 422 bei Monitoren mit IPv6-Zone (`%eth0`)                                                             | IPv6-Zonen sind immer gesperrt.                                                                              | Zone entfernen und die Adresse ohne `%…` angeben.                                                                                                                                                                |
-| DOWN, Fehlerklasse `ssrf_blocked`, bei einem Namen                                                    | Der Name löst beim Verbindungsaufbau auf eine gesperrte Adresse auf (oder eine Weiterleitung führt dorthin). | Prüfen, wohin der Name auflöst (`dig +short <name>`). Ist das beabsichtigt und das Ziel öffentlich, liegt die Auflösung vermutlich an einem internen Resolver: DNS des Betreibers prüfen. Sonst das Ziel ändern. |
-| DNS-Check DOWN, Fehlerklasse `ssrf_blocked`, Meldung ohne Adresse                                     | Eine A- oder AAAA-Antwort liegt in einem gesperrten Bereich.                                                 | Gewollt bei aktivem Schutz. Der Name muss öffentlich auflösen. Interne Namen sind mit diesem Schutz nicht prüfbar.                                                                                               |
-| Kanal speichern: `this service cannot be used while SSRF protection is on`                            | Der Shoutrrr-Dienst kann nicht über den geschützten Dialer senden.                                           | Einen Dienst mit Webhook-Schnittstelle oder einen Dienst mit festem öffentlichen Ziel wählen. Alternativ `SSRF_PROTECTION=off`, nur im Einzelbetrieb.                                                            |
-| Webhook wird nicht zugestellt, Fehler im Zustellversuch                                               | Die Ziel-URL ist ein gesperrtes Ziel.                                                                        | URL auf ein öffentlich erreichbares Ziel ändern.                                                                                                                                                                 |
-| DOWN, Fehlerklasse `ssrf_blocked`, bei einem Ziel im Betreibernetz                                    | Der Schutz ist an und das Ziel liegt in einem gesperrten Bereich.                                            | Im Mehrmandantenbetrieb gewollt. Im Einzelbetrieb `SSRF_PROTECTION=off` setzen. Interne Ziele eines Mandanten folgen mit den privaten Probes (AP-5.2).                                                           |
-| Ein Voter zeigt andere Ergebnisse als die anderen                                                     | `SSRF_PROTECTION` ist auf den Voter unterschiedlich gesetzt.                                                 | In der Cluster-Ansicht den Status je Node prüfen und die Umgebungsvariable angleichen.                                                                                                                           |
+| Symptom                                                                                               | Cause                                                                                                        | Action                                                                                                                                                                                                           |
+| ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| 422 `non-canonical IP address notation`                                                               | The target uses an unusual IP notation (`0x7f.1`, `2130706433`, `127.1`, trailing dot).                     | Give the address in decimal form with four parts (`127.0.0.1`). Such an address in a target is almost always a bypass attempt or a typo.                                                                          |
+| 422 `… blocked by SSRF protection (link-local / cloud metadata)` (or another reason from section 2)   | The IP literal lies in a blocked range and the protection is on.                                             | Give the target as a public name or public address. Internal targets are not intended with this protection; in single-tenant operation, set `SSRF_PROTECTION=off` if necessary.                                |
+| 422 for monitors with an IPv6 zone (`%eth0`)                                                          | IPv6 zones are always blocked.                                                                               | Remove the zone and give the address without `%…`.                                                                                                                                                             |
+| DOWN, error class `ssrf_blocked`, for a name                                                          | The name resolves to a blocked address when the connection is established (or a redirect leads there).      | Check where the name resolves (`dig +short <name>`). If that is intended and the target is public, the resolution probably comes from an internal resolver: check the operator's DNS. Otherwise, change the target. |
+| DNS check DOWN, error class `ssrf_blocked`, message without address                                   | An A or AAAA answer lies in a blocked range.                                                                 | Intended with active protection. The name must resolve publicly. Internal names cannot be checked with this protection.                                                                                       |
+| Saving a channel: `this service cannot be used while SSRF protection is on`                          | The Shoutrrr service cannot send via the protected dialer.                                                   | Choose a service with a webhook interface, or a service with a fixed public target. Alternatively `SSRF_PROTECTION=off`, single-tenant operation only.                                                           |
+| Webhook not delivered, error in the delivery attempt                                                  | The target URL is a blocked target.                                                                          | Change the URL to a publicly reachable target.                                                                                                                                                                 |
+| DOWN, error class `ssrf_blocked`, for a target in the operator's network                              | The protection is on and the target lies in a blocked range.                                                 | Intended in multi-tenant operation. In single-tenant operation, set `SSRF_PROTECTION=off`. Internal targets of a tenant will follow with the private probes (AP-5.2).                                          |
+| A voter shows different results than the others                                                       | `SSRF_PROTECTION` is set differently on the voter.                                                           | Check the status per node in the cluster view and align the environment variable.                                                                                                                              |
 
-## 8. Testprotokoll
+## 8. Test log
 
-**2026-11-18, AP-4.3:** Ende zu Ende mit der lokalen Umgebung [`deploy/ssrf-dev/`](../../deploy/ssrf-dev/README.md) (Podman, ein Voter, kein Internetdienst). Mit `SSRF_PROTECTION=on` 24 von 24 Prüfungen bestanden: 422 für Metadaten-IP, private IP und `0x7f.1`; DOWN `ssrf_blocked` für Namen auf interne Adressen und auf `127.0.0.1`, für Weiterleitungen auf IP, Namen, Metadaten und Loopback, für TCP auf einen internen Namen und für einen DNS-Check auf einen internen Namen (ohne Adresse, Resolver `system`); DNS-Rebinding: 5 UP, 5 `ssrf_blocked`, kein Treffer am internen Ziel; Webhook auf interne IP 422, auf internen Namen gespeichert, Testversand scheitert. Das interne Ziel erhielt keinen einzigen Treffer. Gegenprobe mit `SSRF_PROTECTION=off`: 22 von 22 bestanden, interne Ziele erreichbar, `0x7f.1` weiterhin 422.
+**2026-11-18, AP-4.3:** End to end with the local environment [`deploy/ssrf-dev/`](../../deploy/ssrf-dev/README.md) (Podman, one voter, no internet service). With `SSRF_PROTECTION=on`, 24 of 24 checks passed: 422 for the metadata IP, private IP, and `0x7f.1`; DOWN `ssrf_blocked` for names on internal addresses and on `127.0.0.1`, for redirects to IP, names, metadata, and loopback, for TCP to an internal name, and for a DNS check on an internal name (without address, resolver `system`); DNS rebinding: 5 UP, 5 `ssrf_blocked`, no hit on the internal target; webhook to an internal IP 422, to an internal name saved, test send fails. The internal target received no hit at all. Counter-check with `SSRF_PROTECTION=off`: 22 of 22 passed, internal targets reachable, `0x7f.1` still 422.
 
-Befund aus dem Lauf, behoben: Die Meldung beim abgelehnten Webhook lautete `invalid web*** URL`, weil die Maskierung auch das feste Präfix traf (Pfadteil `hook`).
+Finding from the run, fixed: the message for the rejected webhook read `invalid web*** URL`, because the masking also hit the fixed prefix (path part `hook`).

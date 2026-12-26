@@ -1,144 +1,144 @@
-# Release: Ablauf, Prüfung und Fehlerfälle
+# Release: process, checks, and failure cases
 
-Dieses Runbook beschreibt, wie ein Release von Pulsequorum entsteht (ADR 0040, Änderung vom 2026-11-20). Es richtet sich an den Projektinhaber, der Releases auslöst und veröffentlicht.
+This runbook describes how a Pulsequorum release is created (ADR 0040, change of 2026-11-20). It is aimed at the project owner, who triggers and publishes releases.
 
-## Überblick
+## Overview
 
-1. Der Projektinhaber startet `make release` auf einem sauberen, aktuellen `master`.
-2. Das Werkzeug prüft den Stand, berechnet die Version und zeigt den Changelog. Der Changelog öffnet sich im Editor und lässt sich überarbeiten.
-3. Das Werkzeug legt einen **annotierten, signierten Tag** an, prüft die Signatur lokal und pusht den Tag nach Rückfrage.
-4. Der Tag startet den Workflow `Release` (`.github/workflows/release.yml`). Er prüft Tag und CI erneut, führt die Sicherheitsprüfungen aus und baut einen **Draft-Release** mit Archiven, Checksummen, SBOMs und Images auf GHCR.
-5. Der Projektinhaber prüft den Draft und **veröffentlicht ihn manuell**.
+1. The project owner runs `make release` on a clean, current `master`.
+2. The tool checks the state, calculates the version, and shows the changelog. The changelog opens in the editor and can be revised.
+3. The tool creates an **annotated, signed tag**, verifies the signature locally, and pushes the tag after a confirmation prompt.
+4. The tag starts the workflow `Release` (`.github/workflows/release.yml`). It re-checks the tag and CI, runs the security checks, and builds a **draft release** with archives, checksums, SBOMs, and images on GHCR.
+5. The project owner checks the draft and **publishes it manually**.
 
-Die Tag-Nachricht ist der Changelog. Sie ist mitsigniert und wird zum Text des Releases.
+The tag message is the changelog. It is signed along with the tag and becomes the text of the release.
 
-**Warum kein Schlüssel in CI?** Der Signierschlüssel liegt nur auf dem Rechner des Projektinhabers. Es gibt kein Bot-Konto, keinen Deploy-Key und keine Signatur-Secrets. Ein Angreifer, der die CI kompromittiert, kann deshalb keinen gültigen Tag erzeugen. Der Workflow vertraut nur dem Schlüssel aus `.github/allowed_signers` auf `master`. Der manuelle Publish-Klick ist das zweite menschliche Gate.
+**Why no key in CI?** The signing key is only on the project owner's machine. There is no bot account, no deploy key, and no signing secrets. An attacker who compromises CI therefore cannot create a valid tag. The workflow trusts only the key in `.github/allowed_signers` on `master`. The manual publish click is the second human gate.
 
-## Voraussetzungen
+## Prerequisites
 
-Vor dem ersten Release prüfen:
+Check these before the first release:
 
-- **Lokale SSH-Signatur ist in git konfiguriert.** Der Signierschlüssel steht in `user.signingkey`, das Format ist SSH:
+- **Local SSH signing is configured in git.** The signing key is set in `user.signingkey`, and the format is SSH:
   ```bash
-  git config --get gpg.format        # muss "ssh" sein
-  git config --get user.signingkey   # Pfad zum öffentlichen Schlüssel
-  git config --get user.email        # Noreply-Adresse aus .github/allowed_signers
+  git config --get gpg.format        # must be "ssh"
+  git config --get user.signingkey   # path to the public key
+  git config --get user.email        # noreply address from .github/allowed_signers
   ```
-  Die Adresse in `user.email` muss zum Prinzipal in `.github/allowed_signers` passen. Sonst scheitert `git verify-tag`.
-- **`gh` ist angemeldet** und darf das Repository lesen (Check-Runs werden abgefragt):
+  The address in `user.email` must match the principal in `.github/allowed_signers`. Otherwise `git verify-tag` fails.
+- **`gh` is logged in** and may read the repository (check runs are queried):
   ```bash
   gh auth status
   ```
-- **Der Schlüssel steht in `.github/allowed_signers`.** Die Datei ist versioniert und auf `master` gültig.
-- **`master` ist sauber und aktuell.** Der Arbeitsbaum hat keine Änderungen, und `master` entspricht `origin/master`:
+- **The key is in `.github/allowed_signers`.** The file is versioned and valid on `master`.
+- **`master` is clean and current.** The working tree has no changes, and `master` matches `origin/master`:
   ```bash
   git switch master
   git status
   git fetch origin master
   ```
 
-## Release erstellen
+## Creating a release
 
-### Vorschau: `make release-dry-run`
+### Preview: `make release-dry-run`
 
 ```bash
-make release-dry-run                  # nächste Patch-Version
-make release-dry-run BUMP=minor       # nächste Minor-Version
+make release-dry-run                  # next patch version
+make release-dry-run BUMP=minor       # next minor version
 make release-dry-run RELEASE_VERSION=0.3.0-rc.1
 ```
 
-Der Befehl zeigt die nächste Version, die Zahl der Commits seit dem letzten Release und den Changelog. Er legt nichts an, pusht nichts und prüft die CI nicht. Er prüft aber Branch, Arbeitsbaum und Abgleich mit `origin/master`.
+The command shows the next version, the number of commits since the last release, and the changelog. It creates nothing, pushes nothing, and does not check CI. It does check the branch, the working tree, and the comparison with `origin/master`.
 
-### Release anlegen: `make release`
+### Create a release: `make release`
 
 ```bash
-make release BUMP=patch               # Standard: patch
+make release BUMP=patch               # default: patch
 make release BUMP=minor
-make release BUMP=major               # in 0.x nicht erlaubt, siehe Versionsregeln
-make release RELEASE_VERSION=0.3.0-rc.1       # explizite Version, hat Vorrang vor BUMP
+make release BUMP=major               # not allowed in 0.x, see version rules
+make release RELEASE_VERSION=0.3.0-rc.1       # explicit version, takes precedence over BUMP
 ```
 
-Das Werkzeug prüft in dieser Reihenfolge:
+The tool checks the following, in this order:
 
-1. Der aktuelle Branch ist `master`.
-2. Der Arbeitsbaum ist sauber.
-3. Nach `git fetch` ist der lokale `master` identisch mit `origin/master`.
-4. Die Version ist gültig. Eine explizite Version muss größer sein als die letzte.
-5. Alle Pflicht-Checks sind auf dem Commit grün: `go`, `golangci`, `web`, `licenses`, `generate`, `workflow-lint`, `secrets`, `build`. Das Werkzeug fragt sie über `gh api` ab.
+1. The current branch is `master`.
+2. The working tree is clean.
+3. After `git fetch`, the local `master` is identical to `origin/master`.
+4. The version is valid. An explicit version must be greater than the last one.
+5. All required checks on the commit are green: `go`, `golangci`, `web`, `licenses`, `generate`, `workflow-lint`, `secrets`, `build`. The tool queries them via `gh api`.
 
-Danach öffnet sich der Editor mit dem Changelog. Ein bereits vorhandener Tag führt zum Abbruch, weil git ihn ablehnt.
+Then the editor opens with the changelog. An existing tag leads to an abort, because git rejects it.
 
-**Changelog bearbeiten.** Der Editor zeigt eine Kopfzeile mit Hinweisen. Beim Speichern gilt:
+**Editing the changelog.** The editor shows a header with notes. When saving, the following applies:
 
-- Zeilen, die mit `# ` beginnen (und Zeilen, die nur `#` sind), entfallen. Die Kopfzeilen des Werkzeugs verschwinden so automatisch.
-- Überschriften wie `### Features` bleiben erhalten.
-- Ein leerer Text bricht den Vorgang ab.
-- Die erste Zeile ist der Betreff des Tags. Sie wird nicht als Release-Text verwendet. Der Titel des Releases lautet immer `Pulsequorum vX.Y.Z`.
+- Lines that begin with `# ` (and lines that consist only of `#`) are removed. The tool's header lines thus disappear automatically.
+- Headings such as `### Features` are kept.
+- An empty text aborts the process.
+- The first line is the subject of the tag. It is not used as release text. The title of the release is always `Pulsequorum vX.Y.Z`.
 
-Der Editor wird über `GIT_EDITOR`, `VISUAL` oder `EDITOR` gewählt, sonst `vi`.
+The editor is selected via `GIT_EDITOR`, `VISUAL`, or `EDITOR`; otherwise `vi`.
 
-**Tag und Push.** Nach dem Speichern legt das Werkzeug den Tag an (`git tag --sign --cleanup=verbatim`) und prüft ihn mit `git verify-tag` gegen `.github/allowed_signers`. Schlägt die Prüfung fehl, löscht das Werkzeug den lokalen Tag und bricht ab.
+**Tag and push.** After saving, the tool creates the tag (`git tag --sign --cleanup=verbatim`) and verifies it with `git verify-tag` against `.github/allowed_signers`. If the check fails, the tool deletes the local tag and aborts.
 
-**Vor dem Push fragt das Werkzeug nach:** „Push signed tag … This starts the release workflow.“ Nur `y` pusht. Jede andere Antwort lässt den Tag lokal. Später reicht `git push origin refs/tags/vX.Y.Z`.
+**Before the push, the tool asks:** "Push signed tag … This starts the release workflow." Only `y` pushes. Any other answer leaves the tag local. Later, `git push origin refs/tags/vX.Y.Z` is sufficient.
 
-## Versionsregeln
+## Version rules
 
-- SemVer im Bereich `0.x`. Solange die Major-Version 0 ist, kann alles brechen.
-- Breaking Changes erhöhen in `0.x` die **Minor**-Stelle. Alle anderen Änderungen erhöhen die Patch-Stelle.
-- `BUMP=major` ist in `0.x` abgelehnt. `1.0.0` entsteht nur mit ausdrücklicher Angabe `RELEASE_VERSION=1.0.0`.
-- Erste Version ist `v0.0.1`. Sie dient dem technischen Durchstich der Pipeline.
-- Vorabversionen tragen ein Suffix: `-rc.N`, `-alpha.N` oder `-beta.N`. Sie werden auf GitHub als Pre-Release markiert.
-- Image-Tags: `X.Y.Z` immer. `X.Y` nur ohne Suffix. `latest` erst ab `1.0.0` und nur ohne Suffix. Ein `latest` auf einer `0.x`-Version würde Nutzer unbemerkt auf Breaking Changes bringen.
+- SemVer in the `0.x` range. As long as the major version is 0, anything may break.
+- Breaking changes increase the **minor** number in `0.x`. All other changes increase the patch number.
+- `BUMP=major` is rejected in `0.x`. `1.0.0` arises only with the explicit `RELEASE_VERSION=1.0.0`.
+- The first version is `v0.0.1`. It serves the technical run-through of the pipeline.
+- Pre-release versions carry a suffix: `-rc.N`, `-alpha.N`, or `-beta.N`. They are marked as pre-release on GitHub.
+- Image tags: `X.Y.Z` always. `X.Y` only without suffix. `latest` only from `1.0.0` on, and only without suffix. A `latest` on a `0.x` version would silently move users onto breaking changes.
 
-## Was der Workflow tut
+## What the workflow does
 
-Der Workflow `Release` startet bei einem Tag `v*` oder manuell per `workflow_dispatch`. Rechte gibt es nur je Job. Ein Lauf nach dem anderen (`concurrency: release`, ohne Abbruch).
+The workflow `Release` starts on a tag `v*` or manually via `workflow_dispatch`. Permissions exist only per job. Runs execute one after another (`concurrency: release`, without cancellation).
 
-| Job | Auslöser | Aufgabe |
+| Job | Trigger | Task |
 |-----|----------|---------|
-| `verify-tag` | Tag-Push | Prüft, dass der Tag SemVer ist und annotiert. Prüft die Signatur gegen `.github/allowed_signers` von `origin/master`. Prüft, dass der getaggte Commit auf `master` liegt. Prüft, dass alle Pflicht-Checks auf dem Commit grün sind. Gibt Version, SHA und Notizen aus. |
-| `gates` | Tag-Push | `govulncheck` (gepinnt über `tools/go.mod`) und `npm audit` mit geprüfter Ausnahmeliste. Ein Befund bricht den Release ab (NFA-SEC-06). |
-| `image-scan` | Tag-Push und `workflow_dispatch` | Baut das Web-Image lokal aus `Dockerfile.web` (`linux/amd64`, wird nie gepusht) und scannt es mit Grype. Ein Fund ab `High` ohne gültige Ausnahme in `.github/image-scan-exceptions.json` bricht den Release ab (ADR 0036 6B). Die Ausnahmen folgen denselben Regeln wie bei `npm audit`: Begründung, Ablaufdatum, abgelaufene und nicht mehr gemeldete Ausnahmen schlagen fehl. Derselbe Scan läuft in CI bei jedem Pull Request. |
-| `goreleaser` | Tag-Push, nach `verify-tag`, `gates` und `image-scan` | Läuft im Environment `release`. Checkt exakt den geprüften Commit aus. Baut mit GoReleaser einen **Draft** (Archive, SBOMs, Multi-Arch-Images auf GHCR; arm64 für das Web-Image per QEMU, weil es Alpine-Updates einspielt). Signiert `checksums.txt` und die Images mit cosign keyless. Erzeugt Build-Provenance. Prüft Checksummen, Signaturen und Attestation und schreibt einen Link auf den Draft in die Step Summary. |
-| `snapshot` | nur `workflow_dispatch`, nach `image-scan` | Probelauf: `goreleaser release --snapshot --skip=publish,sign`. Veröffentlicht nichts. Die Artefakte liegen 7 Tage als Workflow-Artefakt `snapshot-dist`. |
+| `verify-tag` | tag push | Checks that the tag is SemVer and annotated. Checks the signature against `.github/allowed_signers` from `origin/master`. Checks that the tagged commit is on `master`. Checks that all required checks are green on the commit. Outputs version, SHA, and notes. |
+| `gates` | tag push | `govulncheck` (pinned via `tools/go.mod`) and `npm audit` with a checked exception list. A finding aborts the release (NFA-SEC-06). |
+| `image-scan` | tag push and `workflow_dispatch` | Builds the web image locally from `Dockerfile.web` (`linux/amd64`, never pushed) and scans it with Grype. A finding of `High` or above without a valid exception in `.github/image-scan-exceptions.json` aborts the release (ADR 0036 6B). The exceptions follow the same rules as for `npm audit`: justification, expiry date; expired exceptions and exceptions that are no longer reported fail. The same scan runs in CI for every pull request. |
+| `goreleaser` | tag push, after `verify-tag`, `gates`, and `image-scan` | Runs in the environment `release`. Checks out exactly the verified commit. Builds a **draft** with GoReleaser (archives, SBOMs, multi-arch images on GHCR; arm64 for the web image via QEMU, because it applies Alpine updates). Signs `checksums.txt` and the images with cosign keyless. Creates build provenance. Verifies checksums, signatures, and attestation, and writes a link to the draft into the step summary. |
+| `snapshot` | only `workflow_dispatch`, after `image-scan` | Trial run: `goreleaser release --snapshot --skip=publish,sign`. Publishes nothing. The artifacts are kept for 7 days as workflow artifact `snapshot-dist`. |
 
-Der Probelauf eignet sich, um Build und Konfiguration ohne Tag zu testen. Er verändert keinen Release.
+The trial run is suitable for testing the build and configuration without a tag. It changes no release.
 
-## Draft prüfen und veröffentlichen
+## Checking and publishing the draft
 
-1. Im Step Summary des Laufs den Link auf den Draft öffnen, oder unter **Releases** den Draft suchen.
-2. Prüfen:
-   - Titel `Pulsequorum vX.Y.Z` und Notizen. Die Notizen stammen aus der signierten Tag-Nachricht.
-   - Archive für Linux und macOS (amd64, arm64), `checksums.txt`, `checksums.txt.sigstore.json` und die SBOMs.
-   - Die Kennzeichnung als Pre-Release passt zum Suffix.
-   - Im Step Summary stehen die Digests der drei Images (`pulsequorum`, `pulsequorum-probe`, `pulsequorum-web`).
-3. Den Draft mit **Publish release** veröffentlichen.
+1. Open the link to the draft in the step summary of the run, or search for the draft under **Releases**.
+2. Check:
+   - Title `Pulsequorum vX.Y.Z` and notes. The notes come from the signed tag message.
+   - Archives for Linux and macOS (amd64, arm64), `checksums.txt`, `checksums.txt.sigstore.json`, and the SBOMs.
+   - The pre-release marking matches the suffix.
+   - The step summary shows the digests of the three images (`pulsequorum`, `pulsequorum-probe`, `pulsequorum-web`).
+3. Publish the draft with **Publish release**.
 
-Mit dem Veröffentlichen werden Tag und Assets **unveränderlich** (Immutable Releases). GitHub erzeugt die Release-Attestation. Danach ist ein Fehler im Tag oder in einem Asset nicht mehr korrigierbar. Siehe „Fehlerfälle“.
+With publication, the tag and assets become **immutable** (immutable releases). GitHub creates the release attestation. After that, an error in the tag or in an asset can no longer be corrected. See "Failure cases".
 
-### Release-Notizen nachträglich ändern
+### Changing the release notes afterward
 
-Titel und Notizen lassen sich auch nach dem Veröffentlichen über **Edit** am Release ändern. Tag und Assets bleiben unverändert. Die signierte Tag-Nachricht bleibt dagegen so, wie sie beim Anlegen war. Ein Release-Text, der von der Tag-Nachricht abweicht, ist also zulässig. Die Tag-Nachricht ist der maßgebliche, signierte Text.
+The title and notes can still be changed after publication via **Edit** on the release. The tag and assets remain unchanged. The signed tag message, however, stays as it was when created. A release text that differs from the tag message is therefore permissible. The tag message is the authoritative, signed text.
 
-## Artefakte prüfen
+## Checking the artifacts
 
-Alle Befehle ersetzen `X.Y.Z` durch die Version ohne `v` (Images) und `vX.Y.Z` durch den Tag. Das Repository ist `Joinsider/pulsequorum`.
+All commands replace `X.Y.Z` with the version without `v` (for images), and `vX.Y.Z` with the tag. The repository is `Joinsider/pulsequorum`.
 
-**1. Tag-Signatur** (im Repository-Verzeichnis):
+**1. Tag signature** (in the repository directory):
 
 ```bash
 git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag vX.Y.Z
 ```
 
-**2. Checksummen** (Archive, `checksums.txt` und `checksums.txt.sigstore.json` in ein leeres Verzeichnis laden, z.B. mit `gh release download vX.Y.Z --repo Joinsider/pulsequorum`):
+**2. Checksums** (load the archives, `checksums.txt`, and `checksums.txt.sigstore.json` into an empty directory, e.g. with `gh release download vX.Y.Z --repo Joinsider/pulsequorum`):
 
 ```bash
 sha256sum -c checksums.txt
 ```
 
-Liegen nur einzelne Archive vor, `sha256sum --ignore-missing -c checksums.txt` verwenden. Auf macOS ohne GNU-Tools: `shasum -a 256 -c checksums.txt`.
+If only individual archives are present, use `sha256sum --ignore-missing -c checksums.txt`. On macOS without GNU tools: `shasum -a 256 -c checksums.txt`.
 
-**3. Signatur der Checksummen:**
+**3. Signature of the checksums:**
 
 ```bash
 cosign verify-blob --bundle checksums.txt.sigstore.json \
@@ -147,7 +147,7 @@ cosign verify-blob --bundle checksums.txt.sigstore.json \
   checksums.txt
 ```
 
-**4. Signatur der Images** (Hauptimage und Probe-Image, ADR 0043):
+**4. Signature of the images** (main image and probe image, ADR 0043):
 
 ```bash
 cosign verify \
@@ -161,85 +161,83 @@ cosign verify \
   ghcr.io/joinsider/pulsequorum-probe:X.Y.Z
 ```
 
-**5. Herkunftsnachweis der Images:**
+**5. Provenance of the images:**
 
 ```bash
 gh attestation verify oci://ghcr.io/joinsider/pulsequorum:X.Y.Z --repo Joinsider/pulsequorum
 gh attestation verify oci://ghcr.io/joinsider/pulsequorum-probe:X.Y.Z --repo Joinsider/pulsequorum
 ```
 
-**6. Release-Attestation von GitHub** (nur für veröffentlichte Releases):
+**6. GitHub release attestation** (only for published releases):
 
 ```bash
 gh release verify vX.Y.Z
 ```
 
-Schlagen die Prüfungen 3 bis 5 fehl, den Release nicht weitergeben. Ursache klären, bevor ein Nutzer das Image einsetzt.
+If checks 3 to 5 fail, do not pass the release on. Determine the cause before any user deploys the image.
 
-## Fehlerfälle
+## Failure cases
 
-**Tag wird abgelehnt (lokal oder beim Push).**
-- Schlägt `verify-tag` lokal fehl, entfernt das Werkzeug den Tag selbst. Ist der Tag noch lokal vorhanden, löschen: `git tag -d vX.Y.Z`.
-- Lehnt der Server den Push ab (Ruleset), bleibt der Tag lokal. Ursache klären und den Tag danach löschen: `git tag -d vX.Y.Z`. Der Tag war dann nie auf dem Server.
+**Tag is rejected (locally or on push).**
+- If `verify-tag` fails locally, the tool removes the tag itself. If the tag is still present locally, delete it: `git tag -d vX.Y.Z`.
+- If the server rejects the push (ruleset), the tag stays local. Determine the cause and then delete the tag: `git tag -d vX.Y.Z`. The tag was then never on the server.
 
-**Tag ist auf dem Server, Workflow scheitert vor dem Publish.**
-- Remote-Tags lassen sich nicht löschen. Das Ruleset sperrt Löschungen, und Immutable Releases sperren den Tag-Namen.
-- Ursache beheben, auf `master` committen (über PR) und mit der **nächsten Patch-Version** neu auslösen. Beispiel: `v0.0.1` schlägt fehl, dann `v0.0.2`.
+**Tag is on the server, workflow fails before the publish.**
+- Remote tags cannot be deleted. The ruleset blocks deletions, and immutable releases lock the tag name.
+- Fix the cause, commit to `master` (via PR), and trigger again with the **next patch version**. Example: `v0.0.1` fails, then `v0.0.2`.
 
-**Fehler nach dem Publish.**
-- Tag und Assets sind dauerhaft fest. Den Fehler heilt nur eine neue Patch-Version. Notizen lassen sich trotzdem korrigieren.
+**Failure after the publish.**
+- Tag and assets are permanently fixed. Only a new patch version fixes the error. The notes can still be corrected.
 
-**Fehlerhafte Version zurückziehen.**
+**Withdrawing a faulty version.**
 
-Ein veröffentlichter Release wird nicht gelöscht, sondern ersetzt und sichtbar markiert. Wer die Version schon gezogen hat, behält sie ohnehin, und Mirrors sowie der Go-Modul-Proxy halten eine Kopie. Ein gelöschter Immutable Release sperrt außerdem den Tag-Namen dauerhaft.
+A published release is not deleted but replaced and visibly marked. Anyone who has already pulled the version keeps it anyway, and mirrors as well as the Go module proxy keep a copy. A deleted immutable release also permanently locks the tag name.
 
-1. **Nachfolger veröffentlichen:** Fehler über PR auf `master` beheben und mit `make release` die nächste Patch-Version erzeugen.
-2. **Fehlerhafte Version markieren:** Am alten Release über **Edit** ganz oben einfügen: `> ⚠️ Nicht verwenden: <kurzer Grund>. Bitte vX.Y.Z+1 verwenden.` Titel und Notizen bleiben auch nach dem Veröffentlichen editierbar.
-3. **Image entfernen, falls nötig:** Im GHCR-Paket `pulsequorum` die Version `X.Y.Z` löschen, damit sie niemand neu zieht. Bei schweren Fehlern auch die Tags `X.Y` prüfen, die nach dem Nachfolger wieder auf eine gute Version zeigen. `latest` gibt es in `0.x` nicht.
-4. **Go-Modul zurückziehen:** In `go.mod` des Nachfolgers eine `retract`-Direktive aufnehmen, dann warnt `go get` vor der Version:
+1. **Publish a successor:** fix the error via PR on `master` and create the next patch version with `make release`.
+2. **Mark the faulty version:** on the old release, use **Edit** to insert at the very top: `> ⚠️ Do not use: <short reason>. Please use vX.Y.Z+1.` The title and notes remain editable even after publication.
+3. **Remove the image if necessary:** in the GHCR package `pulsequorum`, delete version `X.Y.Z` so that no one pulls it again. For severe errors, also check the tags `X.Y`, which after the successor point again to a good version. `latest` does not exist in `0.x`.
+4. **Retract the Go module:** add a `retract` directive to `go.mod` of the successor; then `go get` warns about the version:
 
    ```
-   retract v0.0.3 // Kurzer Grund, siehe Release-Notizen
+   retract v0.0.3 // short reason, see release notes
    ```
 
-5. **Sicherheitslücke:** Zusätzlich ein GitHub Security Advisory anlegen (**Security → Advisories**) und die betroffenen sowie die behobene Version nennen.
+5. **Security vulnerability:** additionally create a GitHub security advisory (**Security → Advisories**) and name the affected and the fixed version.
 
-**Draft wird verworfen.**
-- Die Images liegen bereits in GHCR, sind aber nicht freigegeben. Sie bleiben stehen und müssen von Hand gelöscht werden: GHCR-Paket `pulsequorum` öffnen und die Version entfernen.
-- Der Tag bleibt bestehen. Der saubere Weg ist eine neue Patch-Version. `latest` ist davon in `0.x` nicht betroffen.
+**Draft is discarded.**
+- The images are already in GHCR, but not released. They remain and must be deleted by hand: open the GHCR package `pulsequorum` and remove the version.
+- The tag remains. The clean route is a new patch version. `latest` is not affected in `0.x`.
 
-**CI-Checks sind nicht grün.**
-- `make release` bricht ab und nennt die fehlenden Checks. Erst die CI reparieren, dann erneut starten.
-- Das Flag `-skip-ci-check` des Werkzeugs umgeht die Prüfung. Es ist nicht mit einem Make-Ziel verknüpft und nur bei sicher grüner CI zu verwenden. `verify-tag` prüft die CI im Workflow trotzdem. Ein Release mit roter CI scheitert dort nach dem Push.
+**CI checks are not green.**
+- `make release` aborts and names the missing checks. Repair CI first, then start again.
+- The tool's flag `-skip-ci-check` bypasses the check. It is not linked to a make target and may be used only when CI is certainly green. `verify-tag` still checks CI in the workflow. A release with red CI fails there after the push.
 
-## Schlüsselwechsel
+## Key change
 
-Ein neuer Signierschlüssel kommt **vor dem nächsten Release** in `.github/allowed_signers`. Ablauf:
+A new signing key must be in `.github/allowed_signers` **before the next release**. Procedure:
 
-1. Neuen Ed25519-Schlüssel erzeugen und lokal als `user.signingkey` eintragen.
-2. Einen PR mit der neuen Zeile in `.github/allowed_signers` öffnen. Der Prinzipal bleibt die Noreply-Adresse. Die Commits des PRs sind signiert.
-3. Den PR über die CI mergen. Erst danach zählt der Schlüssel auf `master`, denn Workflow und Werkzeug lesen die Datei von dort.
-4. Den nächsten Release mit dem neuen Schlüssel auslösen.
+1. Create a new Ed25519 key and enter it locally as `user.signingkey`.
+2. Open a PR with the new line in `.github/allowed_signers`. The principal remains the noreply address. The commits of the PR are signed.
+3. Merge the PR via CI. Only then does the key count on `master`, because the workflow and the tool read the file from there.
+4. Trigger the next release with the new key.
 
-Der alte Schlüssel bleibt in der Datei, solange er nicht kompromittiert ist, damit ältere Tags prüfbar bleiben. Älteres Prüfen gelingt auch über die Datei aus dem Commit des Tags:
-`git show <commit>:.github/allowed_signers`.
-Bei Verdacht auf Kompromittierung sofort per PR entfernen und die betroffenen Tags prüfen.
+The old key stays in the file, as long as it is not compromised, so that older tags remain verifiable. Older verification also works via the file from the commit of the tag: `git show <commit>:.github/allowed_signers`. If compromise is suspected, remove the key immediately via PR and check the affected tags.
 
-## Falsch-positive Secret-Funde
+## False-positive secret findings
 
-Der Job `secrets` (gitleaks) meldet manchmal Treffer, die keine Geheimnisse sind. Die Ausnahmen stehen in `.gitleaksignore`, eine Zeile je Fund:
+The job `secrets` (gitleaks) sometimes reports matches that are not secrets. The exceptions are in `.gitleaksignore`, one line per finding:
 
 ```text
-# Begründung, warum es kein Geheimnis ist.
-<commit>:<datei>:<regel>:<zeile>
+# Justification why it is not a secret.
+<commit>:<file>:<rule>:<line>
 ```
 
-Vorgehen:
+Procedure:
 
-1. Den Fund prüfen. Ein echtes Geheimnis hat Vorrang: zuerst widerrufen und rotieren, dann die Ausnahme (wenn überhaupt) setzen.
-2. Die Begründung als Kommentar über die Zeile schreiben.
-3. Die Ausnahme per PR eintragen und den PR prüfen. Eine Ausnahme ohne Begründung ist nicht zulässig.
+1. Check the finding. A real secret takes priority: first revoke and rotate it, then set the exception (if at all).
+2. Write the justification as a comment above the line.
+3. Enter the exception via PR and review the PR. An exception without justification is not permitted.
 
-Der Eintrag bindet an Commit, Datei, Regel und Zeile. Ändert sich die Zeile, greift die Ausnahme nicht mehr.
+The entry binds to commit, file, rule, and line. If the line changes, the exception no longer applies.
 
-Bestehende Einträge: Die eingebettete OpenAPI-Datei in `internal/api/gen/api.gen.go` und das feste Passwort des Acceptance-Test-Clusters AS-01 in `test/acceptance/as01/main_test.go`.
+Existing entries: the embedded OpenAPI file in `internal/api/gen/api.gen.go` and the fixed password of the acceptance test cluster AS-01 in `test/acceptance/as01/main_test.go`.

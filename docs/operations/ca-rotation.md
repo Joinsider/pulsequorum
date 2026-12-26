@@ -1,264 +1,264 @@
-# CA-Rotation: Regulär und im Notfall
+# CA rotation: regular and emergency
 
-Dieses Runbook beschreibt, wie die Cluster-CA ohne Neustart gegen eine neue CA getauscht wird (FA-PKI-05, ADR 0039). Die Befehle laufen unter `pulsequorum admin ca`. Sie brauchen einen laufenden Node, der die Anfrage an den Leader weiterreicht. Im Compose-Betrieb wie in [recovery.md](recovery.md): `docker compose exec <dienst> /pulsequorum admin ca …`. In den Beispielen unten steht verkürzt `pulsequorum admin ca …`.
+This runbook describes how the cluster CA is exchanged for a new CA without a restart (FA-PKI-05, ADR 0039). The commands run under `pulsequorum admin ca`. They require a running node that forwards the request to the leader. In Compose operation, as in [recovery.md](recovery.md): `docker compose exec <service> /pulsequorum admin ca …`. The examples below shorten this to `pulsequorum admin ca …`.
 
-| Befehl | Wirkung |
-|--------|---------|
-| `admin ca status [--json]` | Phase, CAs mit Fingerprint und Ablauf, Status je Node, offene Bedingungen. Auch ohne Rotation. |
-| `admin ca rotate` | Nur Vorschau. Mit `--yes` startet die Rotation (Phase 1). |
-| `admin ca rotate --manual --yes` | Startet die Rotation; die Schritte `activate` und `finish` macht der Betreiber. |
-| `admin ca rotate --emergency --yes` | Notfallrotation bei abgeflossenem CA-Schlüssel. |
-| `admin ca rotate --algorithm ml-dsa-65\|ecdsa-p256` | Verfahren der neuen CA und aller Node-Zertifikate, Standard `ml-dsa-65`. Mit jeder Art der Rotation kombinierbar (Abschnitt 1). |
-| `admin ca activate [--force]` | Phase 2: die neue CA signiert. Im Standardmodus nicht nötig. |
-| `admin ca finish [--force]` | Phase 3: die alte CA wird entfernt. Im Standardmodus nicht nötig. |
-| `admin ca abort` | Bricht ab und kehrt zur alten CA zurück. Keine Rückfrage. |
+| Command | Effect |
+|---------|--------|
+| `admin ca status [--json]` | Phase, CAs with fingerprint and expiry, status per node, open conditions. Also available without a rotation. |
+| `admin ca rotate` | Preview only. With `--yes`, the rotation starts (phase 1). |
+| `admin ca rotate --manual --yes` | Starts the rotation; the steps `activate` and `finish` are performed by the operator. |
+| `admin ca rotate --emergency --yes` | Emergency rotation when the CA key has leaked. |
+| `admin ca rotate --algorithm ml-dsa-65\|ecdsa-p256` | Algorithm of the new CA and all node certificates, default `ml-dsa-65`. Can be combined with every type of rotation (section 1). |
+| `admin ca activate [--force]` | Phase 2: the new CA signs. Not needed in the default mode. |
+| `admin ca finish [--force]` | Phase 3: the old CA is removed. Not needed in the default mode. |
+| `admin ca abort` | Aborts and returns to the old CA. No confirmation prompt. |
 
-`--manual` und `--emergency` schließen einander aus.
+`--manual` and `--emergency` are mutually exclusive.
 
-## 1. Wann rotieren
+## 1. When to rotate
 
-- **Regulär:** Die Cluster-CA ist 10 Jahre gültig. Der Systemalert zur CA-Ablaufzeit meldet 30, 7 und 1 Tag vor dem Ablauf. Die Rotation braucht Vorlauf. Sie sollte nicht erst bei der letzten Warnung beginnen.
-- **Notfall:** Der CA-Schlüssel ist abgeflossen, etwa mit einer Kopie von `DATA_DIR` (Volume-Snapshot) samt Master-Key. Dann muss die alte CA sofort das Vertrauen verlieren. Dafür gibt es `--emergency` (Abschnitt 7).
+- **Regular:** The cluster CA is valid for 10 years. The system alert for the CA expiry time reports 30, 7, and 1 days before expiry. A rotation requires lead time. It should not begin only at the last warning.
+- **Emergency:** The CA key has leaked, for example through a copy of `DATA_DIR` (volume snapshot) including the master key. In that case, the old CA must lose trust immediately. For this there is `--emergency` (section 7).
 
-- **Verfahren wechseln:** Neue Cluster nutzen ML-DSA-65, das auch Quantencomputern standhält (ADR 0048). Ein Cluster mit ECDSA P-256 wechselt mit einer normalen Rotation. Zurück geht es mit `--algorithm ecdsa-p256`, etwa wenn in ML-DSA oder seiner Implementierung eine Schwäche bekannt wird.
+- **Changing the algorithm:** New clusters use ML-DSA-65, which withstands quantum computers (ADR 0048). A cluster with ECDSA P-256 switches with a normal rotation. To go back, use `--algorithm ecdsa-p256`, for example if a weakness in ML-DSA or its implementation becomes known.
 
-**Achtung:** `rotate` ohne `--algorithm` erzeugt immer eine CA mit ML-DSA-65, auch wenn die aktive CA ECDSA nutzt. Die Vorschau und `admin ca status` nennen das Verfahren. Ältere OpenSSL-Versionen können ML-DSA-Zertifikate nicht anzeigen; `admin ca status` zeigt alles Nötige.
+**Caution:** `rotate` without `--algorithm` always creates a CA with ML-DSA-65, even if the active CA uses ECDSA. The preview and `admin ca status` name the algorithm. Older OpenSSL versions cannot display ML-DSA certificates; `admin ca status` shows everything that is needed.
 
-Die Zertifikate der Nodes (90 Tage) erneuern sich automatisch. Eine CA-Rotation ist dafür nicht nötig.
+The node certificates (90 days) renew automatically. A CA rotation is not required for this.
 
-## 2. Ablauf und Dauer
+## 2. Procedure and duration
 
-Die Rotation läuft über den Raft-Zustand und wird vom Leader gesteuert. Kein Node wird neu gestartet. Die Dauer beträgt etwa 1 bis 2 Stunden. Den größten Teil macht das Warten, bis keine Verbindung mehr mit der alten CA offen sein kann (eine Stunde, siehe unten).
+The rotation runs through the Raft state and is controlled by the leader. No node is restarted. The duration is about 1 to 2 hours. Most of this is waiting until no connection can still be open with the old CA (one hour, see below).
 
-| Phase in `status` | Was passiert | Wartebedingung |
-|-------------------|--------------|----------------|
-| `1/2 trust` | Der Leader erzeugt die neue CA, Schlüssel verschlüsselt, und legt sie als `next` an. Jeder Voter nimmt sie in sein Vertrauensbündel auf (`DATA_DIR/tls/ca-bundle.pem`). Die alte CA signiert weiter. | Mindestens 2 Minuten. Danach müssen alle Voter und alle verbundenen Probes der neuen CA vertrauen. |
-| `2/2 issue` | Die neue CA wird `active` und signiert ab jetzt. Die alte bleibt als `previous` vertrauenswürdig. Unbenutzte Join-Tokens werden gelöscht. Jeder Node erneuert sein Zertifikat: der Leader sofort, Follower innerhalb von 0 bis 30 Sekunden. | Alle Voter und verbundenen Probes haben ein Zertifikat der aktiven CA. Danach mindestens 1 Stunde 0 Minuten 30 Sekunden, bis alle Verbindungen der alten CA geschlossen sind. |
-| (keine Rotation) | Die alte CA ist entfernt, mitsamt ihrem Schlüssel-Chiffrat. Nodes schließen Verbindungen, deren Gegenstelle ein Zertifikat der alten CA hat. | – |
+| Phase in `status` | What happens | Waiting condition |
+|-------------------|--------------|-------------------|
+| `1/2 trust` | The leader creates the new CA, key encrypted, and stores it as `next`. Each voter adds it to its trust bundle (`DATA_DIR/tls/ca-bundle.pem`). The old CA continues to sign. | At least 2 minutes. Afterwards, all voters and all connected probes must trust the new CA. |
+| `2/2 issue` | The new CA becomes `active` and signs from now on. The old one remains trusted as `previous`. Unused join tokens are deleted. Each node renews its certificate: the leader immediately, followers within 0 to 30 seconds. | All voters and connected probes have a certificate from the active CA. Afterwards at least 1 hour 0 minutes 30 seconds, until all connections of the old CA are closed. |
+| (no rotation) | The old CA is removed, together with its encrypted key. Nodes close connections whose peer has a certificate of the old CA. | – |
 
-- Der Leader prüft die Phasen alle 30 Sekunden. Im Notfall alle 2 Sekunden.
-- Im Standardmodus schaltet der Leader die Phasen selbst weiter, sobald die Bedingungen erfüllt sind.
-- Die Wartezeit nach `2/2 issue` zählt der Leader. Wechselt der Leader, beginnt sie neu. Das verlängert nur die Überlappung.
+- The leader checks the phases every 30 seconds. In an emergency, every 2 seconds.
+- In the default mode, the leader advances the phases itself as soon as the conditions are met.
+- The leader keeps track of the waiting time after `2/2 issue`. If the leader changes, the wait starts over. This only extends the overlap.
 
-## 3. Voraussetzungen
+## 3. Prerequisites
 
-Vor jeder Rotation prüfen:
+Check before every rotation:
 
-1. **Alle Voter auf Befehlsstufe 13.** Sonst lehnt der Befehl ab: `the cluster is being updated: a CA rotation needs all voters on the new version`. Die Befehlsstufe steht nach dem Rolling Update im Cluster (siehe [cluster.md](cluster.md#cluster-aktualisieren-rolling-update)). `status` funktioniert auch vorher. Eine CA mit ML-DSA-65 braucht Befehlsstufe 15; bis dahin geht nur `--algorithm ecdsa-p256`.
-2. **Alle Voter erreichbar und ein Leader vorhanden.** `status` zeigt je Voter `REACHABLE`.
-3. **Keine Rotation läuft.** `status` zeigt `no rotation`.
-4. **Aktuelles Backup** außerhalb des Clusters, siehe [backup.md](backup.md). Das Backup ist vor jeder Rotation Pflicht.
-5. **Probes:** Alle Probes, die in der Rotation dabei sein sollen, sind online. Eine als gesund geführte Probe ohne Sitzung blockiert (Abschnitt 9).
+1. **All voters on command level 13.** Otherwise the command is rejected: `the cluster is being updated: a CA rotation needs all voters on the new version`. The command level is in the cluster after the rolling update (see [cluster.md](cluster.md#updating-the-cluster-rolling-update)). `status` also works before that. A CA with ML-DSA-65 requires command level 15; until then only `--algorithm ecdsa-p256` is possible.
+2. **All voters reachable and a leader present.** `status` shows `REACHABLE` for each voter.
+3. **No rotation running.** `status` shows `no rotation`.
+4. **Current backup** outside the cluster, see [backup.md](backup.md). The backup is mandatory before every rotation.
+5. **Probes:** All probes that are supposed to take part in the rotation are online. A probe recorded as healthy without a session blocks (section 9).
 
-## 4. Reguläre Rotation Schritt für Schritt
+## 4. Regular rotation step by step
 
-1. Zustand prüfen:
+1. Check the state:
 
    ```bash
    pulsequorum admin ca status
    ```
 
-2. Vorschau anzeigen. Ohne `--yes` wird nichts geändert:
+2. Show the preview. Nothing is changed without `--yes`:
 
    ```bash
    pulsequorum admin ca rotate
    ```
 
-   Die Vorschau sagt, wie die Rotation abläuft, welche Nodes nicht erreichbar sind und dass offene Join-Tokens ungültig werden.
+   The preview says how the rotation proceeds, which nodes are unreachable, and that open join tokens become invalid.
 
-3. Starten:
+3. Start:
 
    ```bash
    pulsequorum admin ca rotate --yes
    ```
 
-   Danach gibt die CLI den Status aus.
+   The CLI then outputs the status.
 
-4. Beobachten, bis `no rotation` erscheint. Das dauert etwa 1 bis 2 Stunden. Zwischendurch:
+4. Observe until `no rotation` appears. This takes about 1 to 2 hours. In between:
 
    ```bash
    pulsequorum admin ca status
    ```
 
-Während der Rotation laufen Dienst und Checks normal weiter. Ein Leaderwechsel ist erlaubt; die Rotation läuft danach an derselben Stelle weiter.
+Service and checks continue to run normally during the rotation. A leader change is allowed; the rotation then continues at the same point.
 
-## 5. Manuelle Rotation
+## 5. Manual rotation
 
-Mit `--manual` wartet der Leader in jeder Phase auf einen Befehl des Betreibers. Der Ablauf:
+With `--manual`, the leader waits in each phase for a command from the operator. The procedure:
 
 ```bash
-pulsequorum admin ca rotate --manual --yes   # Phase 1 startet
-pulsequorum admin ca status                  # warten, bis das Vertrauen überall da ist
-pulsequorum admin ca activate                # Phase 2 startet
-pulsequorum admin ca status                  # warten, bis alle Nodes erneuert sind
-pulsequorum admin ca finish                  # alte CA entfernen
+pulsequorum admin ca rotate --manual --yes   # phase 1 starts
+pulsequorum admin ca status                  # wait until trust is present everywhere
+pulsequorum admin ca activate                # phase 2 starts
+pulsequorum admin ca status                  # wait until all nodes have been renewed
+pulsequorum admin ca finish                  # remove the old CA
 ```
 
-- `activate` und `finish` prüfen dieselben Bedingungen wie der Standardmodus. Sind sie nicht erfüllt, lehnt die CLI ab und nennt sie (Abschnitt 6).
-- Mit `--manual` setzt der Leader eine Abbruch-Rotation trotzdem fort, siehe Abschnitt 8.
+- `activate` and `finish` check the same conditions as the default mode. If they are not met, the CLI rejects the command and names them (section 6).
+- With `--manual`, the leader continues an aborted rotation anyway; see section 8.
 
-## 6. Fortschritt prüfen
+## 6. Checking progress
 
 ```bash
 pulsequorum admin ca status
 pulsequorum admin ca status --json
 ```
 
-Die Ausgabe enthält:
+The output contains:
 
-- **phase:** der Zustand der Rotation, mit Modus (`emergency`, `manual`) und Beginn der Phase.
-- **CA-Tabelle:** Fingerprint, Zustand (`active`, `next`, `previous`), Verfahren und Ablaufdatum je CA.
-- **Node-Tabelle:** Node-ID, Name, Rolle, `REACHABLE`, `TRUSTS NEW CA` und `CERTIFICATE FROM` (der Aussteller des Zertifikats des Nodes).
-- **waiting for:** alle offenen Bedingungen, eine Zeile je Grund.
+- **phase:** the state of the rotation, with mode (`emergency`, `manual`) and start of the phase.
+- **CA table:** fingerprint, state (`active`, `next`, `previous`), algorithm, and expiry date for each CA.
+- **Node table:** node ID, name, role, `REACHABLE`, `TRUSTS NEW CA`, and `CERTIFICATE FROM` (the issuer of the node's certificate).
+- **waiting for:** all open conditions, one line per reason.
 
-In den Logs des Leaders stehen die Meldungen `CA rotation started`, `cluster CA activated` und `cluster CA removed, CA rotation finished`. Die Erneuerung eines Nodes meldet `node certificate renewed for the active CA`.
+The leader's log contains the messages `CA rotation started`, `cluster CA activated`, and `cluster CA removed, CA rotation finished`. The renewal of a node reports `node certificate renewed for the active CA`.
 
-### Was tun, wenn die Rotation nicht weiterkommt
+### What to do if the rotation does not progress
 
-| Meldung in `waiting for` | Bedeutung | Abhilfe |
-|--------------------------|-----------|---------|
-| `voter <id> is not reachable` | Der Voter antwortet nicht. Er blockiert, bis er wieder da ist oder entfernt wird. | Node starten, Netz prüfen. Kommt er nicht zurück: Entfernen mit `DELETE /api/v1/admin/nodes/{id}` (Admin-API, Plattform-Administrator). Der Node ist danach kein Mitglied mehr und blockiert nicht. |
-| `voter <id> does not trust the new CA yet` | Der Voter hat die neue CA noch nicht. | Logs des Nodes prüfen. Ein Neustart ist erlaubt; der Node lädt Zustand und Vertrauensbündel aus dem Raft-Zustand. |
-| `voter <id> has no certificate of the active CA yet` | Der Voter hat sein Zertifikat noch nicht erneuert. | Er erneuert innerhalb von 30 Sekunden. Bleibt es stehen, Logs des Nodes auf `renewing the node certificate for the active CA failed` prüfen. |
-| `probe <id> has no session at the moment` | Eine als gesund geführte Probe ist nicht verbunden. | Probe starten, Netz prüfen. Bleibt sie weg, siehe Abschnitt 9. |
-| `probe <id> does not trust the new CA yet` oder `… has no certificate of the active CA yet` | Die verbundene Probe hat den neuen Stand noch nicht übernommen. | Warten. Verbindet sich die Probe neu, holt sie den Stand. Bleibt es stehen, Probe-Logs prüfen. |
-| `the new CA is only trusted until <Zeit>` | Mindestwartezeit der Phase 1. | Nichts tun. |
-| `connections of the old CA may be open until <Zeit>` | Wartezeit vor dem Entfernen der alten CA. | Nichts tun. |
+| Message in `waiting for` | Meaning | Remedy |
+|--------------------------|---------|--------|
+| `voter <id> is not reachable` | The voter does not respond. It blocks until it is back or removed. | Start the node, check the network. If it does not come back: remove it with `DELETE /api/v1/admin/nodes/{id}` (admin API, platform administrator). The node is then no longer a member and no longer blocks. |
+| `voter <id> does not trust the new CA yet` | The voter does not yet have the new CA. | Check the node's logs. A restart is allowed; the node loads state and trust bundle from the Raft state. |
+| `voter <id> has no certificate of the active CA yet` | The voter has not yet renewed its certificate. | It renews within 30 seconds. If it stays stuck, check the node's logs for `renewing the node certificate for the active CA failed`. |
+| `probe <id> has no session at the moment` | A probe recorded as healthy is not connected. | Start the probe, check the network. If it stays away, see section 9. |
+| `probe <id> does not trust the new CA yet` or `… has no certificate of the active CA yet` | The connected probe has not yet adopted the new state. | Wait. If the probe reconnects, it fetches the state. If it stays stuck, check the probe logs. |
+| `the new CA is only trusted until <time>` | Minimum waiting time of phase 1. | Do nothing. |
+| `connections of the old CA may be open until <time>` | Waiting time before the old CA is removed. | Do nothing. |
 
-Fehler beim Start oder Weiterschalten:
+Errors when starting or advancing:
 
-- `the CA rotation is not ready for the next phase: …` zählt die Blocker auf. Die Zeilen oben gelten.
-- `not possible at the moment, retry: …` bedeutet: kein Leader, Wechsel läuft oder Node nicht erreichbar. Nach kurzer Zeit wiederholen.
-- `not possible in this phase of the CA rotation: …` bedeutet: der Befehl passt nicht zur Phase, etwa `rotate` während einer laufenden Rotation. Mit `status` prüfen.
-- `CLUSTER_ADVERTISE is not set …`, `connect to this node at …` oder `no state in …`: der Node ist nicht gestartet oder falsch konfiguriert. Siehe [recovery.md](recovery.md) (Fehlerbilder).
+- `the CA rotation is not ready for the next phase: …` lists the blockers. The lines above apply.
+- `not possible at the moment, retry: …` means: no leader, a change is in progress, or the node is unreachable. Retry after a short time.
+- `not possible in this phase of the CA rotation: …` means: the command does not match the phase, for example `rotate` while a rotation is running. Check with `status`.
+- `CLUSTER_ADVERTISE is not set …`, `connect to this node at …`, or `no state in …`: the node is not started or is misconfigured. See [recovery.md](recovery.md) (error messages).
 
 ### `--force`
 
-`--force` bei `activate` oder `finish` übergeht alle offenen Bedingungen, auch die Wartezeiten. Der Leader protokolliert das als Warnung.
+`--force` with `activate` or `finish` overrides all open conditions, including the waiting times. The leader logs this as a warning.
 
-**Risiko:** Ein übergangener Node hat die neue CA nicht oder kein Zertifikat der aktiven CA. Nach `finish` wird er abgewiesen. Er muss dann neu beitreten (Abschnitt 10). Probes mit demselben Problem müssen ebenfalls neu beitreten.
+**Risk:** A node that was overridden does not have the new CA or no certificate of the active CA. After `finish`, it is rejected. It must then join again (section 10). Probes with the same problem must likewise join again.
 
-### Systemalert und Metriken
+### System alert and metrics
 
-- **Systemalert `ca_rotation_stalled`** (ADR 0039, Abschnitt 8): Der Leader meldet ihn, wenn eine Rotation länger als 24 Stunden in Phase 1 (`trust`), Phase 2 (`issue`) oder im Abbruch (`abort`) steht. Die Meldung nennt die Phase und die offenen Vorbedingungen, also die Nodes, die blockieren; die Abhilfe steht in der Tabelle oben. Der Alert ist keine Störung an sich, die Rotation braucht Zeit. Er zeigt, dass sie hängt. Er wird entwarnt, sobald die Rotation endet, also die alte CA entfernt ist. Die Alerts gehen an die Systemkanäle.
-- **Prometheus** (ohne Mandanten-Labels, aus dem lokalen Zustand des Nodes, ohne Netzwerkaufrufe beim Scrapen):
-    - `pulsequorum_ca_not_after_seconds{state}`: Ablaufzeitpunkt der CA in Unix-Sekunden, je Zustand `active`, `next` oder `previous`. Exportiert wird nur, was existiert. Nach dem Entfernen der alten CA verschwindet ihre Reihe.
-    - `pulsequorum_ca_rotation_phase`: 0 keine Rotation, 1 Trust, 2 Issue. Der Abbruch zählt als 2, weil dann noch zwei CAs vertraut werden und die bisher aktive CA noch entfernt werden muss.
-- Die Warnung vor dem Ablauf (`cert_expiry`, Stufen 30/7/1 Tage) bewertet nur die aktive CA. Läuft die alte oder die neue CA während der Rotation ab, folgt daraus kein Alarm.
+- **System alert `ca_rotation_stalled`** (ADR 0039, section 8): The leader reports it when a rotation has been in phase 1 (`trust`), phase 2 (`issue`), or in the abort (`abort`) for longer than 24 hours. The message names the phase and the open preconditions, that is, the nodes that block; the remedy is in the table above. The alert is not a disruption in itself; the rotation takes time. It shows that the rotation is stuck. It is cleared as soon as the rotation ends, that is, when the old CA has been removed. The alerts go to the system channels.
+- **Prometheus** (without tenant labels, from the local state of the node, without network calls during scraping):
+    - `pulsequorum_ca_not_after_seconds{state}`: expiry time of the CA in Unix seconds, for each state `active`, `next`, or `previous`. Only what exists is exported. After the old CA is removed, its series disappears.
+    - `pulsequorum_ca_rotation_phase`: 0 no rotation, 1 trust, 2 issue. Abort counts as 2, because then two CAs are still trusted and the previously active CA must still be removed.
+- The warning before expiry (`cert_expiry`, levels 30/7/1 days) only evaluates the active CA. If the old or the new CA expires during the rotation, this does not trigger an alarm.
 
-## 7. Notfallrotation
+## 7. Emergency rotation
 
-Verwenden, wenn der CA-Schlüssel abgeflossen ist und kein Voter als kompromittiert gilt. Ist ein Voter kompromittiert, zuerst Abschnitt 7a lesen.
+Use this if the CA key has leaked and no voter is considered compromised. If a voter is compromised, read section 7a first.
 
 ```bash
-pulsequorum admin ca rotate --emergency          # Vorschau
+pulsequorum admin ca rotate --emergency          # preview
 pulsequorum admin ca rotate --emergency --yes
 ```
 
-**Vorbedingungen** (der Start wird sonst abgelehnt):
+**Preconditions** (otherwise the start is rejected):
 
-- Alle Voter sind erreichbar.
-- Das aktuelle Zertifikat jedes Voters ist erfasst. Das ist seit Befehlsstufe 13 der Fall. Nach dem Rolling Update erneuert jeder Voter sein Zertifikat einmal, damit es erfasst wird. Ist ein Zertifikat nicht erfasst, lehnt der Start ab mit `these voters would be locked out: <id> has a certificate that was not recorded`. Dann einige Minuten warten und erneut versuchen.
+- All voters are reachable.
+- The current certificate of each voter is recorded. This has been the case since command level 13. After the rolling update, each voter renews its certificate once so that it is recorded. If a certificate is not recorded, the start is rejected with `these voters would be locked out: <id> has a certificate that was not recorded`. Then wait a few minutes and try again.
 
-**Was anders ist als bei der regulären Rotation:**
+**What differs from the regular rotation:**
 
-- Keine Wartezeit vor der Aktivierung, keine Wartezeit vor dem Entfernen. Die CLI nennt etwa eine Minute.
-- Probes blockieren nicht. Eine Probe, die der neuen CA nicht folgt, muss neu beitreten.
-- Ab dem Start vertrauen die Nodes der alten CA nur noch für Zertifikate, die für den jeweiligen Node erfasst sind. Wer den alten Schlüssel hat, kann damit kein neues Zertifikat einschleusen, weil er es nicht erfassen lassen kann.
-- Das Entfernen der alten CA wartet nicht eine Stunde. Die Nodes schließen die Verbindungen selbst.
-- Kein Abbruch. `admin ca abort` wird abgelehnt (`an emergency rotation cannot return to the compromised CA`).
-- Unbenutzte Join-Tokens sind gelöscht. Neue Tokens binden die neue CA.
+- No waiting time before activation, no waiting time before removal. The CLI mentions about one minute.
+- Probes do not block. A probe that does not follow the new CA must join again.
+- From the start, the nodes trust the old CA only for certificates that are recorded for the respective node. Anyone who has the old key cannot inject a new certificate with it, because they cannot have it recorded.
+- Removing the old CA does not wait one hour. The nodes close the connections themselves.
+- No abort. `admin ca abort` is rejected (`an emergency rotation cannot return to the compromised CA`).
+- Unused join tokens are deleted. New tokens bind the new CA.
 
-**Voter fehlt:** Ein nicht erreichbarer Voter blockiert die Notfallrotation. Der Start wird mit `… is not reachable` abgelehnt. Er muss vorher mit `DELETE /api/v1/admin/nodes/{id}` entfernt werden.
+**Voter missing:** An unreachable voter blocks the emergency rotation. The start is rejected with `… is not reachable`. It must be removed beforehand with `DELETE /api/v1/admin/nodes/{id}`.
 
-### 7a. Ein Voter ist kompromittiert
+### 7a. A voter is compromised
 
-Ein Angreifer mit Zugriff auf `DATA_DIR` eines Voters hat dessen KEK (Master-Key), dessen Node-Schlüssel und ein gültiges, erfasstes Zertifikat. **Eine CA-Rotation allein sperrt ihn nicht aus.** Die Reihenfolge ist deshalb:
+An attacker with access to `DATA_DIR` of a voter has its KEK (master key), its node key, and a valid, recorded certificate. **A CA rotation alone does not lock them out.** The order is therefore:
 
-1. **Den Node entfernen**, zuerst. Der Leader kann sich nicht selbst entfernen: vorher die Führung abgeben (siehe [cluster.md](cluster.md#node-entfernen)). Dann `DELETE /api/v1/admin/nodes/{id}`. Die Zertifikate des Nodes werden gesperrt und wirken spätestens nach 10 Sekunden. Sein `DATA_DIR` gilt als kompromittiert und wird nicht wiederverwendet.
-2. **Notfallrotation** (Abschnitt 7).
-3. **KEK rotieren und alle Geheimnisse ersetzen:** Kanal-URLs, OIDC-Client-Secret, JWT-Schlüssel und weitere Geheimnisse aus `state.db`. Für die KEK-Rotation gibt es im Code noch keinen Befehl (ADR 0011 nennt eine Admin-CLI als Folgearbeit). Dieser Schritt ist offen; wie er konkret geht, ist hier nicht beschrieben.
-4. **Ist unklar, welcher Node betroffen ist**, reicht die Rotation nicht. Dann einen neuen Cluster aufbauen: einen frischen Voter ohne `CLUSTER_JOIN` starten, die übrigen Nodes als neue Nodes beitreten lassen (Abschnitt 10). Daten aus einem Backup nur nach Prüfung einspielen (siehe [backup.md](backup.md)). 
+1. **Remove the node first.** The leader cannot remove itself: first hand over leadership (see [cluster.md](cluster.md#removing-a-node)). Then `DELETE /api/v1/admin/nodes/{id}`. The node's certificates are revoked and take effect within 10 seconds at the latest. Its `DATA_DIR` is considered compromised and is not reused.
+2. **Emergency rotation** (section 7).
+3. **Rotate the KEK and replace all secrets:** channel URLs, OIDC client secret, JWT keys, and other secrets from `state.db`. There is no command for KEK rotation in the code yet (ADR 0011 names an admin CLI as follow-up work). This step is open; how exactly it is done is not described here.
+4. **If it is unclear which node is affected**, the rotation is not enough. Then build a new cluster: start a fresh voter without `CLUSTER_JOIN`, and have the remaining nodes join as new nodes (section 10). Restore data from a backup only after checking it (see [backup.md](backup.md)).
 
-## 8. Abbruch
+## 8. Abort
 
 ```bash
 pulsequorum admin ca abort
 ```
 
-Der Befehl hat keine Rückfrage.
+The command has no confirmation prompt.
 
-- **Vor `activate`** (Phase `1/2 trust`): Die neue CA wird sofort entfernt. Es gibt keine Wartezeit, weil noch kein Node ein Zertifikat der neuen CA hat.
-- **Nach `activate`** (Phase `2/2 issue`): Die alte CA wird wieder aktiv. Nodes, die schon ein Zertifikat der neuen CA haben, erneuern auf die alte CA. Die neue CA bleibt vertrauenswürdig, bis alle Nodes wieder die alte CA nutzen. Dann entfernt der Leader sie automatisch, ohne Wartezeit. Die Verbindungen schließen die Nodes selbst.
-- **Grenzen:**
-    - Im Notfallmodus nicht möglich.
-    - Nach `finish` gibt es keine laufende Rotation mehr, also nichts abzubrechen. Den alten Schlüssel gibt es dann nicht mehr.
-    - Ein Abbruch startet keine neue Rotation. Dafür erneut `rotate --yes` ausführen.
-    - Ist nach `activate` ein Voter nicht erreichbar, bleibt die neue CA stehen, bis er zurückkommt oder entfernt wird. Die offenen Bedingungen stehen in `status`.
+- **Before `activate`** (phase `1/2 trust`): The new CA is removed immediately. There is no waiting time, because no node yet has a certificate of the new CA.
+- **After `activate`** (phase `2/2 issue`): The old CA becomes active again. Nodes that already have a certificate of the new CA renew to the old CA. The new CA remains trusted until all nodes use the old CA again. Then the leader removes it automatically, without a waiting time. The nodes close the connections themselves.
+- **Limits:**
+    - Not possible in emergency mode.
+    - After `finish`, there is no running rotation anymore, so there is nothing to abort. The old key then no longer exists.
+    - An abort does not start a new rotation. To do that, run `rotate --yes` again.
+    - If a voter is unreachable after `activate`, the new CA remains in place until it returns or is removed. The open conditions are shown in `status`.
 
-## 9. Probes, die offline waren
+## 9. Probes that were offline
 
-- **Probe online während der Rotation:** Sie verbindet sich neu, wenn sich der Stand ändert, und erhält das neue Vertrauensbündel und ein Zertifikat der aktiven CA.
-- **Probe offline, als ungesund markiert:** Sie blockiert nicht. Kehrt sie während der Rotation zurück, kann sie den neuen Stand übernehmen. Ist sie nach `finish` noch offline, muss sie neu beitreten.
-- **Probe offline und als gesund geführt:** Sie blockiert die reguläre Rotation, bis sie wieder verbunden ist. Der Status nennt sie.
-- **Probe nach der Rotation:** Ein Zertifikat, das die alte CA ausstellte, wird abgewiesen. Die Probe tritt neu bei: altes `DATA_DIR` leeren, neues Join-Token erzeugen, Start mit `JOIN_TOKEN_FILE` (siehe [probe.md](probe.md)).
-- Bei Notfallrotation blockieren Probes nie. Probes, die der neuen CA nicht folgen, müssen neu beitreten.
+- **Probe online during the rotation:** It reconnects when the state changes and receives the new trust bundle and a certificate of the active CA.
+- **Probe offline, marked as unhealthy:** It does not block. If it returns during the rotation, it can adopt the new state. If it is still offline after `finish`, it must join again.
+- **Probe offline and recorded as healthy:** It blocks the regular rotation until it is connected again. The status names it.
+- **Probe after the rotation:** A certificate issued by the old CA is rejected. The probe joins again: empty the old `DATA_DIR`, create a new join token, start with `JOIN_TOKEN_FILE` (see [probe.md](probe.md)).
+- During an emergency rotation, probes never block. Probes that do not follow the new CA must join again.
 
-## 10. Join-Tokens und neuer Beitritt
+## 10. Join tokens and rejoining
 
-- **Unbenutzte Join-Tokens werden bei jeder Aktivierung gelöscht**, also bei `activate` und bei einem Abbruch nach der Aktivierung. Ein Token, das vorher erzeugt wurde, funktioniert danach nicht mehr, auch wenn es noch nicht abgelaufen ist.
-- **Zwischen Aktivierung und vollständiger Erneuerung** lehnt `POST /api/v1/admin/join-tokens` mit `409 Conflict` ab: `a CA rotation is in progress; retry when all voters have a certificate of the active CA`. Nach der Meldung warten und wiederholen.
-- **Neue Tokens** pinnen die aktive CA. Sie werden erst ausgegeben, wenn alle Voter ein Zertifikat der aktiven CA haben (siehe oben).
+- **Unused join tokens are deleted on every activation**, that is, at `activate` and at an abort after activation. A token that was created earlier does not work afterwards, even if it has not yet expired.
+- **Between activation and complete renewal**, `POST /api/v1/admin/join-tokens` is rejected with `409 Conflict`: `a CA rotation is in progress; retry when all voters have a certificate of the active CA`. Wait after this message and retry.
+- **New tokens** pin the active CA. They are only issued once all voters have a certificate of the active CA (see above).
 
-**Ein Voter, der die Rotation verpasst hat** (gestoppt während der Rotation und nach `finish` zurückgekehrt) wird von den anderen Votern abgewiesen. Er tritt als neuer Node bei:
+**A voter that missed the rotation** (stopped during the rotation and returned after `finish`) is rejected by the other voters. It joins as a new node:
 
-1. Den alten Eintrag entfernen: `DELETE /api/v1/admin/nodes/{id}`.
-2. Sein Datenverzeichnis beiseitelegen (umbenennen, nicht löschen), dann ein leeres `DATA_DIR`.
-3. Neues Join-Token erzeugen, `CLUSTER_JOIN` und `JOIN_TOKEN_FILE` setzen. Wie in [cluster.md](cluster.md#voter-hinzufügen).
+1. Remove the old entry: `DELETE /api/v1/admin/nodes/{id}`.
+2. Set its data directory aside (rename, do not delete), then use an empty `DATA_DIR`.
+3. Create a new join token, set `CLUSTER_JOIN` and `JOIN_TOKEN_FILE`. As described in [cluster.md](cluster.md#adding-a-voter).
 
-## 11. Alte Snapshots und Backups
+## 11. Old snapshots and backups
 
-- **Raft:** `RemoveClusterCA` löscht die Zeile der alten CA mitsamt ihrem Schlüssel-Chiffrat. Ältere Raft-Snapshots und das Log bis zur Kompaktierung enthalten das Chiffrat weiterhin. Das ist dokumentiert und bei regulärer Rotation unkritisch, weil die alte CA kein Vertrauen mehr hat.
-- **Backups:** `admin backup` exportiert die CA nicht (siehe [backup.md](backup.md), Abschnitt 8). Ein Restore bringt die alte CA also nicht zurück.
-- **Kopien von `DATA_DIR`** von vor der Rotation enthalten die alte CA und ihr Schlüssel-Chiffrat. Nach einer Kompromittierung nicht mehr verwenden: Ein Node, der daraus startet, vertraut wieder der alten CA und wird vom Cluster abgewiesen.
+- **Raft:** `RemoveClusterCA` deletes the row of the old CA together with its encrypted key. Older Raft snapshots and the log up to compaction still contain the encrypted key. This is documented and uncritical during a regular rotation, because the old CA no longer has trust.
+- **Backups:** `admin backup` does not export the CA (see [backup.md](backup.md), section 8). A restore therefore does not bring the old CA back.
+- **Copies of `DATA_DIR`** from before the rotation contain the old CA and its encrypted key. After a compromise, do not use them anymore: a node that starts from them trusts the old CA again and is rejected by the cluster.
 
-## 12. Verwandte Dokumente
+## 12. Related documents
 
-- [recovery.md](recovery.md): Quorumverlust, Recovery-CLI, Admin-Passwort
-- [cluster.md](cluster.md): Voter hinzufügen und entfernen, Rolling Updates, Zertifikate
-- [backup.md](backup.md): Backup, Restore und die Cluster-CA
-- [probe.md](probe.md): Probe-Betrieb und erneuter Beitritt
-- ADR 0039: Entscheidung und Begründung
-- ADR 0011: Geheimnisverwaltung (KEK, DEK)
+- [recovery.md](recovery.md): loss of quorum, recovery CLI, admin password
+- [cluster.md](cluster.md): adding and removing voters, rolling updates, certificates
+- [backup.md](backup.md): backup, restore, and the cluster CA
+- [probe.md](probe.md): probe operation and rejoining
+- ADR 0039: decision and rationale
+- ADR 0011: secret management (KEK, DEK)
 
-## 13. Testprotokoll
+## 13. Test log
 
-> **NICHT AUSGEFÜHRT.** Dieses Protokoll ist eine Vorlage. Es enthält keine Ergebnisse. Erst nach einem realen Lauf gegen einen Compose-Cluster ausfüllen und das Datum und die Binary-Version eintragen.
+> **NOT EXECUTED.** This log is a template. It contains no results. Fill it in only after an actual run against a Compose cluster, and enter the date and binary version.
 
-- **Datum:** …
-- **Binary / Commit:** …
-- **Aufbau:** Compose-Cluster mit 3 Votern, `CLUSTER_ADVERTISE` mit stabilen Namen, Befehlsstufe 13, Probe online: …
-- **Lastbild:** Schreibzugriffe während der Rotation: …
+- **Date:** …
+- **Binary / commit:** …
+- **Setup:** Compose cluster with 3 voters, `CLUSTER_ADVERTISE` with stable names, command level 13, probe online: …
+- **Load profile:** Write requests during the rotation: …
 
-| Nr. | Prüfung | Erwartet | Ergebnis |
-|-----|---------|----------|----------|
-| 1 | `admin ca status` ohne Rotation | `phase: no rotation` | offen |
-| 2 | `admin ca rotate` ohne `--yes` | nur Vorschau, keine Änderung | offen |
-| 3 | `admin ca rotate --yes` | Phase `1/2 trust`, zwei CAs | offen |
-| 4 | Phase 1 → 2 nach mindestens 2 Minuten | `2/2 issue`, `activate` automatisch | offen |
-| 5 | Join-Token während Phase 2 | `409 Conflict` | offen |
-| 6 | Erneuerung aller Voter | alle `CERTIFICATE FROM` = neue CA, innerhalb 30 s | offen |
-| 7 | Ende nach Wartezeit | `no rotation`, alte CA entfernt | offen |
-| 8 | Schreibzugriffe während der Rotation | keine fehlgeschlagenen Befehle | offen |
-| 9 | Leaderwechsel in Phase 2 | Rotation läuft weiter | offen |
-| 10 | Altes Client-Zertifikat nach `finish` | abgewiesen | offen |
-| 11 | Ungebrauchtes Token vor `activate` | nach `activate` ungültig | offen |
-| 12 | `rotate --manual`, `activate`, `finish` | Schritte nur manuell | offen |
-| 13 | Abbruch in Phase 1 (`abort`) | neue CA sofort entfernt | offen |
-| 14 | Abbruch in Phase 2 (`abort`) | alte CA aktiv, neue CA nach Erneuerung entfernt | offen |
-| 15 | Voter gestoppt, `rotate` | `… is not reachable` blockiert | offen |
-| 16 | `rotate --emergency` bei gestopptem Voter | abgelehnt | offen |
-| 17 | `rotate --emergency` nach Entfernen des Voters | Rotation läuft, ohne Wartezeit | offen |
-| 18 | Probe folgt der Notfallrotation nicht | blockiert nicht, muss neu beitreten | offen |
-| 19 | `abort` nach `--emergency` | abgelehnt | offen |
-| 20 | Erneuter Beitritt eines verpassten Voters | tritt mit neuem Token bei | offen |
+| No. | Check | Expected | Result |
+|-----|-------|----------|--------|
+| 1 | `admin ca status` without a rotation | `phase: no rotation` | open |
+| 2 | `admin ca rotate` without `--yes` | preview only, no change | open |
+| 3 | `admin ca rotate --yes` | phase `1/2 trust`, two CAs | open |
+| 4 | Phase 1 → 2 after at least 2 minutes | `2/2 issue`, `activate` automatic | open |
+| 5 | Join token during phase 2 | `409 Conflict` | open |
+| 6 | Renewal of all voters | all `CERTIFICATE FROM` = new CA, within 30 s | open |
+| 7 | End after the waiting time | `no rotation`, old CA removed | open |
+| 8 | Write requests during the rotation | no failed commands | open |
+| 9 | Leader change in phase 2 | rotation continues | open |
+| 10 | Old client certificate after `finish` | rejected | open |
+| 11 | Unused token before `activate` | invalid after `activate` | open |
+| 12 | `rotate --manual`, `activate`, `finish` | steps only manual | open |
+| 13 | Abort in phase 1 (`abort`) | new CA removed immediately | open |
+| 14 | Abort in phase 2 (`abort`) | old CA active, new CA removed after renewal | open |
+| 15 | Voter stopped, `rotate` | `… is not reachable` blocks | open |
+| 16 | `rotate --emergency` with stopped voter | rejected | open |
+| 17 | `rotate --emergency` after removing the voter | rotation runs, without waiting time | open |
+| 18 | Probe does not follow the emergency rotation | does not block, must join again | open |
+| 19 | `abort` after `--emergency` | rejected | open |
+| 20 | Rejoin of a missed voter | joins with new token | open |

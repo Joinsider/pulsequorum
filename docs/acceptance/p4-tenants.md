@@ -1,16 +1,16 @@
-# Abnahme P4 – Mandanten (AP-4.6)
+# Acceptance P4 – Tenants (AP-4.6)
 
-**Stand:** 2026-11-19, gemessen auf `7d88107` (Branch `feat/AP4.6`).
+**As of:** 2026-11-19, measured on `7d88107` (branch `feat/AP4.6`).
 
-**Messumgebung:**
-- Apple M4 Pro (Notebook), Podman 6.2 rootless in einer VM mit 4 CPUs und 7,5 GB, Go 1.27.4.
-- **AS-06:** ein Voter (`bin/pulsequorum`, Modus `oidc`, Profil `zitadel`, `OIDC_TENANCY=multi`, `OIDC_AUTO_PROVISION=true`) direkt auf dem Host gegen Zitadel v4.20.3 aus `deploy/oidc-dev/zitadel`. Mandant A ist die Organisation `acme`, Mandant B `globex`; beide melden sich über ihre Maschinenbenutzer `acme-admin-bot` und `globex-admin-bot` (Rolle `tenant-admin`, Client Credentials) an.
-- **AS-07:** die Umgebung `deploy/ssrf-dev` (ein Voter im Podman-Netz, eigener DNS-Server, interner Canary, Netz `203.0.113.0/24` als „Internet“), siehe [docs/operations/ssrf.md](../operations/ssrf.md).
+**Measurement environment:**
+- Apple M4 Pro (laptop), Podman 6.2 rootless in a VM with 4 CPUs and 7.5 GB, Go 1.27.4.
+- **AS-06:** one voter (`bin/pulsequorum`, mode `oidc`, profile `zitadel`, `OIDC_TENANCY=multi`, `OIDC_AUTO_PROVISION=true`) directly on the host, against Zitadel v4.20.3 from `deploy/oidc-dev/zitadel`. Tenant A is the organization `acme`, tenant B is `globex`; both sign in via their machine users `acme-admin-bot` and `globex-admin-bot` (role `tenant-admin`, client credentials).
+- **AS-07:** the environment `deploy/ssrf-dev` (one voter in the Podman network, its own DNS server, an internal canary, network `203.0.113.0/24` as "internet"), see [docs/operations/ssrf.md](../operations/ssrf.md).
 
-**Aufruf:**
+**Invocation:**
 
 ```bash
-# AS-06 (Anleitung: test/acceptance/as06/README.md)
+# AS-06 (instructions: test/acceptance/as06/README.md)
 deploy/oidc-dev/zitadel/setup.sh
 set -a; source deploy/oidc-dev/zitadel/.generated/pulsequorum.env; set +a
 OIDC_AUTO_PROVISION=true DATA_DIR=… bin/pulsequorum &
@@ -24,31 +24,31 @@ deploy/ssrf-dev/setup.sh off && deploy/ssrf-dev/check.sh off
 deploy/ssrf-dev/down.sh
 ```
 
-## Ergebnis
+## Result
 
-| ID | Kriterium | Gemessen | Ergebnis |
-|----|-----------|----------|----------|
-| AS-06 | Zwei Mandanten über Zitadel; A versucht, Monitor von B zu lesen oder zu ändern (ID-Manipulation): 404, kein Datenleck in API und WebSocket | Treiber `test/acceptance/as06`, 2 Läufe, alle Zeilen bestanden (erster Lauf 44, zweiter mit Gegenprobe 49 Zeilen). Mit den IDs des anderen Mandanten antworten Lesen, Ändern, Löschen, Pause, Fortsetzen, Klonen und Test des Monitors, Heartbeats und Uptime, Kanal (Lesen, Ändern, Test, Löschen), Wartungsfenster (Lesen, Ändern, Löschen) und Widerruf des API-Tokens mit `404`. Incidents des fremden Monitors: `200` ohne Einträge. Massenaktion mit fremder ID: `422` (Vertrag: unbekannte ID mit Position). Keine Antwort enthält Namen, IDs oder Mandanten-ID des anderen Mandanten. Listen (Monitore, Kanäle, Wartung, Incidents, API-Tokens, Audit-Log) zeigen nur eigene Daten. Die Objekte des angegriffenen Mandanten sind danach unverändert. WebSocket: Der angreifende Mandant erhielt 3 Nachrichten zu seinem eigenen Monitor (Gegenprobe) und keine mit Daten des anderen | erfüllt |
-| AS-07 | HTTP-Monitor auf `http://169.254.169.254/` bzw. per DNS-Rebinding auf 127.0.0.1: abgelehnt bzw. DOWN mit Fehlerklasse `ssrf_blocked` | `check.sh on`: 24/24 bestanden. IP-Literal `169.254.169.254` beim Speichern `422` mit Feld `/config/url`; Name auf `127.0.0.1` und Weiterleitungen auf Metadaten-IP und `127.0.0.1:8080` DOWN `ssrf_blocked`; DNS-Rebinding (wechselnd öffentlich und intern): 10 Ergebnisse, 5 UP, 5 `ssrf_blocked`, kein Treffer am internen Canary. Gegenprobe `check.sh off`: 22/22, dieselben Ziele sind erreichbar | erfüllt (Einschränkung 2) |
-| FA-UI-05 | Admin-Bereich mit Route-Guard: Cluster, Join-Tokens, Mandanten, Systemalerts | Seiten Cluster, Mandanten, Pläne, Systemkanäle seit AP-2.x/4.2; neu das Plattform-Audit-Log `/admin/audit`. Zusätzlich für Mandanten-Admins: API-Tokens `/api-tokens`, Audit-Log `/audit`, Massenaktionen im Dashboard. Sichtprüfung im Browser (lokaler Voter, Modus `local`), siehe unten | erfüllt (Einschränkung 3) |
+| ID | Criterion | Measured | Result |
+|----|-----------|----------|--------|
+| AS-06 | Two tenants via Zitadel; A tries to read or change a monitor of B (ID manipulation): 404, no data leak in API and WebSocket | Driver `test/acceptance/as06`, 2 runs, all rows passed (first run 44, second with counter-check 49 rows). With the IDs of the other tenant, read, change, delete, pause, resume, clone, and test of the monitor, heartbeats and uptime, channel (read, change, test, delete), maintenance window (read, change, delete), and revocation of the API token all answer with `404`. Incidents of the foreign monitor: `200` without entries. Bulk action with a foreign ID: `422` (contract: unknown ID with position). No response contains names, IDs, or the tenant ID of the other tenant. Lists (monitors, channels, maintenance, incidents, API tokens, audit log) show only own data. The objects of the attacked tenant are unchanged afterward. WebSocket: the attacking tenant received 3 messages about its own monitor (counter-check) and none with data of the other | met |
+| AS-07 | HTTP monitor on `http://169.254.169.254/` or, via DNS rebinding, to 127.0.0.1: rejected, or DOWN with error class `ssrf_blocked` | `check.sh on`: 24/24 passed. IP literal `169.254.169.254` on save: `422` with field `/config/url`; name resolving to `127.0.0.1`, and redirects to the metadata IP and `127.0.0.1:8080`: DOWN `ssrf_blocked`; DNS rebinding (alternating public and internal): 10 results, 5 UP, 5 `ssrf_blocked`, no hit on the internal canary. Counter-check `check.sh off`: 22/22, the same targets are reachable | met (limitation 2) |
+| FA-UI-05 | Admin area with route guard: cluster, join tokens, tenants, system alerts | Pages cluster, tenants, plans, system channels since AP-2.x/4.2; new: the platform audit log `/admin/audit`. Additionally for tenant admins: API tokens `/api-tokens`, audit log `/audit`, bulk actions in the dashboard. Visual check in the browser (local voter, mode `local`), see below | met (limitation 3) |
 
-### Sichtprüfung der neuen Oberflächen
+### Visual check of the new interfaces
 
-Lokaler Voter im Modus `local`, vier Monitore, Browser mit 1400 × 900 Pixeln:
+Local voter in mode `local`, four monitors, browser at 1400 × 900 pixels:
 
-- **Massenaktionen:** Zwei Monitore gewählt, „Alle sichtbaren“ zeigt den Zwischenzustand. „Pause“ setzt beide auf `Paused`, Meldung „2 monitor(s) paused“, Auswahl danach leer.
-- **API-Tokens:** Dialog mit Name, Rolle und Gültigkeit. Das Geheimnis erscheint einmal mit Kopierknopf und Hinweis. Danach enthalten `localStorage`, `sessionStorage` und die URL kein `uct_`.
-- **Audit-Log:** Einträge für `monitor.create`, `monitor.pause` (beide mit derselben Request-ID) und `api_token.create`. Die Plattform-Ansicht zeigt zusätzlich die Spalte Mandant.
+- **Bulk actions:** two monitors selected; "Select all visible" shows the intermediate state. "Pause" sets both to `Paused`, message "2 monitor(s) paused", selection empty afterward.
+- **API tokens:** dialog with name, role, and validity. The secret appears once with a copy button and a notice. Afterward, `localStorage`, `sessionStorage`, and the URL contain no `uct_`.
+- **Audit log:** entries for `monitor.create`, `monitor.pause` (both with the same request ID), and `api_token.create`. The platform view additionally shows the tenant column.
 
-## Befunde und Korrekturen
+## Findings and corrections
 
-1. **Gekürzte Request-IDs waren nutzlos:** Massenaktionen tragen IDs wie `api:default:<uuid>`. Die Tabelle zeigte die ersten acht Zeichen, also für alle `api:defa`. Jetzt wird der Teil nach dem letzten Doppelpunkt gekürzt (`49c59c9`).
-2. **Gegenprobe für den Stream fehlte:** Der erste Lauf von AS-06 bestand mit 0 Nachrichten im Stream des Angreifers. Das wäre auch bei einem defekten Stream bestanden worden. Der Treiber prüft jetzt zusätzlich, dass der Angreifer Ereignisse seines eigenen Monitors erhält.
+1. **Shortened request IDs were useless:** bulk actions carry IDs like `api:default:<uuid>`. The table showed the first eight characters, i.e. `api:defa` for all. Now the part after the last colon is shortened (`49c59c9`).
+2. **Counter-check for the stream was missing:** the first run of AS-06 passed with 0 messages in the attacker's stream. It would also have passed with a broken stream. The driver now additionally checks that the attacker receives events of its own monitor.
 
-## Einschränkungen
+## Limitations
 
-1. **Massenaktion mit fremder ID antwortet 422, nicht 404.** Das entspricht dem Vertrag (`/monitors/bulk`: unbekannte ID mit Position) und verrät nichts, weil eine fremde ID wie eine nicht existierende behandelt wird. Die Antwort enthält keine Daten des anderen Mandanten.
-2. **Rebinding auf ein internes Netz, nicht auf 127.0.0.1:** Die Zone in `deploy/ssrf-dev` wechselt zwischen einer öffentlichen und einer internen Adresse (`10.99.0.10`). 127.0.0.1 ist über einen festen Namen und eine Weiterleitung geprüft (Fälle e und f4). Der Filter behandelt beide Bereiche gleich (ADR 0030).
-3. **Sichtprüfung nur im Modus `local`:** Die neuen Seiten wurden nicht mit einer OIDC-Anmeldung im Browser geprüft. Die Endpunkte dahinter sind über AS-06 mit Zitadel-Tokens abgedeckt.
-4. **Akteur der Ersteinrichtung:** Der Eintrag `user.create` der Ersteinrichtung zeigt den Akteur „Unknown“. Das ist bekannt (AP-4.4: Befehle vor Stufe 9 und beim Bootstrap) und betrifft die Abnahme nicht.
-5. **Einzelmessungen:** AS-06 lief zweimal, AS-07 je einmal mit und ohne Schutz.
+1. **Bulk action with a foreign ID answers 422, not 404.** This matches the contract (`/monitors/bulk`: unknown ID with position) and reveals nothing, because a foreign ID is treated like a nonexistent one. The response contains no data of the other tenant.
+2. **Rebinding to an internal network, not to 127.0.0.1:** the zone in `deploy/ssrf-dev` alternates between a public and an internal address (`10.99.0.10`). 127.0.0.1 is tested via a fixed name and a redirect (cases e and f4). The filter treats both ranges the same (ADR 0030).
+3. **Visual check only in mode `local`:** the new pages were not checked in the browser with an OIDC sign-in. The endpoints behind them are covered by AS-06 with Zitadel tokens.
+4. **Actor of the initial setup:** the entry `user.create` of the initial setup shows the actor "Unknown". This is known (AP-4.4: commands before level 9 and during bootstrap) and does not affect the acceptance.
+5. **Single measurements:** AS-06 ran twice; AS-07 ran once each with and without protection.

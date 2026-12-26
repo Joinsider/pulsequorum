@@ -1,12 +1,12 @@
-# API-Tokens, Audit-Log und Massenaktionen
+# API tokens, audit log and bulk actions
 
-Grundlage ist [ADR 0031](../adr/0031-api-tokens-audit-bulk-actions.md) (FA-AUTH-10, FA-DAT-01, FA-MON-06). Alle drei Funktionen gibt es erst, wenn alle Voter eine Version mit Befehlsstufe 9 haben und der Cluster diese Stufe erreicht hat. Bis dahin antwortet `POST /api/v1/api-tokens` mit 409, und Tokens werden nicht angenommen.
+This is based on [ADR 0031](../adr/0031-api-tokens-audit-bulk-actions.md) (FA-AUTH-10, FA-DAT-01, FA-MON-06). All three features only become available once all voters run a version with command level 9 and the cluster has reached that level. Until then, `POST /api/v1/api-tokens` responds with 409, and tokens are not accepted.
 
-## 1. API-Tokens
+## 1. API tokens
 
-Ein API-Token gehört einem Mandanten, nicht einer Person. Gedacht ist es für CI, Skripte und Automatisierung. Es funktioniert in jedem Auth-Modus (lokal und OIDC) und auf jedem Voter.
+An API token belongs to a tenant, not to a person. It is intended for CI, scripts, and automation. It works in every auth mode (local and OIDC) and on every voter.
 
-**Anlegen:** Ein `tenant-admin` oder `platform-admin` legt Tokens für den eigenen Mandanten an, und zwar nur interaktiv angemeldet, nie mit einem anderen Token:
+**Creating:** A `tenant-admin` or `platform-admin` creates tokens for their own tenant, and only while signed in interactively, never with another token:
 
 ```bash
 curl -X POST https://uptime.example/api/v1/api-tokens \
@@ -14,82 +14,82 @@ curl -X POST https://uptime.example/api/v1/api-tokens \
   -d '{"name":"ci","role":"tenant-editor","expiresAt":"2027-06-30T00:00:00Z"}'
 ```
 
-- **Rolle:** `tenant-viewer`, `tenant-editor` oder `tenant-admin`. `platform-admin` ist für Tokens nicht möglich.
-- **Ablauf:** Pflicht, mindestens 1 Stunde und höchstens 366 Tage ab jetzt.
-- **Name:** 1–64 Zeichen, eindeutig im Mandanten.
-- **Anzahl:** höchstens 50 Tokens je Mandant.
-- **Geheimnis:** Die Antwort enthält es unter `token` **genau einmal**, mit `Cache-Control: no-store`. Es beginnt mit `uct_`, damit Secret-Scanner (z.B. GitHub Secret Scanning mit eigenem Muster) geleakte Tokens finden. Gespeichert und über Raft verteilt wird nur der SHA-256. Ein verlorenes Geheimnis lässt sich nicht wiederherstellen: Token widerrufen und neu anlegen.
-- **Wiederholung:** Das Anlegen hat bewusst keinen `Idempotency-Key`. Eine Wiederholung legt ein zweites Token an. Bei einer Antwort 503 „Result Unknown“ daher zuerst die Liste prüfen.
+- **Role:** `tenant-viewer`, `tenant-editor`, or `tenant-admin`. `platform-admin` is not possible for tokens.
+- **Expiry:** Required, at least 1 hour and at most 366 days from now.
+- **Name:** 1–64 characters, unique within the tenant.
+- **Count:** At most 50 tokens per tenant.
+- **Secret:** The response contains it under `token` **exactly once**, with `Cache-Control: no-store`. It begins with `uct_` so that secret scanners (for example GitHub Secret Scanning with its own pattern) can find leaked tokens. Only the SHA-256 hash is stored and distributed over Raft. A lost secret cannot be recovered: revoke the token and create a new one.
+- **Repetition:** Creating a token deliberately has no `Idempotency-Key`. A repeated request creates a second token. If you get a 503 "Result Unknown" response, check the list first.
 
-**Benutzen:** `Authorization: Bearer uct_…` wie ein Access-Token.
+**Using:** `Authorization: Bearer uct_…`, just like an access token.
 
-**Was ein Token darf:** Monitore (auch Massenaktionen), Benachrichtigungskanäle, Wartungsfenster, Incidents, Uptime, Live-Stream, die Mandantenansicht `/tenant` und, mit der Rolle `tenant-admin`, das Audit-Log `/audit`. Alles andere beantwortet der Server mit 403:
+**What a token may do:** Monitors (including bulk actions), notification channels, maintenance windows, incidents, uptime, the live stream, the tenant view `/tenant` and, with the role `tenant-admin`, the audit log `/audit`. The server answers everything else with 403:
 
 - `/auth/*`, `/me`
-- Nutzerverwaltung
+- User management
 - `/api-tokens`
-- `/status-pages` (siehe [status-pages.md](status-pages.md))
-- `/admin/*`, Cluster- und Mandantenverwaltung
+- `/status-pages` (see [status-pages.md](status-pages.md))
+- `/admin/*`, cluster and tenant management
 
-Das FSM lehnt Token-Befehle an Nutzern, Mandanten und Clusterobjekten zusätzlich ab.
+The FSM additionally rejects token commands on users, tenants, and cluster objects.
 
-**Fehler:** Unbekannte, abgelaufene und widerrufene Tokens bekommen einheitlich 401 „invalid or expired API token“. Bei einem gesperrten Mandanten kommt 403.
+**Errors:** Unknown, expired, and revoked tokens uniformly receive 401 "invalid or expired API token". For a suspended tenant, the response is 403.
 
-**Widerrufen:** `DELETE /api/v1/api-tokens/{id}`. Auf dem Voter, der die Anfrage beantwortet, wirkt das sofort, auf den übrigen nach der Replikation, üblicherweise nach Millisekunden. Im Degraded-Modus ohne Quorum ist ein Widerruf nicht möglich, und alle Voter prüfen gegen den letzten bekannten Stand.
+**Revoking:** `DELETE /api/v1/api-tokens/{id}`. On the voter that answers the request, this takes effect immediately; on the other voters, it takes effect after replication, usually within milliseconds. In degraded mode without quorum, revoking is not possible, and all voters check against the last known state.
 
-**Aufräumen:** Der Leader entfernt Tokens 30 Tage nach ihrem Ablauf. Bis dahin zeigt die Liste sie als `expired`. Eine Nutzungszeit („zuletzt benutzt“) wird bewusst nicht erfasst (ADR 0031, Option 3C). Vergessene Tokens erkennt man an Ablaufdatum und Ersteller.
+**Cleanup:** The leader removes tokens 30 days after they expire. Until then, the list shows them as `expired`. The last-used time is deliberately not recorded (ADR 0031, option 3C). You can identify forgotten tokens by their expiry date and creator.
 
-## 2. Audit-Log
+## 2. Audit log
 
-Das FSM schreibt einen Eintrag im selben Schritt wie die Änderung. Der Eintrag ist damit auf allen Votern gleich und kann nicht fehlen.
+The FSM writes an entry in the same step as the change. The entry is therefore identical on all voters and cannot be missing.
 
-**Was erfasst wird:**
-- Jede angewandte Änderung durch Nutzer und Tokens: Monitore, Kanäle, Wartungsfenster, Nutzer, Tokens.
-- Verwaltungsbefehle: Mandanten, Pläne, Join-Tokens, Widerruf von Nodes und Zertifikaten, Registrierung von Nodes, Anheben der Befehlsstufe.
+**What is recorded:**
+- Every applied change by users and tokens: monitors, channels, maintenance windows, users, tokens.
+- Administrative commands: tenants, plans, join tokens, revocation of nodes and certificates, registration of nodes, raising the command level.
 
-**Was nicht erfasst wird:**
-- Betriebsbefehle: Statuswechsel, Alert-Zustellung, Node-Gesundheit, Checkpoints.
-- Logins und Logouts.
-- Abgelehnte Befehle (diese stehen im Log des Voters).
+**What is not recorded:**
+- Operational commands: status changes, alert delivery, node health, checkpoints.
+- Logins and logouts.
+- Rejected commands (these are in the voter's log).
 
-**Inhalt:** Zeit, Mandant, Akteur (Art, ID, Anzeigename zum Zeitpunkt der Aktion), Aktion (z.B. `monitor.pause`), Objekt (Art, ID) und Request-ID. Nicht gespeichert werden Konfiguration, Feldwerte, Geheimnisse und IP-Adressen. Einträge einer Massenaktion teilen sich die Request-ID.
+**Content:** Time, tenant, actor (type, ID, display name at the time of the action), action (for example `monitor.pause`), object (type, ID), and request ID. Configuration, field values, secrets, and IP addresses are not stored. Entries of one bulk action share the request ID.
 
-**Lesen:**
-- `GET /api/v1/audit` zeigt einem `tenant-admin` (auch einem Token mit dieser Rolle) den eigenen Mandanten.
-- `GET /api/v1/admin/audit` zeigt einem interaktiv angemeldeten `platform-admin` alle Mandanten. Mit `?tenant=_system` sieht er die Plattform-Aktionen: Mandanten, Pläne, Nodes, Zertifikate, Join-Tokens und Befehlsstufe stehen unter `_system`, nicht unter dem betroffenen Mandanten.
-- Filter: `from`, `to`, `action`, `objectKind`, `objectId`, `actor`. Die Liste ist neueste zuerst sortiert, `cursor` blättert weiter, `limit` erlaubt höchstens 200.
+**Reading:**
+- `GET /api/v1/audit` shows a `tenant-admin` (including a token with this role) their own tenant.
+- `GET /api/v1/admin/audit` shows an interactively signed-in `platform-admin` all tenants. With `?tenant=_system`, they see the platform actions: tenants, plans, nodes, certificates, join tokens, and command level are listed under `_system`, not under the affected tenant.
+- Filters: `from`, `to`, `action`, `objectKind`, `objectId`, `actor`. The list is sorted newest first, `cursor` pages forward, and `limit` allows at most 200.
 
-**Aufbewahrung:** `AUDIT_RETENTION`, Standard `8760h` (1 Jahr), mindestens `24h`. Der Leader löscht stündlich ältere Einträge. Wird ein Mandant gelöscht, gehen seine Einträge mit. Die Löschung selbst bleibt unter `_system` stehen.
+**Retention:** `AUDIT_RETENTION`, default `8760h` (1 year), at least `24h`. The leader deletes older entries every hour. When a tenant is deleted, its entries are deleted with it. The deletion itself remains under `_system`.
 
-**Größe:** Das Audit-Log liegt in `state.db` und damit in jedem Raft-Snapshot. Grob gerechnet: 1.000 Mandanten mit je 20 Änderungen am Tag ergeben etwa 7,3 Mio. Einträge und rund 1,5 GB im Jahr. Bei großen Installationen `AUDIT_RETENTION` verkürzen.
+**Size:** The audit log is stored in `state.db` and therefore in every Raft snapshot. Roughly: 1,000 tenants with 20 changes per day each yield about 7.3 million entries and around 1.5 GB per year. For large installations, shorten `AUDIT_RETENTION`.
 
-**Datenschutz:** Der Anzeigename des Nutzers bleibt bis zum Ende der Aufbewahrung gespeichert, auch wenn der Nutzer gelöscht wird. Das gehört ins Verzeichnis der Verarbeitungstätigkeiten. Aktionen, die vor dem Erreichen der Stufe 9 liefen (z.B. der Bootstrap und der erste Admin), stehen nicht im Log.
+**Privacy:** The user's display name remains stored until the end of the retention period, even if the user is deleted. This belongs in the record of processing activities. Actions that ran before level 9 was reached (for example the bootstrap and the first admin) are not in the log.
 
-## 3. Massenaktionen
+## 3. Bulk actions
 
-`POST /api/v1/monitors/bulk` mit `{"action": "pause|resume|delete|addTags|removeTags", "ids": [...], "tags": [...]}`:
+`POST /api/v1/monitors/bulk` with `{"action": "pause|resume|delete|addTags|removeTags", "ids": [...], "tags": [...]}`:
 
-- **Umfang:** 1 bis 500 Monitore. Erlaubt mit der Rolle `tenant-editor` oder höher, auch per Token.
-- **Alles oder nichts:** Die Aktion geht als ein Raft-Befehl raus. Hat ein anderer Client einen der Monitore inzwischen geändert, wird nichts angewandt, und die Antwort ist 409 mit der betroffenen Operation. Dann neu laden und wiederholen.
-- **Prüfung vorab:** Unbekannte IDs, doppelte IDs und mehr als 20 Tags ergeben 422 mit Feldzeiger (`/ids/N`). Die `ids` sind UUIDs; andere Werte lehnt schon die Schema-Prüfung mit 400 ab.
-- **Ohne Änderung:** Monitore, an denen sich nichts ändert (bereits pausiert, Tag schon vorhanden), fallen aus dem Befehl heraus und melden ihre aktuelle Revision.
-- **Löschen:** Die Konfiguration verschwindet sofort, Heartbeats und Rollups werden asynchron entfernt (FA-MON-07).
+- **Scope:** 1 to 500 monitors. Allowed with the role `tenant-editor` or higher, also via token.
+- **All or nothing:** The action is sent as one Raft command. If another client has changed one of the monitors in the meantime, nothing is applied, and the response is 409 with the affected operation. Then reload and retry.
+- **Validation up front:** Unknown IDs, duplicate IDs, and more than 20 tags result in 422 with a field pointer (`/ids/N`). The `ids` are UUIDs; other values are rejected with 400 by schema validation.
+- **Without change:** Monitors that would not change (already paused, tag already present) are dropped from the command and report their current revision.
+- **Deleting:** The configuration disappears immediately; heartbeats and rollups are removed asynchronously (FA-MON-07).
 
-## 4. Testprotokoll
+## 4. Test log
 
-**2026-11-18, ein lokaler Voter** (Binary von `feat/AP4.4`, `AUTH_MODE=local`, Testnutzer aus dem Setup, nur `127.0.0.1`, Skript im Scratchpad, danach gelöscht). 31 Prüfungen, alle bestanden:
+**2026-11-18, one local voter** (binary from `feat/AP4.4`, `AUTH_MODE=local`, test user from setup, only `127.0.0.1`, script in the scratchpad, deleted afterwards). 31 checks, all passed:
 
-- **Stufe:** Der neue Cluster hebt die Befehlsstufe etwa 4 s nach dem Start von 2 auf 9. In dieser Zeit antwortet `POST /api-tokens` korrekt mit 409.
-- **Anlegen:**
-  - Das Token beginnt mit `uct_`, die Antwort trägt `Cache-Control: no-store`.
-  - `platform-admin` wird mit 422 abgelehnt.
-  - Die Liste enthält weder Geheimnis noch Hash.
-  - In `state.db` steht nur ein 64-stelliger Hash, im Node-Log nur die Token-ID.
-- **Benutzen (Editor-Token):** Monitore anlegen und auflisten, Massenaktionen `pause`, `addTags` und `delete` (Ergebnis geprüft), unbekannte UUID in `ids` → 422 `/ids/1`, nichts angewandt.
-- **Grenzen:** Das Token bekommt 403 auf `/api-tokens`, `/me`, `/users`, `/admin/tenants`, `/admin/audit` und, mit Editor-Rolle, auf `/audit`.
+- **Level:** The new cluster raises the command level from 2 to 9 about 4 s after startup. During this time, `POST /api-tokens` correctly responds with 409.
+- **Creating:**
+  - The token begins with `uct_`, and the response carries `Cache-Control: no-store`.
+  - `platform-admin` is rejected with 422.
+  - The list contains neither the secret nor the hash.
+  - `state.db` contains only a 64-character hash; the node log contains only the token ID.
+- **Using (editor token):** Create and list monitors; bulk actions `pause`, `addTags`, and `delete` (result verified); unknown UUID in `ids` → 422 `/ids/1`, nothing applied.
+- **Limits:** The token gets 403 on `/api-tokens`, `/me`, `/users`, `/admin/tenants`, `/admin/audit`, and, with the editor role, on `/audit`.
 - **Audit:**
-  - Die Aktionen kommen in dieser Reihenfolge: `api_token.create` ×2, `monitor.create` ×3, `monitor.pause` ×2, `monitor.tags` ×3, `monitor.delete`.
-  - Der Akteur der Token-Aktionen ist `api_token ci`.
-  - Es steht keine Konfiguration im Log.
-  - Setup und Bootstrap liefen vor Stufe 9 und stehen erwartungsgemäß nicht darin.
-- **Widerruf:** 204, danach bekommt das Token 401. Ein erfundenes `uct_…` bekommt ebenfalls 401.
+  - The actions appear in this order: `api_token.create` ×2, `monitor.create` ×3, `monitor.pause` ×2, `monitor.tags` ×3, `monitor.delete`.
+  - The actor of the token actions is `api_token ci`.
+  - No configuration appears in the log.
+  - Setup and bootstrap ran before level 9 and, as expected, are not in the log.
+- **Revocation:** 204, after which the token gets 401. A made-up `uct_…` also gets 401.

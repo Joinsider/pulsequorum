@@ -1,89 +1,89 @@
-# Single-Node-Betrieb mit Docker Compose
+# Single-node operation with Docker Compose
 
-Dieses Dokument beschreibt die Inbetriebnahme eines einzelnen Voters mit lokalen Benutzern über [deploy/compose.single.yaml](../../deploy/compose.single.yaml) (Pflichtenheft NFA-USE-01: Inbetriebnahme in unter 5 Minuten). Die Konfiguration entspricht `internal/config/config.go`; Standardwerte und Bedeutung der Variablen stehen in der Tabelle unten.
+This document describes how to set up a single voter with local users using [deploy/compose.single.yaml](../../deploy/compose.single.yaml) (requirements specification NFA-USE-01: set up in under 5 minutes). The configuration corresponds to `internal/config/config.go`; default values and the meaning of the variables are listed in the table below.
 
-## Voraussetzungen
+## Prerequisites
 
-- Docker Compose v2 oder `podman-compose` (siehe Abschnitt Podman)
-- Ein Host mit Zugriff auf Port 8080 (TCP)
-- Für ICMP-Monitore: `net.ipv4.ping_group_range` im Container erlaubt (ist in der Compose-Datei gesetzt, siehe [icmp.md](icmp.md))
-- Ausgehender Netzwerkzugriff zu den überwachten Zielen
+- Docker Compose v2 or `podman-compose` (see the Podman section)
+- A host with access to port 8080 (TCP)
+- For ICMP monitors: `net.ipv4.ping_group_range` allowed in the container (set in the Compose file, see [icmp.md](icmp.md))
+- Outbound network access to the monitored targets
 
-## Schnellstart
+## Quick start
 
-1. Repository holen und das Image starten (Build aus dem Quellcode; ein fertiges Image gibt es unter `ghcr.io/joinsider/pulsequorum:<version>`, z. B. `:0.0`; den Tag `latest` gibt es erst ab Version 1.0.0):
+1. Get the repository and start the image (built from the source code; a prebuilt image is available at `ghcr.io/joinsider/pulsequorum:<version>`, for example `:0.0`; the tag `latest` only exists from version 1.0.0 onward):
 
    ```bash
    docker compose -f deploy/compose.single.yaml up -d --build
    ```
 
-2. Das Einmal-Setup-Token aus dem Log holen:
+2. Get the one-time setup token from the log:
 
    ```bash
    docker compose -f deploy/compose.single.yaml logs uptime | grep setup_token
    ```
 
-   Die Zeile lautet im Textformat `no user exists yet: create the first admin within 1 hour via POST /api/v1/auth/setup (or the web UI) with this one-time token` mit dem Feld `setup_token=…`. Bei `LOG_FORMAT=json` (Standard) steht dort `"setup_token":"…"`.
+   In text format, the line reads `no user exists yet: create the first admin within 1 hour via POST /api/v1/auth/setup (or the web UI) with this one-time token` with the field `setup_token=…`. With `LOG_FORMAT=json` (default), the line contains `"setup_token":"…"`.
 
-3. Im Browser `http://localhost:8080/setup` öffnen, Token, Benutzername und Passwort eingeben. Der erste Benutzer ist Plattform-Administrator. Danach ist das Token verbraucht, Setup ist nicht mehr möglich.
+3. Open `http://localhost:8080/setup` in the browser and enter the token, user name, and password. The first user is a platform administrator. After that, the token is used up and setup is no longer possible.
 
-4. Ersten Monitor anlegen (Monitor-Editor, z. B. Typ HTTP) und die Prüfung über die Testfunktion bzw. den Live-Status kontrollieren.
+4. Create the first monitor (monitor editor, for example type HTTP) and check the check with the test function or the live status.
 
-5. Benachrichtigungskanal anlegen. Der Typ `shoutrrr` nimmt eine Shoutrrr-URL entgegen, z. B. für ntfy `ntfy://ntfy.sh/<thema>` (eigener Server: `ntfy://<host>/<thema>`). Alternativ ist ein Webhook möglich. Kanal dem Monitor zuordnen; über die Kanal-Testfunktion lässt sich die Zustellung prüfen.
+5. Create a notification channel. The type `shoutrrr` takes a Shoutrrr URL, for example for ntfy `ntfy://ntfy.sh/<topic>` (own server: `ntfy://<host>/<topic>`). Alternatively, a webhook is possible. Assign the channel to the monitor; the channel test function lets you verify delivery.
 
-## Konfiguration
+## Configuration
 
-Alle Variablen werden beim Start gelesen. Ungültige Werte beenden den Start mit einer Fehlermeldung, die alle Fehler auf einmal nennt.
+All variables are read at startup. Invalid values abort startup with an error message that names all errors at once.
 
-| Variable                               | Standard                              | Bedeutung                                                                                                                                                                                                                                                             |
+| Variable                               | Default                               | Meaning                                                                                                                                                                                                                                                               |
 | -------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NODE_NAME`                            | Hostname des Containers               | Name des Knotens. In der Compose-Datei gesetzt (`vps1`).                                                                                                                                                                                                              |
-| `NODE_ROLE`                            | `voter`                               | `voter` (Raft-Teilnehmer) oder `probe` (nur Prüfungen; noch nicht implementiert).                                                                                                                                                                                     |
-| `AUTH_MODE`                            | `local`                               | Anmeldung mit lokalen Benutzern, oder `oidc` für einen externen OIDC-Anbieter (Keycloak, Authentik, Entra ID, Zitadel u. a.). Details: [oidc.md](oidc.md).                                                                                                            |
-| `OIDC_*`, `ZITADEL_PLATFORM_ORG_ID`    | leer                                  | Nur mit `AUTH_MODE=oidc` (oder dem Alias `zitadel`): Issuer, Audience, Client-IDs, Rollen-Claim, Mandantenmodus u. a. Vollständige Liste mit Standardwerten: [oidc.md](oidc.md#3-variablen).                                                                          |
-| `DATA_DIR`                             | `/data`                               | Datenverzeichnis (Volume). Das Image setzt den Wert bereits.                                                                                                                                                                                                          |
-| `HTTP_ADDR`                            | `:8080`                               | Listen-Adresse für API und Oberfläche.                                                                                                                                                                                                                                |
-| `CLUSTER_ADDR`                         | `:9443`                               | Listen-Adresse für die Cluster-Kommunikation (nur mit weiteren Votern nötig).                                                                                                                                                                                         |
-| `CLUSTER_ADVERTISE`                    | `<NODE_NAME>:<Port aus CLUSTER_ADDR>` | Unter dieser Adresse erreichen andere Knoten diesen Knoten.                                                                                                                                                                                                           |
-| `RAFT_TIMEOUT`                         | `1s`                                  | Heartbeat- und Election-Timeout von Raft; Minimum `100ms`.                                                                                                                                                                                                            |
-| `PUBLIC_URL`                           | leer                                  | Öffentliche URL, z. B. `https://mon1.example.com` (nur Schema und Host, kein Pfad). Wird auch als CORS-Ursprung erlaubt.                                                                                                                                              |
-| `CORS_ORIGINS`                         | leer                                  | Weitere Ursprünge externer Frontends, durch Komma getrennt; jeweils nur `scheme://host[:port]`.                                                                                                                                                                       |
-| `MASTER_KEY`                           | leer                                  | Master-Schlüssel (Base64) für die Verschlüsselung von Geheimnissen. Nicht zusammen mit `MASTER_KEY_FILE`.                                                                                                                                                             |
-| `MASTER_KEY_FILE`                      | leer                                  | Pfad zu einer Datei mit dem Master-Schlüssel (Base64 oder 32 Rohbytes). Empfohlen, siehe Datenhaltung.                                                                                                                                                                |
-| `ICMP_MODE`                            | `auto`                                | `auto`, `privileged`, `unprivileged` oder `off`. Details: [icmp.md](icmp.md).                                                                                                                                                                                         |
-| `SSRF_PROTECTION`                      | `auto`                                | `auto`, `on` oder `off`. `auto` ist im lokalen Modus **aus**, im Zitadel-Modus an. `on` sperrt Prüfziele und Benachrichtigungsziele in privaten Netzen. Details: [ssrf.md](ssrf.md).                                                                                  |
-| `RAW_COMPACTION`                       | `true`                                | Verdichtet Heartbeats, die älter als 48 h sind.                                                                                                                                                                                                                       |
-| `RETENTION_RAW_DAYS`                   | `30`                                  | Aufbewahrung der Rohdaten in Tagen; Minimum `3`.                                                                                                                                                                                                                      |
-| `RETENTION_HOURLY_DAYS`                | `365`                                 | Aufbewahrung der Stundenaggregate in Tagen; Minimum `1`.                                                                                                                                                                                                              |
-| `RETENTION_DAILY_DAYS`                 | `0`                                   | Aufbewahrung der Tagesaggregate in Tagen; `0` = unbegrenzt.                                                                                                                                                                                                           |
-| `AUDIT_RETENTION`                      | `8760h`                               | Aufbewahrung des Audit-Logs (Schreibende Aktionen, FA-DAT-01) als Dauer, mindestens `24h`. Der Leader entfernt ältere Einträge stündlich und abgelaufene API-Tokens 30 Tage nach ihrem Ablauf. Das Audit-Log liegt im Zustand und wächst mit der Aufbewahrung: grob 1,5 GB je Jahr bei 1.000 Mandanten mit je 20 Änderungen am Tag. Der Benutzername bleibt im Log bis zum Ablauf der Aufbewahrung gespeichert, auch nach dem Löschen des Nutzers. Details: [api-tokens.md](api-tokens.md). |
-| `AUTH_COOKIE_DOMAIN`                   | leer                                  | `Domain` des Refresh-Cookies. Leer = nur für den aufgerufenen Host. Nur bei Subdomain-Setups nötig.                                                                                                                                                                   |
-| `ALERT_MAX_ATTEMPTS`                   | `10`                                  | Zustellversuche je Alarm und Kanal, von 1 bis 100.                                                                                                                                                                                                                    |
-| `ALERT_BUNDLE_WINDOW`                  | `30s`                                 | Bündelungsfenster je Shoutrrr-Kanal: Alarme, die in diesem Fenster fällig werden, gehen als eine Nachricht raus. `0` schaltet die Bündelung aus. Webhooks werden nie gebündelt.                                                                                       |
-| `SELF_CHECK_TARGETS`                   | leer                                  | Referenzziele der Selbstprüfung des Nodes, kommagetrennt: `host:port` (TCP) oder `https://…` (HTTP-HEAD; jede Antwort zählt). Schlagen alle fehl, gilt der Node als gestört, sofern die anderen Nodes gesund sind. Empfehlung: 2 bis 3 unabhängige Ziele. Leer = aus. |
-| `SELF_HEALTH_FAIL_RATIO`               | `0.5`                                 | Anteil fehlgeschlagener Checks, ab dem ein Node als gestört gilt (Wert über 0 bis 1).                                                                                                                                                                                 |
-| `DEGRADED_AFTER`                       | `15s`                                 | Dauer ohne bekannten Leader, ab der ein Voter ohne Quorum unbestätigt alarmiert. `0` schaltet das aus.                                                                                                                                                                |
-| `LOG_LEVEL`                            | `info`                                | `debug`, `info`, `warn` oder `error`.                                                                                                                                                                                                                                 |
-| `LOG_FORMAT`                           | `json`                                | `json` oder `text`.                                                                                                                                                                                                                                                   |
-| `SHUTDOWN_TIMEOUT`                     | `10s`                                 | Wartezeit beim Herunterfahren für laufende Hintergrundarbeit.                                                                                                                                                                                                         |
-| `METRICS_ADDR`                         | leer                                  | Listen-Adresse `host:port` für Prometheus unter `/metrics`, eigener Port, nur diese Route. Leer = aus.                                                                                                                                                                |
-| `METRICS_TOKEN` / `METRICS_TOKEN_FILE` | leer                                  | Bearer-Token für `/metrics`. Nicht zusammen setzen. Ohne Token nur über das Netzwerk absichern.                                                                                                                                                                       |
+| `NODE_NAME`                            | Container hostname                    | Name of the node. Set in the Compose file (`vps1`).                                                                                                                                                                                                                   |
+| `NODE_ROLE`                            | `voter`                               | `voter` (Raft participant) or `probe` (checks only; not yet implemented).                                                                                                                                                                                             |
+| `AUTH_MODE`                            | `local`                               | Sign-in with local users, or `oidc` for an external OIDC provider (Keycloak, Authentik, Entra ID, Zitadel, among others). Details: [oidc.md](oidc.md).                                                                                                              |
+| `OIDC_*`, `ZITADEL_PLATFORM_ORG_ID`    | empty                                 | Only with `AUTH_MODE=oidc` (or the alias `zitadel`): issuer, audience, client IDs, role claim, tenant mode, among others. Complete list with default values: [oidc.md](oidc.md#3-variables).                                                                          |
+| `DATA_DIR`                             | `/data`                               | Data directory (volume). The image already sets this value.                                                                                                                                                                                                           |
+| `HTTP_ADDR`                            | `:8080`                               | Listen address for the API and the UI.                                                                                                                                                                                                                                |
+| `CLUSTER_ADDR`                         | `:9443`                               | Listen address for cluster communication (only needed with additional voters).                                                                                                                                                                                        |
+| `CLUSTER_ADVERTISE`                    | `<NODE_NAME>:<port from CLUSTER_ADDR>` | Other nodes reach this node at this address.                                                                                                                                                                                                                          |
+| `RAFT_TIMEOUT`                         | `1s`                                  | Heartbeat and election timeout of Raft; minimum `100ms`.                                                                                                                                                                                                              |
+| `PUBLIC_URL`                           | empty                                 | Public URL, for example `https://mon1.example.com` (scheme and host only, no path). Also allowed as a CORS origin.                                                                                                                                                    |
+| `CORS_ORIGINS`                         | empty                                 | Additional origins of external frontends, separated by commas; each only `scheme://host[:port]`.                                                                                                                                                                      |
+| `MASTER_KEY`                           | empty                                 | Master key (Base64) for encrypting secrets. Not together with `MASTER_KEY_FILE`.                                                                                                                                                                                      |
+| `MASTER_KEY_FILE`                      | empty                                 | Path to a file with the master key (Base64 or 32 raw bytes). Recommended, see Data storage.                                                                                                                                                                           |
+| `ICMP_MODE`                            | `auto`                                | `auto`, `privileged`, `unprivileged`, or `off`. Details: [icmp.md](icmp.md).                                                                                                                                                                                          |
+| `SSRF_PROTECTION`                      | `auto`                                | `auto`, `on`, or `off`. `auto` is **off** in local mode and on in Zitadel mode. `on` blocks check targets and notification targets in private networks. Details: [ssrf.md](ssrf.md).                                                                                  |
+| `RAW_COMPACTION`                       | `true`                                | Compacts heartbeats older than 48 h.                                                                                                                                                                                                                                  |
+| `RETENTION_RAW_DAYS`                   | `30`                                  | Retention of raw data in days; minimum `3`.                                                                                                                                                                                                                           |
+| `RETENTION_HOURLY_DAYS`                | `365`                                 | Retention of hourly aggregates in days; minimum `1`.                                                                                                                                                                                                                  |
+| `RETENTION_DAILY_DAYS`                 | `0`                                   | Retention of daily aggregates in days; `0` = unlimited.                                                                                                                                                                                                               |
+| `AUDIT_RETENTION`                      | `8760h`                               | Retention of the audit log (write actions, FA-DAT-01) as a duration, at least `24h`. The leader removes older entries hourly and expired API tokens 30 days after their expiry. The audit log lives in the state and grows with the retention: roughly 1.5 GB per year for 1,000 tenants with 20 changes per day each. The user name stays in the log until the retention expires, even after the user is deleted. Details: [api-tokens.md](api-tokens.md). |
+| `AUTH_COOKIE_DOMAIN`                   | empty                                 | `Domain` of the refresh cookie. Empty = only for the host called. Only needed for subdomain setups.                                                                                                                                                                   |
+| `ALERT_MAX_ATTEMPTS`                   | `10`                                  | Delivery attempts per alert and channel, from 1 to 100.                                                                                                                                                                                                               |
+| `ALERT_BUNDLE_WINDOW`                  | `30s`                                 | Bundling window per Shoutrrr channel: alerts that fall due within this window are sent as one message. `0` turns bundling off. Webhooks are never bundled.                                                                                                           |
+| `SELF_CHECK_TARGETS`                   | empty                                 | Reference targets for the node's self-check, comma-separated: `host:port` (TCP) or `https://…` (HTTP HEAD; any response counts). If all of them fail, the node is considered impaired, provided the other nodes are healthy. Recommendation: 2 to 3 independent targets. Empty = off. |
+| `SELF_HEALTH_FAIL_RATIO`               | `0.5`                                 | Share of failed checks from which a node is considered impaired (value above 0 up to 1).                                                                                                                                                                              |
+| `DEGRADED_AFTER`                       | `15s`                                 | Duration without a known leader after which a voter without quorum raises an unconfirmed alert. `0` turns this off.                                                                                                                                                  |
+| `LOG_LEVEL`                            | `info`                                | `debug`, `info`, `warn`, or `error`.                                                                                                                                                                                                                                  |
+| `LOG_FORMAT`                           | `json`                                | `json` or `text`.                                                                                                                                                                                                                                                     |
+| `SHUTDOWN_TIMEOUT`                     | `10s`                                 | Wait time during shutdown for ongoing background work.                                                                                                                                                                                                                |
+| `METRICS_ADDR`                         | empty                                 | Listen address `host:port` for Prometheus at `/metrics`, own port, only this route. Empty = off.                                                                                                                                                                      |
+| `METRICS_TOKEN` / `METRICS_TOKEN_FILE` | empty                                 | Bearer token for `/metrics`. Do not set both together. Without a token, secure it only via the network.                                                                                                                                                               |
 
-Die Zeitzone ist nicht relevant: Intern wird UTC verwendet, `TZ` muss nicht gesetzt werden. Wartungsfenster mit eigener Zeitzone werden unabhängig davon ausgewertet.
+The time zone does not matter: internally, UTC is used, and `TZ` does not need to be set. Maintenance windows with their own time zone are evaluated independently of this.
 
-Die Compose-Datei enthält alle wichtigen optionalen Variablen auskommentiert. Zum Aktivieren die Kommentarzeichen entfernen und `docker compose … up -d` erneut ausführen.
+The Compose file contains all important optional variables, commented out. To activate them, remove the comment characters and run `docker compose … up -d` again.
 
-## Datenhaltung
+## Data storage
 
-Alle Daten liegen im Volume `uptime-data`, das auf `/data` eingebunden ist:
+All data lives in the volume `uptime-data`, which is mounted at `/data`:
 
-- `state.db`: Zustand des Clusters (Monitore, Benutzer, Kanäle, Wartungsfenster, verschlüsselte Geheimnisse). Die Schema-Migrationen laufen beim Start automatisch.
-- `metrics.db`: Heartbeats und Verfügbarkeitsaggregate.
-- `master.key`: Master-Schlüssel, wenn weder `MASTER_KEY` noch `MASTER_KEY_FILE` gesetzt ist. Er wird beim ersten Start mit Rechten 0600 erzeugt (ADR 0011).
+- `state.db`: state of the cluster (monitors, users, channels, maintenance windows, encrypted secrets). Schema migrations run automatically at startup.
+- `metrics.db`: heartbeats and availability aggregates.
+- `master.key`: master key, if neither `MASTER_KEY` nor `MASTER_KEY_FILE` is set. It is created at first start with mode 0600 (ADR 0011).
 
-**Sicherung:** Das Volume regelmäßig sichern, `master.key` eingeschlossen. Geht der Master-Schlüssel verloren, sind die gespeicherten Geheimnisse (Kanal-URLs, Webhook-Header) nicht mehr lesbar; eine Wiederherstellung ist dann nicht möglich. Eine Sicherung ohne den dazugehörigen Schlüssel hilft für Geheimnisse daher nicht.
+**Backup:** Back up the volume regularly, including `master.key`. If the master key is lost, the stored secrets (channel URLs, webhook headers) can no longer be read; recovery is then impossible. A backup without the corresponding key therefore does not help for secrets.
 
-**Empfehlung: externer Master-Schlüssel.** Liegt der Schlüssel nicht im Volume, geben gestohlene Volume- oder Datenbank-Sicherungen allein keine Geheimnisse preis (ADR 0011, Option A). Dafür als Compose-Secret einbinden:
+**Recommendation: external master key.** If the key is not in the volume, stolen volume or database backups alone do not disclose any secrets (ADR 0011, option A). To do so, mount it as a Compose secret:
 
 ```bash
 mkdir -p secrets
@@ -91,7 +91,7 @@ openssl rand -base64 32 > secrets/master.key
 chmod 600 secrets/master.key
 ```
 
-In `deploy/compose.single.yaml` (oder einer eigenen Override-Datei) die auskommentierten Abschnitte aktivieren:
+In `deploy/compose.single.yaml` (or a separate override file), activate the commented-out sections:
 
 ```yaml
 services:
@@ -105,18 +105,18 @@ secrets:
     file: ./secrets/master.key
 ```
 
-Der Schlüssel muss außerhalb des Repositorys aufbewahrt und gesichert werden. Ein Wechsel auf einen anderen Schlüssel, nachdem Daten existieren, führt beim Start zu einem Fehler (der Fingerabdruck des Schlüssels wird im Zustand gespeichert); der bisherige Schlüssel muss dann wieder verwendet werden.
+The key must be kept and backed up outside the repository. Switching to a different key after data exists causes an error at startup (the fingerprint of the key is stored in the state); the previous key must then be used again.
 
-## Hinter einem Reverse Proxy
+## Behind a reverse proxy
 
-Für den Betrieb mit HTTPS wird ein Reverse Proxy davorgeschaltet. Dabei gilt:
+For operation with HTTPS, a reverse proxy is placed in front. In this case:
 
-- `PUBLIC_URL` auf die öffentliche Adresse setzen, z. B. `PUBLIC_URL: https://mon1.example.com`.
-- Der Port 8080 sollte dann nur lokal erreichbar sein: `"127.0.0.1:8080:8080"` in der Compose-Datei.
-- Der Refresh-Token liegt in einem Cookie mit den Attributen `HttpOnly`, `Secure` und `SameSite=Strict` (Pfad `/api/v1/auth`). Browser senden `Secure`-Cookies nur über HTTPS oder auf `localhost`. Ohne HTTPS bleibt man nach einem Neuladen der Seite nicht angemeldet.
-- Der Live-Status nutzt eine WebSocket-Verbindung unter `/api/v1/stream`. Der Proxy muss den Upgrade-Header durchreichen.
+- Set `PUBLIC_URL` to the public address, for example `PUBLIC_URL: https://mon1.example.com`.
+- Port 8080 should then only be reachable locally: `"127.0.0.1:8080:8080"` in the Compose file.
+- The refresh token is in a cookie with the attributes `HttpOnly`, `Secure`, and `SameSite=Strict` (path `/api/v1/auth`). Browsers only send `Secure` cookies over HTTPS or on `localhost`. Without HTTPS, you stay signed out after reloading the page.
+- The live status uses a WebSocket connection at `/api/v1/stream`. The proxy must pass through the upgrade header.
 
-Beispiel für Caddy (übernimmt HTTPS und WebSocket-Upgrade automatisch):
+Example for Caddy (handles HTTPS and the WebSocket upgrade automatically):
 
 ```caddyfile
 mon1.example.com {
@@ -124,7 +124,7 @@ mon1.example.com {
 }
 ```
 
-Beispiel für nginx (mit HTTPS-Konfiguration und Zertifikaten, hier nur der relevante Teil):
+Example for nginx (with HTTPS configuration and certificates; only the relevant part shown):
 
 ```nginx
 map $http_upgrade $connection_upgrade {
@@ -135,7 +135,7 @@ map $http_upgrade $connection_upgrade {
 server {
     listen 443 ssl;
     server_name mon1.example.com;
-    # ssl_certificate / ssl_certificate_key hier eintragen
+    # enter ssl_certificate / ssl_certificate_key here
 
     location / {
         proxy_pass http://127.0.0.1:8080;
@@ -149,7 +149,7 @@ server {
 }
 ```
 
-Die Anwendung wertet `X-Forwarded-*`-Header nicht aus. Die Client-IP für Drosselung ist daher die TCP-Adresse des Proxys.
+The application does not evaluate `X-Forwarded-*` headers. The client IP for throttling is therefore the TCP address of the proxy.
 
 ## Update
 
@@ -158,42 +158,42 @@ docker compose -f deploy/compose.single.yaml pull
 docker compose -f deploy/compose.single.yaml up -d --build
 ```
 
-Mit einem selbst gebauten Image entfällt `pull`; `--build` baut dann neu. Die Daten bleiben im Volume erhalten; Schema-Migrationen laufen beim Start automatisch. Vor einem Update empfiehlt sich eine Sicherung des Volumes.
+With a self-built image, `pull` is skipped; `--build` then rebuilds. The data remains in the volume; schema migrations run automatically at startup. Before an update, a backup of the volume is recommended.
 
 ## Podman
 
-`podman-compose` liest dieselbe Datei:
+`podman-compose` reads the same file:
 
 ```bash
 podman-compose -f deploy/compose.single.yaml up -d --build
 ```
 
-- Die Ports 8080 und 9443 sind im rootless-Betrieb unproblematisch. Ports unter 1024 benötigen `net.ipv4.ip_unprivileged_port_start`.
-- Podman baut standardmäßig OCI-Images, die das `HEALTHCHECK` aus dem Dockerfile verwerfen. Die Compose-Datei setzt deshalb einen eigenen `healthcheck` auf Dienstebene; er funktioniert in Docker und Podman gleich.
-- `net.ipv4.ping_group_range` setzt Podman standardmäßig auf `0 0`. Die Angabe in der Compose-Datei hebt das auf; Details und ein `podman run`-Beispiel stehen in [icmp.md](icmp.md). Ob die Einstellung im rootless-Betrieb überall greift, ist noch nicht praktisch verifiziert (AP-1.5).
+- Ports 8080 and 9443 pose no problem in rootless operation. Ports below 1024 require `net.ipv4.ip_unprivileged_port_start`.
+- By default, Podman builds OCI images, which discard the `HEALTHCHECK` from the Dockerfile. The Compose file therefore sets its own `healthcheck` at service level; it works the same in Docker and Podman.
+- Podman sets `net.ipv4.ping_group_range` to `0 0` by default. The entry in the Compose file overrides this; details and a `podman run` example are in [icmp.md](icmp.md). Whether the setting takes effect everywhere in rootless operation has not yet been verified in practice (AP-1.5).
 
-## Fehlerbehebung
+## Troubleshooting
 
-**Setup-Token abgelaufen oder ungültig.** Das Token ist eine Stunde gültig, solange noch kein Benutzer existiert. Danach ist es ungültig. Ein Neustart erzeugt ein neues Token, das im Log erscheint:
+**Setup token expired or invalid.** The token is valid for one hour as long as no user exists yet. After that, it is invalid. A restart creates a new token, which appears in the log:
 
 ```bash
 docker compose -f deploy/compose.single.yaml restart uptime
 docker compose -f deploy/compose.single.yaml logs uptime | grep setup_token
 ```
 
-**Kein Token im Log.** Es wird nur erzeugt, solange kein Benutzer existiert. Wurde der Admin bereits angelegt, ist das erwartet.
+**No token in the log.** It is only created as long as no user exists. If the admin has already been created, this is expected.
 
-**Status prüfen.** `GET /healthz` antwortet, sobald der Prozess läuft (Liveness). `GET /readyz` antwortet mit `200` erst, wenn der Knoten bereit ist, und sonst mit `503` und einem Grund:
+**Check status.** `GET /healthz` responds as soon as the process is running (liveness). `GET /readyz` responds with `200` only when the node is ready, and otherwise with `503` and a reason:
 
 ```bash
 curl -s http://localhost:8080/healthz
 curl -s -w '\n%{http_code}\n' http://localhost:8080/readyz
 ```
 
-Der Container-Healthcheck ruft denselben lokalen Liveness-Endpunkt über `/pulsequorum healthcheck` auf. Ein Status `unhealthy` deutet auf einen nicht startenden Prozess hin; die Ursache steht im Log.
+The container health check calls the same local liveness endpoint via `/pulsequorum healthcheck`. A status of `unhealthy` indicates a process that does not start; the cause is in the log.
 
-**Fehlermeldung beim Start (`invalid configuration`).** Die Meldung nennt jede ungültige Variable mit dem erwarteten Wert. Die Tabelle oben zeigt die zulässigen Werte.
+**Error message at startup (`invalid configuration`).** The message names each invalid variable with the expected value. The table above shows the permitted values.
 
-**Geheimnisse nicht mehr lesbar.** Der Master-Schlüssel passt nicht zu den gespeicherten Daten. Den ursprünglichen Schlüssel aus der Sicherung wiederherstellen (siehe Datenhaltung).
+**Secrets no longer readable.** The master key does not match the stored data. Restore the original key from the backup (see Data storage).
 
-**ICMP-Monitore melden DOWN.** Siehe [icmp.md](icmp.md), Abschnitt „Prüfen“.
+**ICMP monitors report DOWN.** See [icmp.md](icmp.md), section "Verification".

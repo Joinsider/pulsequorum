@@ -1,50 +1,50 @@
-# Öffentliche Statusseiten
+# Public status pages
 
-Grundlage ist [ADR 0046](../adr/0046-public-status-pages.md) (FA-STP-01). Eine Statusseite zeigt ohne Anmeldung, wie es ausgewählten Monitoren eines Mandanten geht. Statusseiten gibt es erst, wenn alle Voter Befehlsstufe 16 können und der Cluster diese Stufe erreicht hat.
+The basis is [ADR 0046](../adr/0046-public-status-pages.md) (FA-STP-01). A status page shows, without login, how selected monitors of a tenant are doing. Status pages are only available once all voters can run command level 16 and the cluster has reached this level.
 
-## 1. Anlegen und veröffentlichen
+## 1. Create and publish
 
-Unter **Statusseiten** legst du Titel, Adresse (Slug), Beschreibung, Sprache und Zeitzone fest. Danach fügst du Gruppen hinzu und in jeder Gruppe Monitore mit einem **öffentlichen Namen**. Eine neue Seite ist ein Entwurf und nicht erreichbar.
+Under **Status pages**, you set the title, address (slug), description, language, and time zone. Then you add groups and, within each group, monitors with a **public name**. A new page is a draft and is not reachable.
 
-| Aktion | Rolle |
+| Action | Role |
 |--------|-------|
-| Ansehen | alle Rollen des Mandanten |
-| Anlegen, ändern, löschen | `tenant-editor`, `tenant-admin` |
-| Veröffentlichen, zurückziehen | `tenant-admin` |
+| View | all roles of the tenant |
+| Create, change, delete | `tenant-editor`, `tenant-admin` |
+| Publish, withdraw | `tenant-admin` |
 
-- Ein `tenant-editor` darf auch eine **bereits veröffentlichte** Seite ändern. Die Änderung ist innerhalb von 30 Sekunden öffentlich.
-- API-Tokens haben keinen Zugriff auf die Verwaltung der Statusseiten.
-- Alle Änderungen stehen im Audit-Log.
-- Der Slug ist im ganzen Cluster eindeutig. Ist er vergeben, auch durch einen anderen Mandanten, antwortet der Server mit 409.
-- Grenzen: 20 Gruppen und 100 Einträge je Seite. Die Zahl der Seiten begrenzt der Plan des Mandanten.
+- A `tenant-editor` may also change a **page that is already published**. The change becomes public within 30 seconds.
+- API tokens have no access to managing status pages.
+- All changes appear in the audit log.
+- The slug is unique across the whole cluster. If it is taken, including by another tenant, the server answers with 409.
+- Limits: 20 groups and 100 entries per page. The number of pages is limited by the tenant's plan.
 
-## 2. Was öffentlich ist
+## 2. What is public
 
-Öffentlich sind Titel, Beschreibung, Gruppen, die öffentlichen Namen, der Zustand und sein Beginn, die Uptime für 24 Stunden, 7 und 30 Tage, ein Balken je Tag für 90 Tage sowie Beginn und Ende von Vorfällen.
+Public are the title, description, groups, the public names, the state and its start, the uptime for 24 hours, 7 and 30 days, a bar per day for 90 days, and the start and end of incidents.
 
-Nie öffentlich sind der interne Name des Monitors, Ziel, Typ, Fehlermeldung, Node-Namen, IDs und der Mandant.
+Never public are the internal name of the monitor, target, type, error message, node names, IDs, and the tenant.
 
-Ein Entwurf, eine unbekannte Adresse und die Seite eines gesperrten Mandanten liefern dieselbe 404-Antwort.
+A draft, an unknown address, and the page of a suspended tenant all return the same 404 response.
 
-## 3. Adressen
+## 3. Addresses
 
-| Adresse | Inhalt |
-|---------|--------|
-| `/status/<slug>` | fertige HTML-Seite ohne JavaScript, lädt sich jede Minute neu |
-| `/api/v1/public/status/<slug>` | dieselben Angaben als JSON |
+| Address | Content |
+|---------|---------|
+| `/status/<slug>` | finished HTML page without JavaScript, reloads every minute |
+| `/api/v1/public/status/<slug>` | the same information as JSON |
 
-Jeder Voter liefert beide Adressen aus, auch ohne Quorum. Ist sein Stand veraltet, steht ein Hinweis auf der Seite.
+Every voter serves both addresses, even without quorum. If its state is outdated, a notice appears on the page.
 
-## 4. Reverse Proxy
+## 4. Reverse proxy
 
-- Der Proxy muss `/status/` und `/api/v1/public/status/` an die Voter weiterleiten. Leitet er wie im Beispiel in [compose.md](compose.md) alles weiter, ist nichts zu tun.
-- Ein **externer Frontend-Host** ([frontend.md](frontend.md)) liefert keine Statusseiten aus. Die öffentliche Adresse gehört immer zu einem Voter.
-- Soll die Seite den Ausfall eines Voters überstehen, muss der Proxy oder das DNS auf einen anderen Voter ausweichen. Fällt der ganze Cluster aus, ist auch die Statusseite weg.
-- Eine eigene Domain je Seite gibt es noch nicht (zweite Stufe im ADR).
+- The proxy must forward `/status/` and `/api/v1/public/status/` to the voters. If it forwards everything, as in the example in [compose.md](compose.md), nothing needs to be done.
+- An **external frontend host** ([frontend.md](frontend.md)) does not serve status pages. The public address always belongs to a voter.
+- If the page is to survive the failure of a voter, the proxy or DNS must fail over to another voter. If the whole cluster fails, the status page is gone too.
+- A separate domain per page does not exist yet (second stage in the ADR).
 
-## 5. Last und Zwischenspeicher
+## 5. Load and caching
 
-- Jeder Voter hält eine Seite 30 Sekunden im Speicher und schickt `Cache-Control: public, max-age=30`. Ein CDN oder Proxy darf sie so lange zwischenspeichern.
-- Zurückziehen, Löschen und das Sperren des Mandanten wirken am Voter sofort. Ein Zwischenspeicher davor und der Browser können die Seite noch bis zu 30 Sekunden zeigen.
-- Ein gelöschter Monitor kann bis zu 30 Sekunden sichtbar bleiben.
-- Je Client-IP sind 100 Anfragen pro Sekunde erlaubt, kurzzeitig 500. Hinter einem Reverse Proxy sieht der Voter nur dessen Adresse. **Alle Besucher teilen sich dann diese Grenze.** Bei vielen Besuchern sollte der Proxy die Seite 30 Sekunden zwischenspeichern.
+- Each voter keeps a page in memory for 30 seconds and sends `Cache-Control: public, max-age=30`. A CDN or proxy may cache it for that long.
+- Withdrawing, deleting, and suspending the tenant take effect on the voter immediately. A cache in front and the browser may still show the page for up to 30 seconds.
+- A deleted monitor may remain visible for up to 30 seconds.
+- 100 requests per second per client IP are allowed, briefly 500. Behind a reverse proxy, the voter sees only the proxy's address. **All visitors then share this limit.** With many visitors, the proxy should cache the page for 30 seconds.

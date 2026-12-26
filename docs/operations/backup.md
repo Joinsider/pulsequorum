@@ -1,62 +1,62 @@
-# Backup, Export und Restore
+# Backup, export and restore
 
-Dieses Runbook beschreibt, wie der Zustand eines Clusters verschlüsselt exportiert und in einen frischen Cluster zurückgespielt wird (FA-OBS-03, ADR 0038). Export geht über die Admin-Oberfläche, die REST-API und die CLI `pulsequorum admin backup`; Restore läuft nur über die CLI `pulsequorum admin restore`. Die Befehle laufen im selben Image wie der Server und lesen dieselbe Konfiguration (`DATA_DIR`, `CLUSTER_ADVERTISE`, `AUTH_MODE`, `MASTER_KEY_FILE`, …). In den Beispielen steht verkürzt `pulsequorum admin …`.
+This runbook describes how the state of a cluster is exported in encrypted form and restored into a fresh cluster (FA-OBS-03, ADR 0038). Export happens through the admin UI, the REST API, and the CLI `pulsequorum admin backup`; restore only runs through the CLI `pulsequorum admin restore`. The commands run in the same image as the server and read the same configuration (`DATA_DIR`, `CLUSTER_ADVERTISE`, `AUTH_MODE`, `MASTER_KEY_FILE`, …). The examples shorten this to `pulsequorum admin …`.
 
-## 1. Überblick
+## 1. Overview
 
-**Was ein Backup enthält**
+**What a backup contains**
 
-- Den fachlichen Zustand des Clusters aus `state.db`: Mandanten, Pläne, gelöschte Mandanten, Nutzer (mit Passwort-Hashes), Monitore mit Tags, Benachrichtigungskanäle (auch Systemkanäle), Zuordnungen Monitor–Kanal, Wartungsfenster, API-Tokens (nur Hashes), Incidents, Statushistorie und das Audit-Log.
-- Die Datenschlüssel (DEKs) des Clusters. Sie werden im Export mit dem Schlüssel der Datei neu verpackt, nicht mit dem Master-Key (siehe Abschnitt 2). Geheimnisse wie Webhook-URLs bleiben als verschlüsselte Werte erhalten.
-- Mit `--metrics` zusätzlich die verdichteten Messdaten aus `metrics.db`: Serien, Uptime-Rollups und Latenz-Minuten. Mit `--metrics-since` nur die Messdaten ab einem Zeitpunkt, z. B. der letzten 720 Stunden.
-- Kopf (Format, Version, Backup-ID, Quellknoten, angewandter Index, Befehlsstufe, `AUTH_MODE`, Umfang und Stichtag `cutoff_ms`) und Abschluss mit Anzahl je Typ und SHA-256 über alle Zeilen.
+- The functional state of the cluster from `state.db`: tenants, plans, deleted tenants, users (with password hashes), monitors with tags, notification channels (including system channels), monitor–channel assignments, maintenance windows, API tokens (hashes only), incidents, status history, and the audit log.
+- The data keys (DEKs) of the cluster. In the export they are re-wrapped with the key of the file, not with the master key (see section 2). Secrets such as webhook URLs remain as encrypted values.
+- With `--metrics`, additionally the consolidated measurement data from `metrics.db`: series, uptime rollups, and latency minutes. With `--metrics-since`, only the measurement data from a point in time onward, for example the last 720 hours.
+- Header (format, version, backup ID, source node, applied index, command level, `AUTH_MODE`, scope, and cut-off date `cutoff_ms`) and trailer with the count per type and a SHA-256 over all lines.
 
-**Was ein Backup nicht enthält**
+**What a backup does not contain**
 
-- Die Cluster-Identität: CA, Node-Register, Inkarnationen, gesperrte Nodes und Zertifikate, Join-Tokens. Der Zielcluster behält seine eigene Identität. Zur CA siehe Abschnitt 8.
-- Den Master-Key (`master.key` bzw. `MASTER_KEY_FILE`) des Quellclusters.
-- Refresh-Sitzungen und Signaturschlüssel. Alle Nutzer müssen sich nach einem Restore neu anmelden.
-- Flüchtige Zustände: Request-Dedup, Alert-Outbox, unbestätigte und aktive Systemalerts, Alarmzustände der Probes (`probe_alerts`) und der Monitorzustand (`monitor_states`). Monitore starten nach dem Restore in `pending`.
-- Rohe Heartbeats aus `metrics.db` (`heartbeats`). Die Tabellen `minutes` und `rollups` sind nur mit `--metrics` enthalten.
+- The cluster identity: CA, node register, incarnations, revoked nodes and certificates, join tokens. The target cluster keeps its own identity. For the CA, see section 8.
+- The master key (`master.key` or `MASTER_KEY_FILE`) of the source cluster.
+- Refresh sessions and signing keys. All users must sign in again after a restore.
+- Volatile state: request deduplication, alert outbox, unconfirmed and active system alerts, alarm states of probes (`probe_alerts`), and the monitor state (`monitor_states`). Monitors start in `pending` after the restore.
+- Raw heartbeats from `metrics.db` (`heartbeats`). The tables `minutes` and `rollups` are only included with `--metrics`.
 
-**Format:** Die Datei (Endung `.ucbak`) ist `age(gzip(NDJSON))`. Die age-Hülle authentifiziert jeden Block; abgeschnittene oder manipulierte Dateien werden erkannt. Eine unverschlüsselte Ausgabe gibt es nicht.
+**Format:** The file (extension `.ucbak`) is `age(gzip(NDJSON))`. The age envelope authenticates every block; truncated or manipulated files are detected. An unencrypted output does not exist.
 
-**Verschlüsselung:** Es gibt zwei Arten von Empfängern.
+**Encryption:** There are two types of recipients.
 
-- **age-Public-Keys.** Empfohlen, und zwar hybride Schlüssel mit Post-Quantum-Anteil (`age1pq1…`). Klassische X25519-Schlüssel (`age1…`) gehen weiterhin. Der Cluster kann solche Backups erzeugen, aber nicht lesen. Bis zu 16 Empfänger je Backup.
-- **Passphrase** (scrypt). Nur in der CLI, nie über HTTP. Mindestens 16 Zeichen. Beim Entschlüsseln ist der scrypt-Work-Factor auf 20 begrenzt.
+- **age public keys.** Recommended, specifically hybrid keys with a post-quantum component (`age1pq1…`). Classic X25519 keys (`age1…`) still work. The cluster can create such backups, but cannot read them. Up to 16 recipients per backup.
+- **Passphrase** (scrypt). Only in the CLI, never over HTTP. At least 16 characters. When decrypting, the scrypt work factor is limited to 20.
 
-## 2. Schlüssel vorbereiten
+## 2. Preparing keys
 
-Die Schlüssel erzeugt man außerhalb des Clusters mit dem Werkzeug `age-keygen` aus dem Projekt [age](https://age-encryption.org) (nicht Teil von Pulsequorum):
+The keys are created outside the cluster with the tool `age-keygen` from the [age](https://age-encryption.org) project (not part of Pulsequorum):
 
 ```bash
-age-keygen -pq -o pq-backup-identity.txt   # hybrid, Post-Quantum; Datei enthält den privaten Schlüssel
-age-keygen -y pq-backup-identity.txt       # gibt den Public-Key (age1pq1…) zur Identität aus
+age-keygen -pq -o pq-backup-identity.txt   # hybrid, post-quantum; the file contains the private key
+age-keygen -y pq-backup-identity.txt       # prints the public key (age1pq1…) for the identity
 ```
 
-- **Warum hybrid:** Eine Backup-Datei lässt sich heute kopieren und später mit einem Quantencomputer entschlüsseln. Der hybride Schlüssel bleibt sicher, solange eines der beiden Verfahren hält (ADR 0048).
-- **Voraussetzung:** age ab Version 1.3. Kennt `age-keygen` die Option `-pq` nicht, erst age aktualisieren. Ohne `-pq` entsteht ein klassischer X25519-Schlüssel (`age1…`).
-- **Nicht mischen:** Alle Empfänger eines Backups müssen vom selben Typ sein. Hybride und klassische Schlüssel zusammen werden abgelehnt, weil der klassische den Schutz aufheben würde. Beim Wechsel alle Empfänger zusammen ersetzen. Die alten Identitäten aufheben, solange es Backups gibt, die nur sie öffnen.
+- **Why hybrid:** A backup file can be copied today and decrypted later with a quantum computer. The hybrid key remains secure as long as either of the two methods holds (ADR 0048).
+- **Requirement:** age version 1.3 or later. If `age-keygen` does not know the option `-pq`, update age first. Without `-pq`, a classic X25519 key (`age1…`) is created.
+- **Do not mix:** All recipients of a backup must be of the same type. Hybrid and classic keys together are rejected, because the classic one would cancel the protection. When switching, replace all recipients together. Keep the old identities for as long as there are backups that only they can open.
 
-- Der **Public-Key** (`age1pq1…`) geht an den Cluster, beim Export mit `--recipient` oder in die Datei für `--recipients-file` (eine Zeile je Schlüssel, `#` leitet einen Kommentar ein).
-- Die **Identitätsdatei** (`AGE-SECRET-KEY-PQ-…`, klassisch `AGE-SECRET-KEY-…`) gehört offline, z. B. in einen Passwortmanager oder Tresor, **nicht** auf denselben Host und in dasselbe Volume wie `DATA_DIR`. Wer sie verliert, kann das Backup nicht mehr öffnen. Das ist beabsichtigt.
-- Empfehlung: zwei Schlüssel an getrennten Orten. Jede der Identitäten öffnet die Datei; beide Public-Keys als Empfänger angeben.
-- Für Skripte und Automatisierung ist eine Passphrase schlechter geeignet; sie liegt dann in einer Datei auf dem Host. Wenn eine Passphrase, dann mit `--passphrase-file` aus einer geschützten Datei.
+- The **public key** (`age1pq1…`) goes to the cluster, during export with `--recipient` or into the file for `--recipients-file` (one line per key; `#` starts a comment).
+- The **identity file** (`AGE-SECRET-KEY-PQ-…`, classic `AGE-SECRET-KEY-…`) belongs offline, for example in a password manager or vault, **not** on the same host and in the same volume as `DATA_DIR`. Whoever loses it cannot open the backup anymore. This is intentional.
+- Recommendation: two keys at separate locations. Each of the identities opens the file; specify both public keys as recipients.
+- A passphrase is less suitable for scripts and automation; it would then sit in a file on the host. If you use a passphrase, use `--passphrase-file` with a protected file.
 
-**Der Master-Key wird für den Restore nicht gebraucht.** Die Datenschlüssel sind im Backup mit der Datei verschlüsselt, nicht mit dem Master-Key des alten Clusters. Der Zielcluster wrappt sie mit seinem eigenen Master-Key.
+**The master key is not needed for the restore.** The data keys are encrypted in the backup with the file, not with the master key of the old cluster. The target cluster wraps them with its own master key.
 
-**Der Master-Key wird aber für den Export gebraucht.** Der Export entschlüsselt die DEKs des Quellclusters. Ist `master.key` bzw. `MASTER_KEY_FILE` nicht zugänglich, bricht die CLI mit `master key: …` ab. Deshalb den Master-Key des Clusters separat sichern (`MASTER_KEY_FILE`, siehe [compose.md](compose.md)); ohne ihn lassen sich keine neuen Backups mehr erzeugen.
+**The master key is, however, needed for the export.** The export decrypts the DEKs of the source cluster. If `master.key` or `MASTER_KEY_FILE` is not accessible, the CLI aborts with `master key: …`. Therefore, back up the master key of the cluster separately (`MASTER_KEY_FILE`, see [compose.md](compose.md)); without it, no new backups can be created.
 
 ## 3. Export
 
-Export ist nur für Plattform-Administratoren mit Sitzung möglich. API-Tokens werden mit 403 abgewiesen.
+Export is only possible for platform administrators with a session. API tokens are rejected with 403.
 
-### 3a. Über die Oberfläche oder die REST-API
+### 3a. Via the UI or the REST API
 
-In der Cluster-Ansicht der Admin-Oberfläche öffnet der Backup-Knopf einen Dialog: age-Public-Keys (einer pro Zeile), optional Metriken mit Zeitraum. Der Download startet nach der Erstellung automatisch.
+In the cluster view of the admin UI, the "Create backup" button opens a dialog: age public keys (one per line), optionally metrics with a time range. The download starts automatically after creation.
 
-Dasselbe über die API: `POST /api/v1/admin/backups` mit JSON:
+The same via the API: `POST /api/v1/admin/backups` with JSON:
 
 ```json
 {
@@ -66,172 +66,172 @@ Dasselbe über die API: `POST /api/v1/admin/backups` mit JSON:
 }
 ```
 
-- `metricsSince` ist eine Go-Dauer (z. B. `720h`) und nur zusammen mit `includeMetrics` erlaubt. Ohne Angabe sind alle Messdaten enthalten.
-- Die Antwort ist ein Stream `application/octet-stream` mit `Content-Disposition: attachment; filename="pulsequorum-<id>.ucbak"`, `Cache-Control: no-store` und dem Header `X-Backup-Id`. Die Datei unverändert speichern.
-- Der Export läuft auf dem Node, der die Anfrage erhält. Er wartet, bis dieser Node alle Einträge angewandt hat, die der Leader bei Anfrage committet hatte (Read-Index). Der Export ist also ein konsistenter Zeitpunkt.
-- Vor dem ersten Byte schreibt der Cluster den Audit-Eintrag `backup.export` mit dem Benutzer als Akteur. Ist die Befehlsstufe des Clusters älter als 12, wird der Eintrag nur im Log des Nodes festgehalten (`backup export recorded locally only`).
-- Über die API läuft pro Node höchstens ein Export gleichzeitig.
+- `metricsSince` is a Go duration (for example `720h`) and is only allowed together with `includeMetrics`. Without it, all measurement data is included.
+- The response is a stream `application/octet-stream` with `Content-Disposition: attachment; filename="pulsequorum-<id>.ucbak"`, `Cache-Control: no-store`, and the header `X-Backup-Id`. Save the file unchanged.
+- The export runs on the node that receives the request. It waits until this node has applied all entries that the leader had committed at the time of the request (read index). The export is therefore a consistent point in time.
+- Before the first byte, the cluster writes the audit entry `backup.export` with the user as actor. If the command level of the cluster is lower than 12, the entry is only recorded in the node's log (`backup export recorded locally only`).
+- Via the API, at most one export per node runs at a time.
 
-| Status | Bedeutung | Abhilfe |
-|--------|-----------|---------|
-| 401 | Keine Anmeldung | Neu anmelden. |
-| 403 | API-Token oder keine Plattform-Administrator-Rolle | Mit Admin-Sitzung exportieren. |
-| 422 | Ungültige Empfänger (kein `age1…`, hybride und klassische gemischt, mehr als 16), `metricsSince` ohne `includeMetrics` oder ungültige Dauer | Feldfehler in der Antwort prüfen. |
-| 429 | Auf diesem Node läuft bereits ein Export; `Retry-After: 30` | Warten und wiederholen. |
-| 503 | Node ist noch nicht mit dem Leader synchron; `Retry-After: 5` | Wiederholen. Bleibt es, Quorum und Netz prüfen ([cluster.md](cluster.md)). |
+| Status | Meaning | Remedy |
+|--------|---------|--------|
+| 401 | Not signed in | Sign in again. |
+| 403 | API token or no platform administrator role | Export with an admin session. |
+| 422 | Invalid recipients (not `age1…`, hybrid and classic mixed, more than 16), `metricsSince` without `includeMetrics`, or invalid duration | Check the field errors in the response. |
+| 429 | An export is already running on this node; `Retry-After: 30` | Wait and retry. |
+| 503 | Node is not yet in sync with the leader; `Retry-After: 5` | Retry. If it persists, check quorum and network ([cluster.md](cluster.md)). |
 
-### 3b. Über die CLI
+### 3b. Via the CLI
 
-Die CLI läuft auf dem Node (bei Docker Compose z. B. `docker compose exec`). Der Node muss laufen und der Cluster einen Leader haben.
+The CLI runs on the node (with Docker Compose, for example `docker compose exec`). The node must be running and the cluster must have a leader.
 
 ```bash
-pulsequorum admin backup --out <datei> \
-  (--recipient age1… | --recipients-file <datei> | --passphrase-file <datei> | Passphrase auf stdin) \
-  [--metrics [--metrics-since <dauer>]]
+pulsequorum admin backup --out <file> \
+  (--recipient age1… | --recipients-file <file> | --passphrase-file <file> | passphrase on stdin) \
+  [--metrics [--metrics-since <duration>]]
 ```
 
-Beispiel mit Empfängerdatei (der Pfad gilt im Container, die Datei muss dort lesbar sein), Ausgabe nach stdout und Ablage auf dem Host:
+Example with a recipients file (the path applies inside the container; the file must be readable there), output to stdout and storage on the host:
 
 ```bash
-docker compose exec -T <dienst> /pulsequorum admin backup \
+docker compose exec -T <service> /pulsequorum admin backup \
   --out - \
   --recipients-file /run/secrets/pq-recipients.txt \
   --metrics --metrics-since 720h \
   > /srv/backups/pq-$(date -u +%Y%m%dT%H%M%SZ).ucbak
 ```
 
-- `--out` ist Pflicht. `-` schreibt auf stdout; Meldungen gehen dann nach stderr.
-- Die Datei entsteht mit Modus 0600 als `<datei>.partial` und wird erst nach vollständigem Schreiben umbenannt. Bestehende Dateien werden nie überschrieben.
-- Ohne Empfänger wird die Passphrase von stdin gelesen. Auf einem Terminal zweimal ohne Anzeige, sonst als eine Zeile (Pipe, Skript). Mit `--passphrase-file` aus einer Datei. Empfänger und Passphrase schließen sich aus.
-- `--metrics-since` braucht `--metrics`; die Dauer ist ein Go-Wert (`720h`, `24h`).
-- Am Ende nennt die CLI Backup-ID, den angewandten Index und die Anzahl je Typ. Ab Befehlsstufe 12 wird der Export im Cluster-Audit-Log als `backup.export` mit Akteur `cli:<node-id>` eingetragen; die Datei ist dann bereits geschrieben.
+- `--out` is required. `-` writes to stdout; messages then go to stderr.
+- The file is created with mode 0600 as `<file>.partial` and is only renamed after it has been completely written. Existing files are never overwritten.
+- Without recipients, the passphrase is read from stdin. On a terminal, entered twice without display; otherwise as one line (pipe, script). With `--passphrase-file`, from a file. Recipients and passphrase are mutually exclusive.
+- `--metrics-since` requires `--metrics`; the duration is a Go value (`720h`, `24h`).
+- At the end, the CLI reports the backup ID, the applied index, and the count per type. From command level 12, the export is recorded in the cluster audit log as `backup.export` with actor `cli:<node-id>`; the file has then already been written.
 
-## 4. Aufbewahrung
+## 4. Retention
 
-- **Off-cluster ablegen.** Die verschlüsselte Datei gehört nicht auf dasselbe Volume oder denselben Host wie `DATA_DIR`. Dateiname mit Zeitstempel und Backup-ID, z. B. `pq-<zeit>-<id>.ucbak`.
-- **Identität getrennt aufbewahren** (siehe Abschnitt 2). Datei und Schlüssel nie gemeinsam ablegen.
-- **Regelmäßig Restore-Proben fahren.** Ein Dry-Run (ohne `--yes`) prüft nur Datei und Schlüssel; er zeigt Umfang und Mengen, stellt aber keinen Cluster wieder her. Eine echte Probe ist ein Restore in einen frischen Test-Cluster. Dessen Ergebnis mit dem Quellcluster vergleichen (Mengen je Typ, Stichtag).
-- **Größe beachten.** Der Restore nimmt eine verschlüsselte Datei bis höchstens 8 GiB (8589934592 Byte) an. Größere Dateien weist der Server ab. Wachsen die Messdaten, `--metrics-since` nutzen oder ohne `--metrics` exportieren.
-- **Zugriffsschutz.** Die Datei enthält Passwort- und Token-Hashes, Nutzerdaten, Monitorziele und das Audit-Log. Sie ist nicht öffentlich, auch wenn sie verschlüsselt ist.
-- **Formatversion.** Ein Restore gelingt nur mit einem Binary, das mindestens so neu ist wie das des Exporteurs (`at least format version … required`). Am besten mit dem neuesten Binary restoren.
+- **Store off-cluster.** The encrypted file does not belong on the same volume or host as `DATA_DIR`. File name with timestamp and backup ID, for example `pq-<time>-<id>.ucbak`.
+- **Keep the identity separately** (see section 2). Never store the file and the key together.
+- **Run restore tests regularly.** A dry run (without `--yes`) only checks the file and key; it shows scope and quantities, but does not restore a cluster. A real test is a restore into a fresh test cluster. Compare its result with the source cluster (quantities per type, cut-off date).
+- **Mind the size.** The restore accepts an encrypted file up to 8 GiB (8589934592 bytes). The server rejects larger files. If the measurement data grows, use `--metrics-since` or export without `--metrics`.
+- **Access protection.** The file contains password and token hashes, user data, monitor targets, and the audit log. It is not public, even if it is encrypted.
+- **Format version.** A restore only succeeds with a binary that is at least as new as the one of the exporter (`at least format version … required`). Best to restore with the latest binary.
 
 ## 5. Restore
 
-Ein Restore spielt das Backup in einen **frischen** Cluster ein. Er ist nicht für einen laufenden Cluster gedacht und lässt sich danach nicht wiederholen (der Restore-Marker verhindert es). Ein Rückweg ist nur ein neuer, leerer Cluster.
+A restore imports the backup into a **fresh** cluster. It is not intended for a running cluster and cannot be repeated afterwards (the restore marker prevents it). The only way back is a new, empty cluster.
 
-### 5.1 Voraussetzungen
+### 5.1 Prerequisites
 
-Der Server prüft alle Punkte (ADR 0038, 5B, `CheckRestorable`); ist einer verletzt, bricht der Restore ab.
+The server checks all points (ADR 0038, 5B, `CheckRestorable`); if one is violated, the restore aborts.
 
-- Der Zielnode ist der **einzige** Member der Raft-Konfiguration und der **Leader**. Nicht-Voter zählen mit.
-- Im Node-Register steht kein anderer Node.
-- Die Tabellen `users`, `monitors`, `monitor_tags`, `notification_channels`, `monitor_channels`, `maintenance_windows`, `api_tokens`, `incidents`, `monitor_status_history` und `deleted_tenants` sind leer.
-- Mandanten gibt es nur `default` und `_system`, Pläne nur die Standardpläne.
-- In `fsm_meta` steht kein Restore-Marker `restored_from`.
-- `CLUSTER_ADVERTISE` ist gesetzt. Der Node läuft.
-- Im Modus `AUTH_MODE=local` muss der Restore **vor** dem Setup laufen. Der erste Administrator legt einen Nutzer an, und dann ist der Cluster nicht mehr frisch.
+- The target node is the **only** member of the Raft configuration and the **leader**. Non-voters count as well.
+- The node register contains no other node.
+- The tables `users`, `monitors`, `monitor_tags`, `notification_channels`, `monitor_channels`, `maintenance_windows`, `api_tokens`, `incidents`, `monitor_status_history`, and `deleted_tenants` are empty.
+- Only the tenants `default` and `_system` exist; only the default plans exist.
+- `fsm_meta` contains no restore marker `restored_from`.
+- `CLUSTER_ADVERTISE` is set. The node is running.
+- In `AUTH_MODE=local` mode, the restore must run **before** setup. The first administrator creates a user, and then the cluster is no longer fresh.
 
-### 5.2 Ablauf
+### 5.2 Procedure
 
-**1. Frischen Cluster bootstrappen.** Einen einzelnen Voter mit leerem `DATA_DIR`, gesetztem `CLUSTER_ADVERTISE` und **ohne** `CLUSTER_JOIN` starten. Er bildet einen neuen Cluster und wird Leader. Weitere Nodes noch nicht starten.
+**1. Bootstrap a fresh cluster.** Start a single voter with an empty `DATA_DIR`, a set `CLUSTER_ADVERTISE`, and **without** `CLUSTER_JOIN`. It forms a new cluster and becomes leader. Do not yet start further nodes.
 
-**2. Dry-Run.** Ohne `--yes` entschlüsselt und prüft die CLI die gesamte Datei und zeigt den Inhalt. Der Dry-Run verbindet sich nicht mit dem Cluster.
+**2. Dry run.** Without `--yes`, the CLI decrypts and checks the entire file and shows its content. The dry run does not connect to the cluster.
 
 ```bash
 pulsequorum admin restore --in /srv/backups/pq-…ucbak --identity-file /run/secrets/pq-identity.txt
 ```
 
-Die Ausgabe nennt Backup-ID, Erstellzeit, Quellnode, Read-Index, Befehlsstufe, `AUTH_MODE`, Umfang, Stichtag `cutoff` und die Mengen je Typ. Endet mit `dry run only; rerun with --yes to restore into this fresh cluster`.
+The output shows backup ID, creation time, source node, read index, command level, `AUTH_MODE`, scope, cut-off `cutoff`, and the quantities per type. It ends with `dry run only; rerun with --yes to restore into this fresh cluster`.
 
-Stimmt `AUTH_MODE` nicht mit dem Kopf überein, warnt die CLI (`the backup was made with AUTH_MODE=…`). Der Restore behält die Mandanten-Bindungen an Organisationen. Der neue Cluster muss daher mit demselben `AUTH_MODE` und Issuer laufen.
+If `AUTH_MODE` does not match the header, the CLI warns (`the backup was made with AUTH_MODE=…`). The restore keeps the tenant bindings to organizations. The new cluster must therefore run with the same `AUTH_MODE` and issuer.
 
-**3. Restore durchführen.** Mit `--yes`:
+**3. Perform the restore.** With `--yes`:
 
 ```bash
 pulsequorum admin restore --in /srv/backups/pq-…ucbak --identity-file /run/secrets/pq-identity.txt --yes
 ```
 
-Statt `--identity-file` geht auch `--passphrase-file <datei>` oder die Passphrase von stdin. Die Identität wird über den Cluster-Port an den lokalen Node gestreamt, nie als Argument übergeben und nicht protokolliert.
+Instead of `--identity-file`, you can also use `--passphrase-file <file>` or the passphrase from stdin. The identity is streamed to the local node over the cluster port, never passed as an argument, and not logged.
 
-Der Server:
+The server:
 
-1. prüft die Voraussetzungen aus 5.1,
-2. baut eine neue `state.db`: eigene Identität und eigene Befehlsstufe, Fachdaten aus dem Backup, DEKs mit dem eigenen Master-Key gewrappt, Marker `restored_from`,
-3. prüft die Mengen gegen den Abschluss der Datei,
-4. installiert die Datei über `raft.Restore` (Raft-Snapshot),
-5. schreibt den Audit-Eintrag `backup.restore`,
-6. importiert auf dem Leader die Messdaten, falls das Backup welche enthält (Abschnitt 6).
+1. checks the prerequisites from 5.1,
+2. builds a new `state.db`: own identity and own command level, functional data from the backup, DEKs wrapped with its own master key, marker `restored_from`,
+3. checks the quantities against the trailer of the file,
+4. installs the file via `raft.Restore` (Raft snapshot),
+5. writes the audit entry `backup.restore`,
+6. imports the measurement data on the leader, if the backup contains any (section 6).
 
-Offene Incidents werden auf den Stichtag `cutoff_ms` des Backups geschlossen und in der Oberfläche als „Beim Restore geschlossen“ gekennzeichnet (API-Feld `restored`), denn ihr tatsächliches Ende ist unbekannt. Monitore starten in `pending`. Die CLI endet mit `restored backup <id> from …` und den nächsten Schritten.
+Open incidents are closed at the cut-off `cutoff_ms` of the backup and marked in the UI as "Closed on restore" (API field `restored`), because their actual end is unknown. Monitors start in `pending`. The CLI ends with `restored backup <id> from …` and the next steps.
 
-**4. Prüfen.** Anmelden als Administrator (die Passwörter stammen aus dem Backup), dann in der Node-Liste (`GET /api/v1/admin/nodes`) prüfen, dass nur dieser Node Mitglied ist. Stichproben: Mandanten, Monitore, Kanäle, Audit-Log.
+**4. Verify.** Sign in as administrator (the passwords come from the backup), then check in the node list (`GET /api/v1/admin/nodes`) that only this node is a member. Spot checks: tenants, monitors, channels, audit log.
 
-**5. Weitere Voter beitreten lassen.** Die Nodes treten als **neue** Nodes mit leerem `DATA_DIR` und einem neuen Join-Token bei, wie in [cluster.md](cluster.md#voter-hinzufügen) beschrieben. Sie erhalten den Zustand über die Raft-Snapshot-Übertragung (InstallSnapshot). Nach dem Beitritt jedes Voters den Metrik-Import ausführen, wenn das Backup Messdaten enthielt.
+**5. Let further voters join.** The nodes join as **new** nodes with an empty `DATA_DIR` and a new join token, as described in [cluster.md](cluster.md#adding-a-voter). They receive the state via the Raft snapshot transfer (InstallSnapshot). After each voter has joined, run the metrics import if the backup contained measurement data.
 
-**6. Nutzer informieren.** Alle Nutzer melden sich neu an. API-Tokens bleiben gültig, Refresh-Sitzungen gibt es nicht mehr.
+**6. Inform users.** All users sign in again. API tokens remain valid; refresh sessions no longer exist.
 
-## 6. Messdaten je Voter
+## 6. Measurement data per voter
 
-`metrics.db` ist lokal je Node und wird nicht repliziert. Deshalb importiert jeder Voter die Messdaten selbst:
+`metrics.db` is local to each node and is not replicated. Therefore each voter imports the measurement data itself:
 
-- **Leader:** importiert direkt nach dem Restore, wenn das Backup Messdaten enthält.
-- **Jeder weitere Voter:** nach dem Beitritt einmal ausführen:
+- **Leader:** imports directly after the restore, if the backup contains measurement data.
+- **Each further voter:** run once after it has joined:
 
 ```bash
 pulsequorum admin restore-metrics --in /srv/backups/pq-…ucbak --identity-file /run/secrets/pq-identity.txt
 ```
 
-- Der Befehl braucht keine Verbindung zum Cluster und ändert nur die lokale `metrics.db`.
-- Er prüft, dass die Backup-ID dem Marker `restored_from` des Clusters entspricht.
-- **Idempotent:** Ein zweiter Lauf meldet `the metrics of backup <id> are already imported on this node; nothing changed` und ändert nichts. Der Marker liegt in `metrics.db`.
-- Ohne Import zeigt der Node für die Zeit vor dem Restore keinen Verlauf.
+- The command requires no connection to the cluster and only changes the local `metrics.db`.
+- It checks that the backup ID matches the marker `restored_from` of the cluster.
+- **Idempotent:** A second run reports `the metrics of backup <id> are already imported on this node; nothing changed` and changes nothing. The marker is stored in `metrics.db`.
+- Without the import, the node shows no history for the time before the restore.
 
-**Offener Import erkennen:** `GetStatus` liefert `metrics_import_pending` (`true`, solange der Import fehlt). Die Node-Liste der API zeigt das Feld `metricsImportPending`, und die Cluster-Ansicht zeigt einen Hinweis.
+**Detecting a pending import:** `GetStatus` returns `metrics_import_pending` (`true` as long as the import is missing). The node list of the API shows the field `metricsImportPending`, and the cluster view shows a notice.
 
-## 7. Fehlerbilder
+## 7. Error messages
 
-Die CLI stellt jeder Meldung `admin <befehl>: ` voran, z. B. `admin restore: verify …`. Dateipfade sind gekürzt.
+The CLI prefixes every message with `admin <command>: `, for example `admin restore: verify …`. File paths are shortened.
 
-| Meldung | Ursache | Abhilfe |
-|---------|---------|---------|
-| `this cluster is not fresh or this node is not its only member: backup: this node is not the leader` | Restore auf einem Node, der nicht Leader ist. | Restore auf dem einzigen Voter ausführen, der Leader ist. |
-| `…: backup: restore needs a cluster whose only member is this node (N members, M voters)` | Im Cluster gibt es weitere Mitglieder oder Nicht-Voter. | Restore nur in einen frischen Cluster mit leerem `DATA_DIR`. Ein Cluster mit Daten wird nicht überschrieben. |
-| `…: restore needs a fresh cluster: N rows in <tabelle>…` | Die Tabelle enthält Daten, z. B. Nutzer aus dem lokalen Setup. | Mit leerem `DATA_DIR` neu bootstrappen, Setup nicht vorher durchlaufen. |
-| `…: restore needs a fresh cluster: fsm_meta holds the restored_from marker …` | Dieser Cluster wurde bereits restored. | Nicht erneut versuchen. Siehe Hinweis unten. |
-| `…: backup: a restore is already running on this node` | Ein zweiter Restore läuft parallel. | Den laufenden abwarten, Logs prüfen. Nicht erneut starten. |
-| `…: verify <datei>: backup: cannot decrypt (wrong identity or passphrase, or damaged file)` | Falscher Schlüssel oder Passphrase, oder beschädigte Datei. Die Meldung ist absichtlich allgemein. | Schlüssel bzw. Passphrase prüfen. Datei mit der Prüfsumme des Originals vergleichen (Übertragung im Binärmodus?). |
-| `…: backup: invalid identity file` | Identitätsdatei ist kein gültiges age-Format. | Datei prüfen (`AGE-SECRET-KEY-…`). |
-| `…: backup: truncated, trailer missing` oder `backup: checksum mismatch` | Datei unvollständig oder verändert. | Neue Kopie vom Original holen. Nicht versuchen zu reparieren. |
-| `…: line 1: backup: format version too new for this binary: at least format version N required …` | Backup stammt von einem neueren Binary. | Mit dem aktuellen Binary restoren. |
-| `…: restore: rpc error: code = ResourceExhausted … backup: file exceeds 8589934592 bytes` | Datei größer als 8 GiB. | Beim nächsten Export `--metrics-since` nutzen oder ohne `--metrics` exportieren. |
-| `…: CLUSTER_ADVERTISE is not set` | Restore braucht die Adresse des Nodes. | `CLUSTER_ADVERTISE` setzen. |
-| `…: restore: rpc error: code = Internal … backup: restored, but the metrics import failed (retry with "pulsequorum admin restore-metrics")` | Der Restore ist angewandt, nur die Messdaten nicht. | `restore-metrics` auf dem Leader mit derselben Datei und Identität ausführen. |
-| `the metrics of backup <id> are already imported on this node; nothing changed` | Der Import lief schon. Keine Störung, Exit 0. | Nichts tun. |
-| `this cluster was restored from backup <id> without metrics; there is nothing to import` | Backup ohne `--metrics`. | Nichts tun. Messdaten gibt es nur mit einem Backup, das sie enthält. |
-| `<datei> contains no metrics` | Die übergebene Datei hat keine Messdaten. | Die Datei des Restores (mit Messdaten) angeben. |
-| `…: the metrics belong to backup <a>, but this cluster was restored from <b>` | Falsche Datei für `restore-metrics`. | Die Datei mit der Backup-ID aus dem Restore angeben. |
-| `this cluster was not restored from a backup; there are no restored metrics to import` | Der Cluster hat keinen Restore-Marker. | Nichts tun. Der Befehl gilt nur für restored Cluster. |
-| `warning: the backup was made with AUTH_MODE=…, this node runs with AUTH_MODE=…` (Warnung, kein Abbruch) | `AUTH_MODE` weicht vom Backup ab. | `AUTH_MODE` und Issuer anpassen, bevor Nutzer sich anmelden. |
-| `…: master key: …` | Export ohne lesbaren Master-Key des Quellclusters. | `MASTER_KEY_FILE` bzw. `DATA_DIR/master.key` bereitstellen. |
-| `…: connect to <addr>: …` oder `…: connect to this node at <addr>: …` | Der Node läuft nicht oder `CLUSTER_ADVERTISE` stimmt nicht. | Node starten bzw. Konfiguration prüfen ([recovery.md](recovery.md)). |
-| `the cluster has no leader: …` | Export oder Restore braucht einen Leader. | Quorum wiederherstellen ([recovery.md](recovery.md)). |
-| `passphrase must have at least 16 characters` | Passphrase zu kurz. | Längere Passphrase wählen. |
-| `the passphrases do not match` | Zweite Eingabe weicht ab. | Erneut eingeben. |
-| `<datei> exists; choose another --out, backups are never overwritten` | Ziel existiert schon. | Anderen Dateinamen wählen. |
-| `backup file is complete but unaudited` | Datei ist vollständig, der Audit-Eintrag fehlt. Die CLI warnt zusätzlich. | Datei behalten und prüfen. Logs und Audit-Log des Clusters ansehen. |
-| `backup recorded locally only` (Warnung im Log) | Cluster-Befehlsstufe ist unter 12, der Audit-Eintrag ist also nur lokal. | Cluster auf die aktuelle Version bringen ([cluster.md](cluster.md#cluster-aktualisieren-rolling-update)). |
+| Message | Cause | Remedy |
+|---------|-------|--------|
+| `this cluster is not fresh or this node is not its only member: backup: this node is not the leader` | Restore on a node that is not the leader. | Run the restore on the only voter, which is the leader. |
+| `…: backup: restore needs a cluster whose only member is this node (N members, M voters)` | The cluster has further members or non-voters. | Restore only into a fresh cluster with an empty `DATA_DIR`. A cluster with data is not overwritten. |
+| `…: restore needs a fresh cluster: N rows in <table>…` | The table contains data, for example users from the local setup. | Bootstrap again with an empty `DATA_DIR`, do not run setup beforehand. |
+| `…: restore needs a fresh cluster: fsm_meta holds the restored_from marker …` | This cluster has already been restored. | Do not try again. See the note below. |
+| `…: backup: a restore is already running on this node` | A second restore is running in parallel. | Wait for the running one, check the logs. Do not start again. |
+| `…: verify <file>: backup: cannot decrypt (wrong identity or passphrase, or damaged file)` | Wrong key or passphrase, or damaged file. The message is deliberately generic. | Check the key or passphrase. Compare the file with the checksum of the original (transferred in binary mode?). |
+| `…: backup: invalid identity file` | The identity file is not a valid age format. | Check the file (`AGE-SECRET-KEY-…`). |
+| `…: backup: truncated, trailer missing` or `backup: checksum mismatch` | File incomplete or modified. | Get a new copy from the original. Do not try to repair it. |
+| `…: line 1: backup: format version too new for this binary: at least format version N required …` | The backup comes from a newer binary. | Restore with the current binary. |
+| `…: restore: rpc error: code = ResourceExhausted … backup: file exceeds 8589934592 bytes` | File larger than 8 GiB. | Use `--metrics-since` in the next export or export without `--metrics`. |
+| `…: CLUSTER_ADVERTISE is not set` | The restore needs the address of the node. | Set `CLUSTER_ADVERTISE`. |
+| `…: restore: rpc error: code = Internal … backup: restored, but the metrics import failed (retry with "pulsequorum admin restore-metrics")` | The restore has been applied, only the measurement data was not. | Run `restore-metrics` on the leader with the same file and identity. |
+| `the metrics of backup <id> are already imported on this node; nothing changed` | The import already ran. Not a disruption, exit 0. | Do nothing. |
+| `this cluster was restored from backup <id> without metrics; there is nothing to import` | Backup without `--metrics`. | Do nothing. Measurement data only exists with a backup that contains it. |
+| `<file> contains no metrics` | The file passed contains no measurement data. | Specify the file of the restore (with measurement data). |
+| `…: the metrics belong to backup <a>, but this cluster was restored from <b>` | Wrong file for `restore-metrics`. | Specify the file with the backup ID from the restore. |
+| `this cluster was not restored from a backup; there are no restored metrics to import` | The cluster has no restore marker. | Do nothing. The command only applies to restored clusters. |
+| `warning: the backup was made with AUTH_MODE=…, this node runs with AUTH_MODE=…` (warning, not an abort) | `AUTH_MODE` differs from the backup. | Adjust `AUTH_MODE` and issuer before users sign in. |
+| `…: master key: …` | Export without a readable master key of the source cluster. | Provide `MASTER_KEY_FILE` or `DATA_DIR/master.key`. |
+| `…: connect to <addr>: …` or `…: connect to this node at <addr>: …` | The node is not running, or `CLUSTER_ADVERTISE` is wrong. | Start the node or check the configuration ([recovery.md](recovery.md)). |
+| `the cluster has no leader: …` | Export or restore needs a leader. | Restore quorum ([recovery.md](recovery.md)). |
+| `passphrase must have at least 16 characters` | Passphrase too short. | Choose a longer passphrase. |
+| `the passphrases do not match` | The second entry differs. | Enter again. |
+| `<file> exists; choose another --out, backups are never overwritten` | Target already exists. | Choose another file name. |
+| `backup file is complete but unaudited` | The file is complete, but the audit entry is missing. The CLI additionally warns. | Keep the file and check it. Look at the logs and the audit log of the cluster. |
+| `backup recorded locally only` (warning in the log) | Cluster command level is below 12, so the audit entry is only local. | Bring the cluster to the current version ([cluster.md](cluster.md#updating-the-cluster-rolling-update)). |
 
-> **Achtung: Restore angewandt, aber Audit fehlgeschlagen.** Der Server meldet `backup: restored, but the audit entry failed`. Das bedeutet: Der Restore bleibt angewandt. Der Zustand ist bereits installiert, nur der Eintrag `backup.restore` fehlt. Ein erneuter Restore scheitert danach mit `fsm_meta holds the restored_from marker`, weil der Marker gesetzt ist. **Nicht erneut versuchen.** Stattdessen den Zustand prüfen (Mandanten, Monitore, Node-Liste) und die Logs des Leaders auf `backup restored` und den Audit-Fehler durchsehen.
+> **Attention: restore applied, but audit failed.** The server reports `backup: restored, but the audit entry failed`. This means: the restore remains applied. The state is already installed; only the entry `backup.restore` is missing. A new restore then fails with `fsm_meta holds the restored_from marker`, because the marker is set. **Do not try again.** Instead, check the state (tenants, monitors, node list) and review the leader's logs for `backup restored` and the audit error.
 
-## 8. Backups und CA-Rotation
+## 8. Backups and CA rotation
 
-- Ein Backup enthält weder die Cluster-CA noch ihren Schlüssel oder die Liste der ausgestellten Zertifikate. Ein Restore ändert deshalb nichts am Vertrauen zwischen den Nodes, auch wenn das Backup von vor einer CA-Rotation stammt.
-- Anders ist es bei einer Kopie von `DATA_DIR`, etwa einem Volume-Snapshot: Sie enthält die CA mit verschlüsseltem Schlüssel und meist auch den Master-Key. Wer sie besitzt, kann Zertifikate ausstellen. Solche Kopien sind wie der Master-Key zu schützen. Ist eine abgeflossen, hilft die Notfallrotation in [ca-rotation.md](ca-rotation.md).
+- A backup contains neither the cluster CA nor its key nor the list of issued certificates. A restore therefore changes nothing about the trust between the nodes, even if the backup is from before a CA rotation.
+- It is different with a copy of `DATA_DIR`, such as a volume snapshot: it contains the CA with its encrypted key and usually also the master key. Whoever possesses it can issue certificates. Such copies must be protected like the master key. If one has leaked, the emergency rotation in [ca-rotation.md](ca-rotation.md) helps.
 
-## 9. Verwandte Dokumente
+## 9. Related documents
 
-- [recovery.md](recovery.md): Quorumverlust, Recovery-CLI, Zurücksetzen des Admin-Passworts
-- [ca-rotation.md](ca-rotation.md): CA-Rotation und Notfallrotation
-- [cluster.md](cluster.md): Voter hinzufügen, Node entfernen, Rolling Updates
-- [compose.md](compose.md): Master-Key und Konfiguration eines Nodes
-- ADR 0038: Entscheidung und Begründung (Format, Umfang, Restore-Bedingungen)
+- [recovery.md](recovery.md): loss of quorum, recovery CLI, resetting the admin password
+- [ca-rotation.md](ca-rotation.md): CA rotation and emergency rotation
+- [cluster.md](cluster.md): adding voters, removing nodes, rolling updates
+- [compose.md](compose.md): master key and configuration of a node
+- ADR 0038: decision and rationale (format, scope, restore conditions)

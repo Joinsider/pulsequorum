@@ -1,54 +1,54 @@
-# Abnahme P3 – HA-Logik (AP-3.7)
+# Acceptance P3 – HA logic (AP-3.7)
 
-**Stand:** 2026-11-17. Erste Messung auf `385dba8`, Nachmessung nach ADR 0026 auf `7e2ba9e` mit dem Prüfer aus `066dc84`; Szenarien in `9437e30`.
+**As of:** 2026-11-17. First measurement on `385dba8`, re-measurement after ADR 0026 on `7e2ba9e` with the verifier from `066dc84`; scenarios in `9437e30`.
 
-**Messumgebung:**
-- Apple M4 Pro (Notebook), Podman 5.8 rootless in einer VM mit 4 CPUs und 7,5 GB.
-- Harness `test/chaos`, siehe [p2-cluster.md](p2-cluster.md): 3 Voter als Container, Netzfehler über eine Sidecar mit iptables im Netz-Namespace jedes Voters, Fake-Ziel und Fake-ntfy auf dem Host.
-- Monitore: HTTP gegen das Fake-Ziel, Intervall 20 s, retries 1, Zuweisung `all`. Damit liegt die Grenze aus NFA-REL-03 bei (1 + 1) × 20 s + 30 s = **70 s**.
+**Measurement environment:**
+- Apple M4 Pro (laptop), Podman 5.8 rootless in a VM with 4 CPUs and 7.5 GB.
+- Harness `test/chaos`, see [p2-cluster.md](p2-cluster.md): 3 voters as containers, network faults via a sidecar with iptables in the network namespace of each voter, fake target and fake ntfy on the host.
+- Monitors: HTTP against the fake target, interval 20 s, retries 1, assignment `all`. The limit from NFA-REL-03 is therefore (1 + 1) × 20 s + 30 s = **70 s**.
 
-**Aufruf:**
+**Invocation:**
 
 ```bash
 go run ./test/chaos/cmd/chaos -scenarios as04,as04nb,as05
 ```
 
-`as04nb` ist AS-04 mit `ALERT_BUNDLE_WINDOW=0s`.
+`as04nb` is AS-04 with `ALERT_BUNDLE_WINDOW=0s`.
 
-## Ergebnis
+## Result
 
-| ID | Kriterium | Gemessen | Ergebnis |
-|----|-----------|----------|----------|
-| AS-04 | Partition 2\|1, Ziel fällt aus: Mehrheit alarmiert bestätigt, Minderheit „unbestätigt“; nach Heilung Korrektur oder Bestätigung und identische Daten | Minderheit nach 17 s degraded (Partition = sie selbst), Mehrheit behält ihren Leader. Je Monitor genau ein bestätigter DOWN von der Mehrheit und ein DOWN der Minderheit mit „⚠ unconfirmed – cluster degraded (1/3 nodes)“ und deren Sicht-Zeile; kein bestätigter DOWN von der Minderheit. Nach der Heilung: Leader auf allen Votern nach 2,2 s, Minderheit nach 3 s nicht mehr degraded, beide unbestätigten Alerts nach 19 s beurteilt, kein „False alarm“, keine zusätzliche Bestätigung (der Kanal hatte den bestätigten Alert schon), kein wiederholter DOWN, Snapshots gleich; nach der Wiederherstellung des Ziels je Monitor genau ein UP | erfüllt |
-| NFA-REL-03 | DOWN-Alert spätestens (retries + 1) × Intervall + 30 s nach dem Ausfall | Vor ADR 0026 mit Bündelung: zweiter Monitor 75–86 s (3 von 3 Läufen über der Grenze). Nach ADR 0026 mit Bündelung (Standard 30 s), 4 gültige Läufe: jeder bestätigte DOWN nach 41–61 s, je Monitor genau einer. Ohne Bündelung (2 Läufe): 51–61 s | erfüllt (Befund 1 behoben) |
-| NFA-REL-06 | Quorumverlust: weiter messen, lesen, unbestätigt alarmieren; automatische Konvergenz | siehe AS-04; die Konvergenz kam ohne Eingriff | erfüllt |
-| AS-05 | Node mit gesperrtem Egress: kein DOWN-Alarm für Ziele, Systemalert „Node unhealthy“ | Sperre nur zu Ziel und Referenzziel, Clusterverkehr frei. Node nach 46 s `impaired` (Grund `reference`), Systemalert `node_impaired` nach 63 s auf dem Systemkanal; Raft-Gesundheit unverändert, kein anderer Node ausgeschlossen, kein Leaderwechsel; 0 DOWN für die `majority`-Monitore. Nach der Freigabe nach 2 min 16 s wieder `ok`, Entwarnung nach 2 min 32 s; Snapshots gleich | erfüllt (Einschränkung 1) |
+| ID | Criterion | Measured | Result |
+|----|-----------|----------|--------|
+| AS-04 | Partition 2\|1, target fails: majority alerts confirmed, minority "unconfirmed"; after healing, correction or confirmation and identical data | Minority degraded after 17 s (the partition = itself), majority keeps its leader. Per monitor exactly one confirmed DOWN from the majority and one DOWN from the minority with "⚠ unconfirmed – cluster degraded (1/3 nodes)" and its view row; no confirmed DOWN from the minority. After healing: leader on all voters after 2.2 s, minority no longer degraded after 3 s, both unconfirmed alerts assessed after 19 s, no "False alarm", no additional confirmation (the channel already had the confirmed alert), no repeated DOWN, snapshots identical; after restoration of the target, exactly one UP per monitor | met |
+| NFA-REL-03 | DOWN alert at the latest (retries + 1) × interval + 30 s after the failure | Before ADR 0026 with bundling: second monitor 75–86 s (above the limit in 3 of 3 runs). After ADR 0026 with bundling (default 30 s), 4 valid runs: every confirmed DOWN after 41–61 s, exactly one per monitor. Without bundling (2 runs): 51–61 s | met (finding 1 fixed) |
+| NFA-REL-06 | Loss of quorum: keep measuring, reading, alerting unconfirmed; automatic convergence | see AS-04; convergence came without intervention | met |
+| AS-05 | Node with blocked egress: no DOWN alert for targets, system alert "Node unhealthy" | Block only to the target and reference target; cluster traffic free. Node `impaired` after 46 s (reason `reference`), system alert `node_impaired` after 63 s on the system channel; Raft health unchanged, no other node excluded, no leader change; 0 DOWN for the `majority` monitors. After the block was lifted, `ok` again after 2 min 16 s, all-clear after 2 min 32 s; snapshots identical | met (limitation 1) |
 
-## Befunde und Korrekturen
+## Findings and corrections
 
-1. **Bündelung verzögert den zweiten DOWN über die Grenze von NFA-REL-03.**
-   - **Ablauf:** Der Dispatcher schickt den ersten fälligen Alert eines Kanals sofort. Alle weiteren, die innerhalb von `ALERT_BUNDLE_WINDOW` fällig werden, hält er bis zum Ende des Fensters zurück (ADR 0023). Ein „Bündel“ aus einem einzigen Alert geht als normale Nachricht raus.
-   - **Folge:** Fällt ein zweiter Monitor wenige Sekunden nach dem ersten aus, kommt sein Alert bis zu 30 s später.
-   - **Messung:**
-     - Ohne Fenster liegen zwischen dem Statuswechsel (zurückdatiert auf den Beginn der ersten fehlgeschlagenen Runde) und der Zustellung etwa 41 s: eine weitere Runde (20 s), dann Check-Timeout und Meldefrist von 5 s. Das liegt innerhalb der Grenze.
-     - Mit Fenster sind es 62 s.
-   - **Entscheidung:** Projektinhaber hat entschieden, dass DOWN-Alerts nie zurückgehalten werden (ADR 0026). Ein fälliger DOWN schickt sofort alles, was für den Kanal fällig ist; das Fenster bleibt bestehen, andere Ereignisse werden weiter gebündelt.
-   - **Behoben** in `7e2ba9e`, auch für den lokalen Dispatcher des Degraded-Modus.
-   - **Nachmessung:** Jeder bestätigte DOWN kam innerhalb der Grenze an. Fallen zwei Monitore im selben Durchlauf aus, gehen ihre DOWN als ein Bündel „2 status changes“ raus. Das verzögert nichts.
-2. **Systemkanal direkt nach dem Bootstrap:** `POST /api/v1/admin/system-channels` antwortete mit 404, bis der Leader den Mandanten `_system` angelegt hatte. Jetzt kommt 503 mit `Retry-After` (`385dba8`).
-3. **Grenze im Szenario zu streng:** Die erste Fassung von AS-05 erwartete den Systemalert innerhalb von 60 s. Laut ADR 0022 und 0025 sind etwa 30 s Hysterese plus eine Bewertungsrunde zu erwarten. Die Grenze liegt jetzt bei 2 min, gemessen wurden 63 s und 83 s.
-4. **Prüfer erkannte Bündel nicht:** Nach ADR 0026 schlugen zwei Läufe fehl, weil der Prüfer Alerts nur am Titel einer Einzelnachricht erkannte. Zwei gleichzeitige DOWN oder UP in einer Bündelnachricht zählte er nicht mit. In einem dieser Läufe belegen die Logs des Leaders, dass alle Alerts zugestellt wurden. Der Prüfer liest jetzt auch die Zeilen von Bündeln (`066dc84`). Im ersten dieser Läufe fehlten beide UP; die Logs waren dort schon gelöscht, die Ursache ist dieselbe Erklärung, aber nicht belegt.
-5. **Während P3 gefunden und behoben:**
-   - Der Aggregator des Degraded-Absenders bekam keine Monitore (`9e8e996`).
-   - Ein neuer Leader wartete vor der Nachbewertung nicht auf erreichbare Peers (`ae0c905`).
-   - Ein Voter, der unter neuer Adresse Leader wurde, meldete seine Adresse nicht (`7ee828f`).
-   - Der Standard-Webhook enthielt das `system`-Objekt nicht (`1fce59f`).
+1. **Bundling delays the second DOWN beyond the NFA-REL-03 limit.**
+   - **Sequence:** the dispatcher sends the first due alert of a channel immediately. It holds back all further alerts that become due within `ALERT_BUNDLE_WINDOW` until the end of the window (ADR 0023). A "bundle" consisting of a single alert is sent as a normal message.
+   - **Consequence:** if a second monitor fails a few seconds after the first, its alert arrives up to 30 s later.
+   - **Measurement:**
+     - Without window, about 41 s lie between the status change (backdated to the start of the first failed round) and delivery: one more round (20 s), then check timeout and reporting deadline of 5 s. This is within the limit.
+     - With window, it is 62 s.
+   - **Decision:** the project owner decided that DOWN alerts are never held back (ADR 0026). A due DOWN immediately sends everything due for the channel; the window remains, and other events continue to be bundled.
+   - **Fixed** in `7e2ba9e`, including for the local dispatcher of degraded mode.
+   - **Re-measurement:** every confirmed DOWN arrived within the limit. If two monitors fail in the same cycle, their DOWNs go out as one bundle "2 status changes". This delays nothing.
+2. **System channel right after bootstrap:** `POST /api/v1/admin/system-channels` answered with 404 until the leader had created the tenant `_system`. It now returns 503 with `Retry-After` (`385dba8`).
+3. **Limit in the scenario too strict:** the first version of AS-05 expected the system alert within 60 s. Per ADR 0022 and 0025, about 30 s of hysteresis plus one assessment round are to be expected. The limit is now 2 min; measured were 63 s and 83 s.
+4. **Verifier did not recognize bundles:** after ADR 0026, two runs failed because the verifier recognized alerts only by the title of a single message. It did not count two simultaneous DOWN or UP in one bundle message. In one of these runs, the leader's logs show that all alerts were delivered. The verifier now also reads the lines of bundles (`066dc84`). In the first of these runs, both UPs were missing; the logs had already been deleted there. The cause is presumably the same, but this is not verified.
+5. **Found and fixed during P3:**
+   - The aggregator of the degraded sender received no monitors (`9e8e996`).
+   - A new leader did not wait for reachable peers before the re-assessment (`ae0c905`).
+   - A voter that became leader under a new address did not report its address (`7ee828f`).
+   - The default webhook did not contain the `system` object (`1fce59f`).
 
-## Einschränkungen
+## Limitations
 
-1. **`any`-Monitor in AS-05:** Bei der Konsens-Regel `any` kann bis zum Ausschluss des Nodes ein falsches DOWN entstehen, laut ADR 0022 akzeptiert. In einem frühen Lauf trat es auf (DOWN nach 57 s, Ausschluss nach 68 s, UP 1 s danach), im abgenommenen Lauf nicht. Monitore mit `majority` blieben in allen Läufen ohne DOWN.
-2. **Urteil nicht direkt beobachtet:** Die Urteile über unbestätigte Alerts sind nur indirekt geprüft: kein „False alarm“ in ntfy und die Zahl der Urteile im Leader-Log. Die API-Snapshots des Harness enthalten `unconfirmed_alerts` nicht. Dass die Tabelle auf allen Votern gleich ist, prüft der Integrationstest `TestDegradedModeAlertsAndCorrects` über die FSM-Fingerprints.
-3. **Nur 2\|1 getestet:** Ein vollständiger Quorumverlust (1\|1\|1) mit Nachbewertung der Lücke ist nur im Integrationstest abgedeckt, nicht im Chaos-Harness.
-4. **Einzelmessungen:** Jede Zeit stammt aus einem einzelnen Lauf. AS-04 lief vor ADR 0026 dreimal mit und zweimal ohne Bündelung, danach siebenmal (davon vier mit dem korrigierten Prüfer oder mit Einzelnachrichten auswertbar, alle erfüllt). AS-05 lief zweimal.
-6. **AS-05 zählt Systemalerts nur über den Titel:** Ein Systemalert in einer Bündelnachricht würde dort nicht erkannt. In den Läufen kam jeder Systemalert einzeln.
-5. **Nur Podman geprüft:** Docker ist im Harness verdrahtet, aber nicht getestet.
+1. **`any` monitor in AS-05:** with the consensus rule `any`, a false DOWN can arise until the node is excluded; accepted per ADR 0022. In an early run it occurred (DOWN after 57 s, exclusion after 68 s, UP 1 s later); in the accepted run it did not. Monitors with `majority` had no DOWN in any run.
+2. **Verdict not observed directly:** the verdicts on unconfirmed alerts are checked only indirectly: no "False alarm" in ntfy, and the number of verdicts in the leader log. The harness's API snapshots do not contain `unconfirmed_alerts`. That the table is identical on all voters is checked by the integration test `TestDegradedModeAlertsAndCorrects` via the FSM fingerprints.
+3. **Only 2\|1 tested:** a complete loss of quorum (1\|1\|1) with re-assessment of the gap is covered only by the integration test, not by the chaos harness.
+4. **Single measurements:** each time comes from a single run. AS-04 ran three times with bundling and twice without bundling before ADR 0026, and seven times afterward (of which four were evaluable with the corrected verifier or with individual messages; all met). AS-05 ran twice.
+6. **AS-05 counts system alerts only by title:** a system alert in a bundle message would not be recognized there. In the runs, each system alert arrived individually.
+5. **Only Podman checked:** Docker is wired into the harness but not tested.

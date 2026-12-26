@@ -1,88 +1,88 @@
-# Externes Frontend und Client-Failover
+# External frontend and client failover
 
-Dieses Dokument beschreibt, wie die Oberfläche (SPA) getrennt von den Votern ausgeliefert wird und wie der Browser bei Ausfall eines Voters auf einen anderen wechselt. Grundlage sind [ADR 0036](../adr/0036-external-frontend-and-client-failover.md) (FA-UI-02, FA-UI-03), [ADR 0008](../adr/0008-local-authentication.md) (Cookies, Refresh) und [ADR 0027](../adr/0027-oidc-integration.md) (OIDC). Die Variablen entsprechen `internal/frontendcfg/frontendcfg.go` und `internal/config/config.go`.
+This document describes how the user interface (SPA) is delivered separately from the voters, and how the browser switches to another voter when one fails. It is based on [ADR 0036](../adr/0036-external-frontend-and-client-failover.md) (FA-UI-02, FA-UI-03), [ADR 0008](../adr/0008-local-authentication.md) (cookies, refresh) and [ADR 0027](../adr/0027-oidc-integration.md) (OIDC). The variables correspond to `internal/frontendcfg/frontendcfg.go` and `internal/config/config.go`.
 
-Verwandte Dokumente: [compose.md](compose.md) (Einzelknoten), [cluster.md](cluster.md) (Voter, Update, Befehlsstufen), [oidc.md](oidc.md) (Anbieter und Redirect-URIs), [release.md](release.md) (Artefakte).
+Related documents: [compose.md](compose.md) (single node), [cluster.md](cluster.md) (voters, update, command levels), [oidc.md](oidc.md) (providers and redirect URIs), [release.md](release.md) (artifacts).
 
-## 1. Überblick
+## 1. Overview
 
-Es gibt zwei Wege, die SPA auszuliefern:
+There are two ways to deliver the SPA:
 
-- **Eingebettet:** Jeder Voter liefert die SPA selbst aus (`internal/webui`). Die SPA ist also unter der Adresse jedes Voters erreichbar.
-- **Extern:** Die SPA läuft auf einem eigenen Host (Container, CDN oder statischer Webserver). Die Liste der Voter steht in ihrer eigenen `config.json`. Damit legt der Betreiber fest, welche Voter die SPA überhaupt ansprechen darf.
+- **Embedded:** Each voter delivers the SPA itself (`internal/webui`). The SPA is therefore reachable at the address of every voter.
+- **External:** The SPA runs on its own host (container, CDN or static web server). The list of voters is in its own `config.json`. This way the operator determines which voters the SPA may contact at all.
 
-**Was der Client-Failover leistet:**
+**What client failover does:**
 
-- Beim Start prüft die SPA alle konfigurierten Voter parallel über `GET /api/v1/health` (Timeout 2 s) und wählt den schnellsten gesunden Node. Gesund heißt: HTTP 200, nicht `degraded` und nicht `stale`.
-- Bei einem Netzwerkfehler, einem Timeout oder den Antworten 502, 503 und 504 sperrt die SPA den Node für 30 s. Jede weitere Sperre verdoppelt die Dauer bis höchstens 5 min, mit ±20 % Jitter. Danach wechselt sie auf den nächsten gesunden Node.
-- Nodes, deren Antwortzeit höchstens 20 % über der des schnellsten liegt, gelten als gleich schnell. Dann entscheidet die Reihenfolge der Liste.
-- Alle 60 s prüft sie bei sichtbarem Tab erneut. Sie wechselt dabei nur, wenn der aktuelle Node ungesund ist. Auf einen schnelleren Node wechselt sie nicht von selbst, nur nach einem Fehler (ADR 0036, 2B).
-- Sie wiederholt nur Anfragen, die sicher sind (Abschnitt 7).
-- Die Node-Liste lädt sie nach der Auswahl und alle 5 min von `GET /api/v1/cluster/nodes` nach. Das Nachladen kann die Liste nur einengen (Abschnitt 7).
+- At startup the SPA checks all configured voters in parallel via `GET /api/v1/health` (timeout 2 s) and selects the fastest healthy node. Healthy means: HTTP 200, not `degraded` and not `stale`.
+- On a network error, a timeout, or the responses 502, 503 and 504, the SPA blocks the node for 30 s. Each further block doubles the duration, up to at most 5 min, with ±20 % jitter. Afterwards it switches to the next healthy node.
+- Nodes whose response time is at most 20 % above that of the fastest node count as equally fast. In that case the order in the list decides.
+- Every 60 s, while the tab is visible, it checks again. It switches only if the current node is unhealthy. It does not switch to a faster node on its own; it switches only after an error (ADR 0036, 2B).
+- It retries only requests that are safe (section 7).
+- It loads the node list after the selection and every 5 min thereafter from `GET /api/v1/cluster/nodes`. Reloading can only narrow the list (section 7).
 
-**Was der Client-Failover nicht leistet:**
+**What client failover does not do:**
 
-- **Kein Proxy.** Der Browser spricht die Voter direkt an. Es gibt keine Lastverteilung je Anfrage.
-- **Keine Garantie für frische Lesezugriffe.** Ein Follower kann beim Lesen kurz hinter dem Leader liegen. Der Health-Check meldet `stale: true`, wenn der letzte Kontakt zum Leader länger als 10 s her ist, der Voter keinen Leader kennt oder mehr als 1 000 committete Einträge noch nicht angewendet hat (`internal/cluster/stale.go`). Die SPA meidet solche Nodes. Das mildert das Problem, verhindert es aber nicht.
-- **Keine stille Wiederholung unsicherer Schreibzugriffe** und **keine Wiederholung der Anmeldung** (Abschnitt 7).
-- **Keine Bindung der Anmeldung an einen Node.** Das Access-Token gilt auf allen Votern. Der Refresh-Cookie (Abschnitt 5) bestimmt, ob ein Wechsel eine Sitzung überlebt.
-- **WebSocket-Verbindungen** bleiben an den Node gebunden, auf dem das Ticket ausgestellt wurde. Ein Ticket gilt nur dort.
+- **No proxy.** The browser talks to the voters directly. There is no load balancing per request.
+- **No guarantee for fresh reads.** A follower may briefly lag behind the leader on reads. The health check reports `stale: true` if the last contact with the leader was more than 10 s ago, if the voter knows no leader, or if more than 1,000 committed entries are not yet applied (`internal/cluster/stale.go`). The SPA avoids such nodes. This mitigates the problem but does not prevent it.
+- **No silent retry of unsafe writes** and **no retry of the sign-in** (section 7).
+- **No binding of the sign-in to a node.** The access token is valid on all voters. The refresh cookie (section 5) determines whether a switch survives the session.
+- **WebSocket connections** remain bound to the node on which the ticket was issued. A ticket is valid only there.
 
-## 2. Voraussetzungen am Cluster
+## 2. Prerequisites on the cluster
 
-### 2.1 PUBLIC_URL je Voter
+### 2.1 PUBLIC_URL per voter
 
-Jeder Voter setzt `PUBLIC_URL` auf die Adresse, unter der Browser ihn erreichen, zum Beispiel `https://n1.example.com`. Der Voter übernimmt diese Adresse ins Node-Register, und die anderen Voter nehmen sie in ihre Failover-Liste auf.
+Each voter sets `PUBLIC_URL` to the address under which browsers reach it, for example `https://n1.example.com`. The voter writes this address into the node register, and the other voters add it to their failover list.
 
-Regeln (`internal/publicorigin/publicorigin.go`, dieselben Regeln gelten für `FRONTEND_NODES`):
+Rules (`internal/publicorigin/publicorigin.go`; the same rules apply to `FRONTEND_NODES`):
 
-- absolute URL mit Schema `https`, oder `http` nur für `localhost`, `127.0.0.1` und `[::1]`;
-- kein Benutzername, kein Pfad (ein einzelnes `/` ist erlaubt), keine Query, kein Fragment, auch nicht leer (`?` oder `#`);
-- Port 1 bis 65535, höchstens 256 Zeichen, nur druckbares ASCII ohne Leerzeichen.
+- absolute URL with scheme `https`, or `http` only for `localhost`, `127.0.0.1` and `[::1]`;
+- no user name, no path (a single `/` is allowed), no query, no fragment, not even an empty one (`?` or `#`);
+- port 1 to 65535, at most 256 characters, only printable ASCII without spaces.
 
-Gespeichert wird der normalisierte Origin: Kleinbuchstaben, Standardport entfernt. Beispiel: `HTTPS://N1.example.com:443/` wird zu `https://n1.example.com`.
+The normalized origin is stored: lowercase, default port removed. Example: `HTTPS://N1.example.com:443/` becomes `https://n1.example.com`.
 
-Erfüllt die Adresse die Regeln nicht, startet der Voter trotzdem. Er schreibt die Warnung `PUBLIC_URL is not a plain origin; client failover will not list this voter` ins Log (`internal/clusterhost/clusterhost.go`). Das Register nimmt die Adresse nicht auf. Der Voter fehlt dann in der Failover-Liste der anderen Voter und in der Liste eines externen Frontends, das seine Liste nachlädt.
+If the address does not meet the rules, the voter starts anyway. It writes the warning `PUBLIC_URL is not a plain origin; client failover will not list this voter` to the log (`internal/clusterhost/clusterhost.go`). The register does not accept the address. The voter is then missing from the failover list of the other voters, and from the list of an external frontend that reloads its list.
 
-Ohne gültige eigene `PUBLIC_URL` liefert ein Voter außerdem eine leere Node-Liste in seiner `config.json`. Seine eingebettete SPA bleibt dann beim Origin der Seite und wechselt nicht (ADR 0036, 1B). Die CORS-Freigabe für die anderen Voter gilt trotzdem.
+Without a valid own `PUBLIC_URL`, a voter also delivers an empty node list in its `config.json`. Its embedded SPA then stays on the origin of the page and does not switch (ADR 0036, 1B). The CORS approval for the other voters still applies.
 
-### 2.2 Befehlsstufe 11
+### 2.2 Command level 11
 
-Ein Voter speichert `PUBLIC_URL` erst ab Befehlsstufe 11 im Register (`internal/cluster/nodes.go`). Solange der Cluster darunter liegt, wird die Adresse stillschweigend nicht übernommen. Es gibt dann keine Fehlermeldung.
+A voter stores `PUBLIC_URL` in the register only from command level 11 onward (`internal/cluster/nodes.go`). As long as the cluster is below that level, the address is silently not adopted. No error message is shown.
 
-- Der Leader hebt die Befehlsstufe an, sobald alle Voter eine Version mit Stufe 11 melden. Den Ablauf eines Updates beschreibt [cluster.md](cluster.md).
-- Bis dahin funktioniert ein externes Frontend mit der eigenen `config.json` trotzdem. Es fehlt nur das Nachladen der Liste, weil die älteren Voter den Endpunkt `/api/v1/cluster/nodes` nicht haben. Die SPA behält dann die konfigurierte Liste.
-- Der Failover zwischen Votern über das Register ist erst nach dem Anheben der Stufe vollständig.
+- The leader raises the command level as soon as all voters report a version with level 11. The sequence of an update is described in [cluster.md](cluster.md).
+- Until then, an external frontend works with its own `config.json` anyway. Only the reloading of the list is missing, because the older voters do not have the endpoint `/api/v1/cluster/nodes`. The SPA then keeps the configured list.
+- Failover between voters via the register is only complete after the level has been raised.
 
 ### 2.3 CORS
 
-Ein Voter beantwortet CORS-Anfragen nur für Origins auf seiner Freigabeliste. Diese besteht aus drei Quellen (`internal/server/security.go`, ADR 0036):
+A voter answers CORS requests only for origins on its approval list. This list consists of three sources (`internal/server/security.go`, ADR 0036):
 
-- `CORS_ORIGINS` der eigenen Konfiguration,
-- der eigene `PUBLIC_URL`,
-- die `PUBLIC_URL` aller anderen Voter aus dem Register. Diese Freigabe läuft automatisch, die Voter müssen sie nicht selbst pflegen.
+- `CORS_ORIGINS` of the voter's own configuration,
+- the voter's own `PUBLIC_URL`,
+- the `PUBLIC_URL` of all other voters from the register. This approval applies automatically; the voters do not have to maintain it themselves.
 
-Für externe Frontends gilt:
+For external frontends the following applies:
 
-- **`CORS_ORIGINS` auf jedem Voter** muss den Origin jedes externen Frontends enthalten, also Schema, Host und Port, ohne Pfad. Beispiel: `CORS_ORIGINS=https://uptime.example.com`. Nicht erlaubt sind `*` und `null`.
-- Ohne diesen Eintrag schlagen `/api/v1/health` und `/api/v1/cluster/nodes` im Browser fehl. Die Gesundheitsprüfung meldet dann Status 0, und die SPA findet keinen Node.
-- Die Freigabe gilt für Bearer-Anfragen. Cookies werden nur auf `/api/v1/auth/*` und `/api/v1/me/password` mitgeschickt (Abschnitt 5).
-- Die Änderung von `CORS_ORIGINS` wirkt erst nach einem Neustart des Voters.
+- **`CORS_ORIGINS` on every voter** must contain the origin of every external frontend, i.e. scheme, host and port, without path. Example: `CORS_ORIGINS=https://uptime.example.com`. `*` and `null` are not allowed.
+- Without this entry, `/api/v1/health` and `/api/v1/cluster/nodes` fail in the browser. The health check then reports status 0, and the SPA finds no node.
+- The approval applies to bearer requests. Cookies are sent only to `/api/v1/auth/*` and `/api/v1/me/password` (section 5).
+- A change to `CORS_ORIGINS` takes effect only after a restart of the voter.
 
-## 3. Varianten der Auslieferung
+## 3. Delivery variants
 
-| Variante | Was läuft | Konfiguration | Geeignet für |
+| Variant | What runs | Configuration | Suitable for |
 | --- | --- | --- | --- |
-| Eingebettet im Voter | die SPA des Voters (`internal/webui`) | `PUBLIC_URL` je Voter, Register | Standardbetrieb, ein Host je Voter |
-| `pulsequorum frontend` | Unterbefehl im Image `ghcr.io/joinsider/pulsequorum:<version>` (distroless, nonroot) | Umgebungsvariablen | Frontend getrennt von den Votern, ohne eigenen Webserver |
-| nginx-Image `pulsequorum-web` | `ghcr.io/joinsider/pulsequorum-web:<version>` (offizielles nginx, UID 101, Port 8080) | Umgebungsvariablen, beim Start erzeugt | Container-Betrieb mit Standard-Webserver |
-| Statisches Archiv `pulsequorum-web_<version>.tar.gz` | nur Dateien, für CDN oder statischen Host | `config.json` von Hand, `_headers` per Befehl | Hosts ohne Container, zum Beispiel Cloudflare Pages oder Netlify |
+| Embedded in the voter | the voter's SPA (`internal/webui`) | `PUBLIC_URL` per voter, register | Standard operation, one host per voter |
+| `pulsequorum frontend` | subcommand in the image `ghcr.io/joinsider/pulsequorum:<version>` (distroless, nonroot) | environment variables | Frontend separate from the voters, without its own web server |
+| nginx image `pulsequorum-web` | `ghcr.io/joinsider/pulsequorum-web:<version>` (official nginx, UID 101, port 8080) | environment variables, generated at startup | Container operation with a standard web server |
+| Static archive `pulsequorum-web_<version>.tar.gz` | files only, for a CDN or static host | `config.json` by hand, `_headers` via command | Hosts without containers, for example Cloudflare Pages or Netlify |
 
-Die Images sind mehrarchitektur (`linux/amd64`, `linux/arm64`). Eine lokale Variante des nginx-Images entsteht mit `make docker-web` als `pulsequorum-web:dev`.
+The images are multi-architecture (`linux/amd64`, `linux/arm64`). A local variant of the nginx image is built with `make docker-web` as `pulsequorum-web:dev`.
 
 ### 3.1 pulsequorum frontend
 
-Das Image `ghcr.io/joinsider/pulsequorum` startet mit `/pulsequorum` als Einstiegspunkt. Der Unterbefehl `frontend` liefert die SPA, eine aus den Umgebungsvariablen erzeugte `config.json` und die Sicherheits-Header aus. Er spricht keine API an und hat keinen Raft-Zustand.
+The image `ghcr.io/joinsider/pulsequorum` starts with `/pulsequorum` as its entrypoint. The subcommand `frontend` delivers the SPA, a `config.json` generated from the environment variables, and the security headers. It does not contact any API and has no Raft state.
 
 ```sh
 docker run --rm -p 8080:8080 \
@@ -91,17 +91,17 @@ docker run --rm -p 8080:8080 \
   ghcr.io/joinsider/pulsequorum:<version> frontend
 ```
 
-Der Healthcheck des Images ruft `pulsequorum healthcheck` auf. Der liest `HTTP_ADDR` (Standard `:8080`) und fragt dort `/healthz` ab. Ändern Sie `FRONTEND_LISTEN`, setzen Sie `HTTP_ADDR` auf denselben Wert, sonst meldet Docker den Container als ungesund.
+The health check of the image calls `pulsequorum healthcheck`. It reads `HTTP_ADDR` (default `:8080`) and queries `/healthz` there. If you change `FRONTEND_LISTEN`, set `HTTP_ADDR` to the same value; otherwise Docker reports the container as unhealthy.
 
-### 3.2 nginx-Image pulsequorum-web
+### 3.2 nginx image pulsequorum-web
 
-Das Image basiert auf dem offiziellen `nginx` (Alpine, digest-gepinnt, Alpine-Updates beim Build), läuft als UID 101 und enthält die SPA, den Helfer `pulsequorum-webconfig` und `deploy/web/nginx.conf`. Beim Start schreibt das Skript `10-pulsequorum-webconfig.sh` die `config.json` und die Header-Datei nach `/tmp/pulsequorum`. Ungültige Umgebungsvariablen lassen den Start scheitern.
+The image is based on the official `nginx` (Alpine, digest-pinned, Alpine updates applied at build time). It runs as UID 101 and contains the SPA, the helper `pulsequorum-webconfig` and `deploy/web/nginx.conf`. At startup the script `10-pulsequorum-webconfig.sh` writes the `config.json` and the header file to `/tmp/pulsequorum`. Invalid environment variables make the startup fail.
 
-- `/api/` antwortet mit 404. nginx leitet nie an die Voter weiter.
-- `index.html` und `config.json` sind `no-store`, gehashte Bundles `immutable`.
-- `/healthz` liefert den Container-Healthcheck.
+- `/api/` responds with 404. nginx never forwards requests to the voters.
+- `index.html` and `config.json` are `no-store`; hashed bundles are `immutable`.
+- `/healthz` serves the container health check.
 
-Das Image ist für ein Root-Dateisystem nur zum Lesen gedacht. Der Container schreibt ausschließlich nach `/tmp`:
+The image is intended for a read-only root filesystem. The container writes only to `/tmp`:
 
 ```sh
 docker run --rm -p 8080:8080 \
@@ -111,12 +111,12 @@ docker run --rm -p 8080:8080 \
   ghcr.io/joinsider/pulsequorum-web:<version>
 ```
 
-### 3.3 Statisches Archiv
+### 3.3 Static archive
 
-Das Archiv `pulsequorum-web_<version>.tar.gz` (GoReleaser, `.goreleaser.yaml`) enthält die SPA unter einem Verzeichnis `pulsequorum-web/`, dazu `config.example.json`, `LICENSE` und `THIRD_PARTY_NOTICES.md`. Die `config.json` und die Header muss der Betreiber selbst erzeugen:
+The archive `pulsequorum-web_<version>.tar.gz` (GoReleaser, `.goreleaser.yaml`) contains the SPA under a directory `pulsequorum-web/`, plus `config.example.json`, `LICENSE` and `THIRD_PARTY_NOTICES.md`. The operator must create the `config.json` and the headers themselves:
 
-1. `config.example.json` nach `config.json` kopieren und die Liste `nodes` sowie `auth` anpassen (Abschnitt 4.2).
-2. Die Header-Datei mit demselben Befehl und denselben Umgebungsvariablen erzeugen, die auch der Liste entsprechen:
+1. Copy `config.example.json` to `config.json` and adapt the list `nodes` and `auth` (section 4.2).
+2. Generate the header file with the same command and the same environment variables that also match the list:
 
    ```sh
    docker run --rm \
@@ -125,37 +125,37 @@ Das Archiv `pulsequorum-web_<version>.tar.gz` (GoReleaser, `.goreleaser.yaml`) e
      ghcr.io/joinsider/pulsequorum:<version> frontend headers --format netlify > _headers
    ```
 
-   Die Datei `_headers` gilt für Cloudflare Pages und Netlify. Mit `--format nginx` entsteht stattdessen eine `include`-Datei für nginx.
+   The file `_headers` applies to Cloudflare Pages and Netlify. With `--format nginx`, an `include` file for nginx is created instead.
 
-Die `config.json` und die CSP in `_headers` müssen dieselbe Node-Liste enthalten. Sonst blockiert der Browser entweder den Failover, oder die CSP erlaubt mehr, als die SPA nutzt. Beim Ändern der Liste werden beide Dateien neu erzeugt.
+The `config.json` and the CSP in `_headers` must contain the same node list. Otherwise the browser either blocks the failover, or the CSP allows more than the SPA uses. When the list is changed, both files are regenerated.
 
-Auf Hosts ohne Header-Unterstützung fehlen die Header. GitHub Pages erlaubt keine eigenen Response-Header. Dort fehlen damit `frame-ancestors` (Schutz vor Einbettung), `X-Frame-Options` und HSTS. Ein `<meta>`-Ersatz für die CSP erzeugt das Projekt nicht. Für Produktivbetrieb ist ein Host mit Header-Unterstützung zu bevorzugen.
+On hosts without header support the headers are missing. GitHub Pages does not allow custom response headers. There, `frame-ancestors` (protection against embedding), `X-Frame-Options` and HSTS are therefore missing. The project does not generate a `<meta>` substitute for the CSP. For production operation, a host with header support is preferable.
 
-## 4. Konfiguration
+## 4. Configuration
 
-### 4.1 Umgebungsvariablen
+### 4.1 Environment variables
 
-Diese Variablen gelten für `pulsequorum frontend`, `pulsequorum frontend headers` und das nginx-Image. Alle Werte werden beim Start geprüft. Alle Fehler erscheinen gemeinsam, eingeleitet mit `invalid configuration:`.
+These variables apply to `pulsequorum frontend`, `pulsequorum frontend headers` and the nginx image. All values are checked at startup. All errors appear together, introduced by `invalid configuration:`.
 
-| Variable | Standard | Prüfregel |
+| Variable | Default | Validation rule |
 | --- | --- | --- |
-| `FRONTEND_NODES` | – (Pflicht) | Kommagetrennte Origins der Voter, mindestens einer. Jeder Eintrag muss die Regeln aus Abschnitt 2.1 erfüllen. Doppelte Einträge entfallen, die Reihenfolge bleibt erhalten. |
-| `AUTH_MODE` | `local` | `local` oder `oidc`. `zitadel` gibt es hier nicht. |
-| `OIDC_ISSUER` | – | Nur bei `oidc`, Pflicht. Absolute `http(s)`-URL mit Host. Muss exakt dem Claim `iss` entsprechen. |
-| `OIDC_CLIENT_ID` | – | Nur bei `oidc`, Pflicht. Client-ID der SPA. Muss in `OIDC_CLIENT_IDS` jedes Voters stehen (Abschnitt 6). |
-| `OIDC_SCOPES` | `openid profile offline_access` | Nur bei `oidc`. Komma oder Leerzeichen als Trennzeichen. Muss `openid` enthalten. `offline_access` ist für den Refresh nötig. |
-| `FRONTEND_LISTEN` | `:8080` | Listen-Adresse des Frontend-Hosts. |
-| `FRONTEND_TLS_CERT` | leer | Zertifikatsdatei. Nur zusammen mit `FRONTEND_TLS_KEY`. |
-| `FRONTEND_TLS_KEY` | leer | Schlüsseldatei. Nur zusammen mit `FRONTEND_TLS_CERT`. |
-| `FRONTEND_HSTS` | `auto` | `auto` (nur mit TLS), `on` oder `off`. HSTS setzt `max-age=31536000`. |
+| `FRONTEND_NODES` | – (required) | Comma-separated origins of the voters, at least one. Each entry must meet the rules in section 2.1. Duplicate entries are dropped; the order is kept. |
+| `AUTH_MODE` | `local` | `local` or `oidc`. `zitadel` is not available here. |
+| `OIDC_ISSUER` | – | Only with `oidc`, required. Absolute `http(s)` URL with a host. Must match the claim `iss` exactly. |
+| `OIDC_CLIENT_ID` | – | Only with `oidc`, required. Client ID of the SPA. Must be in `OIDC_CLIENT_IDS` of every voter (section 6). |
+| `OIDC_SCOPES` | `openid profile offline_access` | Only with `oidc`. Comma or space as separator. Must contain `openid`. `offline_access` is required for the refresh. |
+| `FRONTEND_LISTEN` | `:8080` | Listen address of the frontend host. |
+| `FRONTEND_TLS_CERT` | empty | Certificate file. Only together with `FRONTEND_TLS_KEY`. |
+| `FRONTEND_TLS_KEY` | empty | Key file. Only together with `FRONTEND_TLS_CERT`. |
+| `FRONTEND_HSTS` | `auto` | `auto` (only with TLS), `on` or `off`. HSTS sets `max-age=31536000`. |
 
-Bei `AUTH_MODE=local` sind `OIDC_ISSUER`, `OIDC_CLIENT_ID` und `OIDC_SCOPES` verboten, wenn sie gesetzt sind. Die Meldung lautet dann etwa `OIDC_ISSUER: must be empty when AUTH_MODE is local`.
+With `AUTH_MODE=local`, `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_SCOPES` are forbidden if they are set. The message then reads, for example, `OIDC_ISSUER: must be empty when AUTH_MODE is local`.
 
-Das nginx-Image erhält die Werte über dieselben Variablen. Der Helfer `pulsequorum-webconfig` beendet sich bei ungültiger Konfiguration mit Code 1, der Container startet dann nicht.
+The nginx image receives the values via the same variables. The helper `pulsequorum-webconfig` terminates with code 1 on an invalid configuration; the container then does not start.
 
 ### 4.2 config.json
 
-Die `config.json` ist die Vertrauensgrenze der SPA (Abschnitt 7). Der Frontend-Host erzeugt sie aus den Umgebungsvariablen. Im statischen Archiv schreibt der Betreiber sie selbst. Beispiel nach `web/public/config.example.json`:
+The `config.json` is the trust boundary of the SPA (section 7). The frontend host generates it from the environment variables. In the static archive, the operator writes it themselves. Example, based on `web/public/config.example.json`:
 
 ```json
 {
@@ -169,114 +169,114 @@ Die `config.json` ist die Vertrauensgrenze der SPA (Abschnitt 7). Der Frontend-H
 }
 ```
 
-- `nodes`: Reihenfolge ist wichtig. Der erste nicht gesperrte Node ist der Rückfall, wenn kein Node die Gesundheitsprüfung besteht. Beim Wechsel nach einem Fehler gilt ebenfalls die Reihenfolge.
-- `auth.mode`: `local` oder `oidc`. Bei `local` fehlen `issuer`, `clientId` und `scopes`.
-- Ungültige Einträge in `nodes` verwirft die SPA still. Sie zeigt keine Meldung an. Prüfen Sie die Liste daher nach jeder Änderung mit der Gesundheitsprüfung (Abschnitt 9).
-- Meldet `/api/v1/cluster/nodes` einen Voter, der nicht in `nodes` steht, ignoriert die SPA ihn und schreibt einmal eine Warnung in die Browser-Konsole.
-- Ein Frontend-Host liest die Datei nur beim Start. Nach einer Änderung der Umgebungsvariablen den Container neu starten.
+- `nodes`: The order matters. The first unblocked node is the fallback if no node passes the health check. When switching after an error, the order also applies.
+- `auth.mode`: `local` or `oidc`. With `local`, `issuer`, `clientId` and `scopes` are omitted.
+- The SPA silently discards invalid entries in `nodes`. It displays no message. Therefore, check the list after every change with the health check (section 9).
+- If `/api/v1/cluster/nodes` reports a voter that is not in `nodes`, the SPA ignores it and writes a warning to the browser console once.
+- A frontend host reads the file only at startup. After a change to the environment variables, restart the container.
 
-## 5. Domains und Cookies
+## 5. Domains and cookies
 
-Das Refresh-Token wird als Cookie gespeichert (`internal/api/auth.go`):
+The refresh token is stored as a cookie (`internal/api/auth.go`):
 
 - `HttpOnly; Secure; SameSite=Strict; Path=/api/v1/auth`
-- `Domain` aus `AUTH_COOKIE_DOMAIN` (Standard leer: nur für den Host, der das Cookie gesetzt hat).
+- `Domain` from `AUTH_COOKIE_DOMAIN` (default empty: only for the host that set the cookie).
 
-`SameSite=Strict` bedeutet: Der Browser schickt das Cookie nur bei Anfragen innerhalb derselben **Site**. Zwei Origins sind dieselbe Site, wenn sie dieselbe registrierbare Domain (eTLD+1 nach der Public Suffix List) und dasselbe Schema haben. Ports zählen nicht.
+`SameSite=Strict` means: the browser sends the cookie only for requests within the same **site**. Two origins are the same site if they have the same registrable domain (eTLD+1 according to the Public Suffix List) and the same scheme. Ports do not count.
 
-- `status.example.com` und `mon1.example.com` sind same-site.
-- `https://uptime.example.com` und `http://uptime.example.com` sind cross-site, weil das Schema abweicht.
-- `*.pages.dev`, `*.github.io` und `*.netlify.app` stehen auf der Public Suffix List. Jedes Projekt dort ist eine eigene Site. Ein Frontend dort ist gegenüber den Votern immer cross-site.
+- `status.example.com` and `mon1.example.com` are same-site.
+- `https://uptime.example.com` and `http://uptime.example.com` are cross-site, because the scheme differs.
+- `*.pages.dev`, `*.github.io` and `*.netlify.app` are on the Public Suffix List. Each project there is its own site. A frontend there is always cross-site with respect to the voters.
 
-**Matrix Host mal Auth-Modus:**
+**Matrix of host and auth mode:**
 
-| Lage | `AUTH_MODE=local` | `AUTH_MODE=oidc` |
+| Situation | `AUTH_MODE=local` | `AUTH_MODE=oidc` |
 | --- | --- | --- |
-| Eingebettete SPA, Voter unter eigener Adresse | ja. Mit gemeinsamer `AUTH_COOKIE_DOMAIN` Failover ohne Neu-Login | ja |
-| Frontend `uptime.example.com`, Voter `n1.uptime.example.com` usw. (same-site) | ja, mit `AUTH_COOKIE_DOMAIN=uptime.example.com` auf jedem Voter | ja |
-| Frontend `status.example.com`, Voter `mon1.example.com` (same-site, andere Subdomain) | ja, wie oben | ja |
-| Frontend `http://localhost:8080`, Voter `http://localhost:8081` bis `8083` (Entwicklung) | ja, Ports zählen nicht | ja |
-| Frontend unter fremder Domain (`*.pages.dev`, `*.netlify.app`, andere Domain) | nein. Das Cookie wird nicht gesendet, die Anmeldung scheitert | ja |
-| Frontend `https`, Voter `http` (Schema abweichend) | nein, cross-site | ja |
+| Embedded SPA, voter under its own address | yes. With a shared `AUTH_COOKIE_DOMAIN`, failover without re-login | yes |
+| Frontend `uptime.example.com`, voters `n1.uptime.example.com` etc. (same-site) | yes, with `AUTH_COOKIE_DOMAIN=uptime.example.com` on every voter | yes |
+| Frontend `status.example.com`, voter `mon1.example.com` (same-site, other subdomain) | yes, as above | yes |
+| Frontend `http://localhost:8080`, voters `http://localhost:8081` to `8083` (development) | yes, ports do not count | yes |
+| Frontend under a foreign domain (`*.pages.dev`, `*.netlify.app`, other domain) | no. The cookie is not sent, sign-in fails | yes |
+| Frontend `https`, voter `http` (scheme differs) | no, cross-site | yes |
 
-**Folgen für den Failover im Modus `local`:**
+**Consequences for failover in `local` mode:**
 
-- **Mit gemeinsamer Cookie-Domain** kann jeder Voter den Refresh übernehmen. Ein Wechsel beendet die Sitzung nicht.
-- **Ohne gemeinsame Domain** gilt das Cookie nur für den Voter, der es gesetzt hat. Nach einem Wechsel schlägt der Refresh fehl. Die SPA versucht es beim nächsten Anlass erneut, solange das Access-Token noch gültig ist. Danach endet die Sitzung, und der Nutzer muss sich neu anmelden.
-- **Verlorene Antwort beim Refresh:** Der Server rotiert das Refresh-Token. Kommt die neue Cookie-Antwort wegen eines Ausfalls nicht an, verwendet der Browser beim nächsten Versuch das alte Token. Der Server wertet das als Wiederverwendung und widerruft die ganze Sitzungsfamilie (FA-AUTH-03). Folge: Neu-Login. Eine Kulanzfrist ist als offene Frage O3 in ADR 0036 vermerkt und nicht umgesetzt.
+- **With a shared cookie domain**, every voter can take over the refresh. A switch does not end the session.
+- **Without a shared domain**, the cookie applies only to the voter that set it. After a switch, the refresh fails. The SPA tries again at the next opportunity, as long as the access token is still valid. After that the session ends, and the user must sign in again.
+- **Lost response during refresh:** The server rotates the refresh token. If the new cookie response does not arrive because of an outage, the browser uses the old token on the next attempt. The server treats this as reuse and revokes the entire session family (FA-AUTH-03). Consequence: a new sign-in is required. A grace period is noted as open question O3 in ADR 0036 and is not implemented.
 
-**Warnung im Log.** Jeder Voter mit `AUTH_MODE=local` prüft beim Start jeden Eintrag in `CORS_ORIGINS` gegen seine eigene `PUBLIC_URL`. Liegt ein Eintrag cross-site, schreibt er die Warnung `CORS origin is cross-site to PUBLIC_URL; local login will not work there`. Die Prüfung fehlt, wenn `PUBLIC_URL` leer ist. Eine Warnung zeigt also an, dass die lokale Anmeldung von diesem Origin nicht funktioniert. Setzen Sie in diesem Fall `AUTH_MODE=oidc` oder ein Frontend unter einer Domain derselben Site.
+**Warning in the log.** Every voter with `AUTH_MODE=local` checks each entry in `CORS_ORIGINS` against its own `PUBLIC_URL` at startup. If an entry is cross-site, it writes the warning `CORS origin is cross-site to PUBLIC_URL; local login will not work there`. The check is omitted if `PUBLIC_URL` is empty. A warning therefore indicates that local sign-in does not work from this origin. In this case, set `AUTH_MODE=oidc` or serve the frontend under a domain of the same site.
 
-**Empfehlung.** Verwenden Sie für den Betrieb mit lokaler Anmeldung eine eigene Subdomain für das Frontend und eine gemeinsame Domain für alle Voter, zum Beispiel `uptime.example.com` für die SPA und `n1.uptime.example.com` bis `n3.uptime.example.com` für die Voter. Setzen Sie `AUTH_COOKIE_DOMAIN=uptime.example.com` auf jedem Voter. Das Cookie gilt dann für alle Subdomains, aber nur unter `Path=/api/v1/auth`. Die Angriffsfläche wächst dadurch auf alle Hosts unter dieser Domain.
+**Recommendation.** For operation with local sign-in, use a dedicated subdomain for the frontend and a shared domain for all voters, for example `uptime.example.com` for the SPA and `n1.uptime.example.com` through `n3.uptime.example.com` for the voters. Set `AUTH_COOKIE_DOMAIN=uptime.example.com` on every voter. The cookie then applies to all subdomains, but only under `Path=/api/v1/auth`. The attack surface thereby grows to all hosts under this domain.
 
 ## 6. OIDC
 
-Ein Access-Token ist an Issuer und Audience gebunden. Alle Voter mit derselben OIDC-Konfiguration akzeptieren es. Den Refresh übernimmt die SPA direkt beim Identity Provider. Der Failover zwischen Votern berührt die Anmeldung daher nicht (ADR 0036, Frage 5). Für externe Frontends gilt außerdem:
+An access token is bound to issuer and audience. All voters with the same OIDC configuration accept it. The SPA refreshes directly with the identity provider. The failover between voters therefore does not affect sign-in (ADR 0036, question 5). For external frontends, the following also applies:
 
-- **Redirect-URIs** hängen am **Origin der SPA**, nicht am Voter. Tragen Sie beim IdP für jeden Origin, unter dem die SPA läuft, die Redirect-URI `https://<host>/auth/callback` und die Post-Logout-URI `https://<host>/login` ein (siehe [oidc.md](oidc.md), Abschnitt 2). Ein externes Frontend auf `https://uptime.example.com` braucht genau diese Einträge, auch wenn es die Voter unter anderen Adressen anspricht.
-- **Web Origins beim IdP.** Der Token-Endpunkt muss den Origin der SPA für CORS erlauben. Keycloak nennt das „Web Origins“. Bei anderen Anbietern prüfen Sie die Einstellung selbst.
-- **Issuer in der CSP.** Die `connect-src`-Richtlinie erhält den Origin von `OIDC_ISSUER` automatisch (`webfront.SPACSP`). Eine manuelle Pflege entfällt.
-- **Client-ID auf den Votern.** Die `OIDC_CLIENT_ID` des Frontends muss auf jedem Voter in `OIDC_CLIENT_IDS` stehen, sonst lehnt der Voter das Token ab (siehe [oidc.md](oidc.md)).
-- **Scopes.** `offline_access` ist für den Refresh nötig. Ohne diesen Scope läuft die Sitzung nach dem Ablauf des Access-Tokens ab.
+- **Redirect URIs** are tied to the **origin of the SPA**, not to the voter. At the IdP, enter for every origin under which the SPA runs the redirect URI `https://<host>/auth/callback` and the post-logout URI `https://<host>/login` (see [oidc.md](oidc.md), section 2). An external frontend on `https://uptime.example.com` needs exactly these entries, even if it contacts the voters under other addresses.
+- **Web origins at the IdP.** The token endpoint must allow the origin of the SPA for CORS. Keycloak calls this setting "Web Origins". For other providers, check the setting yourself.
+- **Issuer in the CSP.** The `connect-src` policy automatically receives the origin of `OIDC_ISSUER` (`webfront.SPACSP`). Manual maintenance is not required.
+- **Client ID on the voters.** The `OIDC_CLIENT_ID` of the frontend must appear in `OIDC_CLIENT_IDS` on every voter; otherwise the voter rejects the token (see [oidc.md](oidc.md)).
+- **Scopes.** `offline_access` is required for the refresh. Without this scope, the session expires when the access token expires.
 
-## 7. Sicherheit
+## 7. Security
 
-**Vertrauensgrenze.** Die `config.json` des Betreibers ist die einzige Quelle für die Liste der Voter, die ein externes Frontend anspricht (ADR 0036, Entscheidung 1B). Ein Voter kann die Liste nur einengen, nie erweitern: Die SPA übernimmt aus `/api/v1/cluster/nodes` nur Einträge, die bereits in der eigenen `config.json` stehen (`trustedNodes` in `web/src/app/core/failover/node-origins.ts`). Ein neuer Voter muss deshalb in der `config.json` des Frontends eingetragen werden, bevor die SPA ihn nutzt. Die Liste einer Anfrage ist also nicht vertrauenswürdig.
+**Trust boundary.** The operator's `config.json` is the only source for the list of voters that an external frontend contacts (ADR 0036, decision 1B). A voter can only narrow the list, never extend it: the SPA takes from `/api/v1/cluster/nodes` only entries that already appear in its own `config.json` (`trustedNodes` in `web/src/app/core/failover/node-origins.ts`). A new voter must therefore be entered in the frontend's `config.json` before the SPA uses it. The list in a response is thus not trustworthy.
 
-**Content-Security-Policy.** Die SPA setzt `connect-src 'self'` und erweitert es um genau die Origins der Liste, jeweils als `https://` und `wss://` (bei `http` für Loopback als `http://` und `ws://`), und um den Issuer. Ein Platzhalter `*` gibt es nicht. Der Browser setzt damit dieselbe Grenze durch, die die SPA in JavaScript prüft. Ein manipulierter Voter-Eintrag oder eine manipulierte Antwort von `/api/v1/cluster/nodes` kann so keine Anfragen mit Bearer-Token an Hosts außerhalb der eigenen `config.json` lenken.
+**Content Security Policy.** The SPA sets `connect-src 'self'` and extends it by exactly the origins of the list, each as `https://` and `wss://` (for `http` on loopback as `http://` and `ws://`), and by the issuer. A wildcard `*` does not exist. The browser thus enforces the same boundary that the SPA checks in JavaScript. A manipulated voter entry or a manipulated response from `/api/v1/cluster/nodes` cannot direct requests with a bearer token to hosts outside the own `config.json`.
 
-**Anmeldedaten.** Cookies werden nur auf `/api/v1/auth/*` und `/api/v1/me/password` mitgeschickt (`credentials: include` nur dort). Bearer-Anfragen laufen ohne Cookies. Die Voter beantworten `Access-Control-Allow-Credentials` nur auf diesen Pfaden.
+**Credentials.** Cookies are sent only to `/api/v1/auth/*` and `/api/v1/me/password` (`credentials: include` only there). Bearer requests run without cookies. The voters answer `Access-Control-Allow-Credentials` only on these paths.
 
-**Wiederholung.** Die SPA wiederholt nur, was sicher ist (`web/src/app/core/failover/retry-policy.ts`):
+**Retry.** The SPA retries only what is safe (`web/src/app/core/failover/retry-policy.ts`):
 
-- GET, HEAD, PUT und DELETE, jeweils höchstens einmal auf einem anderen Node;
-- POST und PATCH nur mit `Idempotency-Key`, und zwar mit demselben Schlüssel;
-- `POST /api/v1/stream/ticket` auch ohne Schlüssel, weil ein Ticket einmalig und kurzlebig ist;
-- nie `/api/v1/auth/*` und nie `/api/v1/me/password`, weil ein erneuter Refresh das Token rotieren und die Sitzung widerrufen könnte;
-- nie bei 4xx. Auch 401 und 403 lösen keinen Wechsel aus.
+- GET, HEAD, PUT and DELETE, each at most once on a different node;
+- POST and PATCH only with an `Idempotency-Key`, and with the same key;
+- `POST /api/v1/stream/ticket` even without a key, because a ticket is single-use and short-lived;
+- never `/api/v1/auth/*` and never `/api/v1/me/password`, because a repeated refresh could rotate the token and revoke the session;
+- never on 4xx. Even 401 and 403 do not trigger a switch.
 
-Bei einem Fehler ohne sichere Wiederholung meldet die SPA den Ausfall dem Auswahlmechanismus und gibt den Fehler an den Aufrufer weiter. Dann sollte der Nutzer den Vorgang prüfen, bevor er wiederholt.
+For an error without safe retry, the SPA reports the outage to the selection mechanism and passes the error on to the caller. The user should then check the operation before retrying it.
 
-**Header.** Jede Antwort des Frontend-Hosts trägt `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` und `Cross-Origin-Opener-Policy: same-origin` sowie die CSP mit `frame-ancestors 'none'`. HSTS kommt nur mit TLS (Standard `auto`).
+**Headers.** Every response of the frontend host carries `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY` and `Cross-Origin-Opener-Policy: same-origin`, as well as the CSP with `frame-ancestors 'none'`. HSTS is sent only with TLS (default `auto`).
 
-**Chrome Local Network Access.** Ruft eine öffentlich ausgelieferte SPA Adressen im privaten Netz oder auf Loopback auf, fragt Chrome (ab Version 142, laut Herstellerangaben) den Nutzer um Erlaubnis. Ohne Zustimmung schlagen die Aufrufe fehl, und die SPA findet keinen gesunden Node. Lösung: Voter unter öffentlichen Adressen betreiben, oder das Frontend im selben privaten Netz ausliefern.
+**Chrome Local Network Access.** If a publicly delivered SPA calls addresses in the private network or on loopback, Chrome (from version 142, according to the vendor) asks the user for permission. Without consent, the calls fail and the SPA finds no healthy node. Solution: run the voters under public addresses, or deliver the frontend in the same private network.
 
-**Kein Proxy.** Der Frontend-Host antwortet auf `/api/` mit 404 und leitet nichts weiter. Der Verkehr zur API geht immer direkt vom Browser zum Voter.
+**No proxy.** The frontend host responds to `/api/` with 404 and forwards nothing. Traffic to the API always goes directly from the browser to the voter.
 
-## 8. Beispiel-Compose
+## 8. Example compose
 
-[deploy/frontend/compose.yaml](../../deploy/frontend/compose.yaml) zeigt drei Voter und ein Frontend auf einem Host. Starten aus dem Wurzelverzeichnis des Repositorys:
+[deploy/frontend/compose.yaml](../../deploy/frontend/compose.yaml) shows three voters and a frontend on one host. Start from the root directory of the repository:
 
 ```sh
 docker compose -f deploy/frontend/compose.yaml up -d
 ```
 
-Die Datei ist eine lokale Vorlage. Die Voter sind unter `localhost` erreichbar, und `http` ist für Loopback-Adressen erlaubt. Für den Betrieb ersetzen Sie die Platzhalter:
+The file is a local template. The voters are reachable under `localhost`, and `http` is allowed for loopback addresses. For operation, replace the placeholders:
 
-| Platzhalter | Ersetzen durch |
+| Placeholder | Replace with |
 | --- | --- |
-| `PUBLIC_URL` (je Voter) | die öffentliche `https`-Adresse des Voters, ohne Pfad |
-| `CORS_ORIGINS` (je Voter) | den Origin des Frontends, zum Beispiel `https://uptime.example.com` |
-| `FRONTEND_NODES` (Frontend) | die `PUBLIC_URL`-Adressen aller Voter, in der gewünschten Reihenfolge |
-| `OIDC_ISSUER` | die Issuer-URL des Identity Providers, exakt wie im Claim `iss` |
-| `OIDC_CLIENT_IDS` (Voter) und `OIDC_CLIENT_ID` (Frontend) | dieselbe Client-ID der SPA |
-| `OIDC_SCOPES` | Scopes mit `openid` und `offline_access` |
-| `FRONTEND_HSTS` | `auto` bei `https`, sonst `off` |
+| `PUBLIC_URL` (per voter) | the public `https` address of the voter, without path |
+| `CORS_ORIGINS` (per voter) | the origin of the frontend, for example `https://uptime.example.com` |
+| `FRONTEND_NODES` (frontend) | the `PUBLIC_URL` addresses of all voters, in the desired order |
+| `OIDC_ISSUER` | the issuer URL of the identity provider, exactly as in the claim `iss` |
+| `OIDC_CLIENT_IDS` (voter) and `OIDC_CLIENT_ID` (frontend) | the same client ID of the SPA |
+| `OIDC_SCOPES` | scopes with `openid` and `offline_access` |
+| `FRONTEND_HSTS` | `auto` with `https`, otherwise `off` |
 
-Das Frontend setzt `read_only: true`, `tmpfs: /tmp`, `cap_drop: ALL` und `no-new-privileges`. Die Voter laufen wie in [compose.md](compose.md) beschrieben. Die Voter-Blöcke enthalten `CLUSTER_JOIN` nur bei den Folgeknoten, der erste Voter bootstrappt den Cluster.
+The frontend sets `read_only: true`, `tmpfs: /tmp`, `cap_drop: ALL` and `no-new-privileges`. The voters run as described in [compose.md](compose.md). The voter blocks contain `CLUSTER_JOIN` only for the follower nodes; the first voter bootstraps the cluster.
 
-## 9. Fehlersuche
+## 9. Troubleshooting
 
-| Symptom | Ursache | Abhilfe |
+| Symptom | Cause | Remedy |
 | --- | --- | --- |
-| In der Browser-Konsole steht „blocked by CORS policy“. Die SPA wechselt ständig oder findet keinen Node. | Der Origin des Frontends fehlt in `CORS_ORIGINS` auf dem Voter. Die Antwort kommt ohne `Access-Control-Allow-Origin`, der Browser meldet Status 0. | Origin mit Schema und Port in `CORS_ORIGINS` jedes Voters eintragen und die Voter neu starten. |
-| Nach einem Failover endet die Sitzung, obwohl der Nutzer angemeldet war. | Das Refresh-Cookie gilt nicht für den Ziel-Voter, weil `AUTH_COOKIE_DOMAIN` fehlt oder das Frontend cross-site ist. Alternativ wurde die Sitzungsfamilie durch eine verlorene Refresh-Antwort widerrufen. | Gemeinsame `AUTH_COOKIE_DOMAIN` setzen (Abschnitt 5) oder `AUTH_MODE=oidc` verwenden. Bei Widerruf erneut anmelden. |
-| Die Warnung `CORS origin is cross-site to PUBLIC_URL` erscheint im Log. | Ein `CORS_ORIGINS`-Eintrag liegt auf einer anderen Site als die `PUBLIC_URL`, `AUTH_MODE=local`. | Frontend auf eine Subdomain derselben Domain legen oder `AUTH_MODE=oidc` verwenden. |
-| Ein Voter wird nie gewählt. | `/api/v1/health` liefert `degraded: true` oder `stale: true`, oder der Voter antwortet nicht. | Health-Antwort des Voters im Browser oder mit `curl https://n1.example.com/api/v1/health` prüfen. `stale` deutet auf fehlenden Leader oder Rückstand hin, siehe [cluster.md](cluster.md). |
-| Der Container startet nicht. Das Log nennt `FRONTEND_NODES: node "…": invalid public node URL: …`. | Ein Eintrag verletzt die Regeln aus Abschnitt 2.1, zum Beispiel `http` für eine öffentliche Adresse, ein Pfad oder ein Port 0. | Eintrag korrigieren. Die Meldung nennt die verletzte Regel. |
-| Der Container startet nicht. Das Log nennt `invalid configuration:` mit mehreren Zeilen. | Mehrere Variablen sind ungültig, etwa `OIDC_CLIENT_ID` fehlt bei `AUTH_MODE=oidc`, oder TLS ist nur halb gesetzt. | Alle genannten Variablen prüfen (Abschnitt 4.1). |
-| Der Container ist im Docker-Status „unhealthy“, die SPA läuft aber. | `FRONTEND_LISTEN` weicht von `HTTP_ADDR` ab, der Healthcheck prüft den falschen Port. | `HTTP_ADDR` auf denselben Wert wie `FRONTEND_LISTEN` setzen. |
-| Ein Voter fehlt in der Failover-Liste. | Seine `PUBLIC_URL` ist ungültig oder fehlt. Die Befehlsstufe liegt noch unter 11. | Log auf `PUBLIC_URL is not a plain origin` prüfen. Bei Stufe 11 kann der Cluster noch im Update stecken, siehe [cluster.md](cluster.md). |
-| Die Liste im Frontend ist veraltet, nachdem ein Voter umgezogen ist. | Die `config.json` des Frontends steht noch auf der alten Adresse. Nachladen kann nur einengen. | `config.json` oder `FRONTEND_NODES` anpassen und den Host neu starten. |
-| Auf einer öffentlichen Seite erscheint eine Chrome-Abfrage zum lokalen Netz. | Die SPA ruft Voter unter privaten Adressen auf (Abschnitt 7). | Voter unter öffentlichen Adressen betreiben oder Frontend im selben Netz ausliefern. |
-| Anfragen an `/api/...` auf dem Frontend-Host liefern 404. | Gewollt: Der Frontend-Host leitet keine API-Anfragen weiter. | Die SPA direkt mit den Votern sprechen lassen. Ein Proxy im Frontend-Host ist nicht vorgesehen. |
+| The browser console shows "blocked by CORS policy". The SPA switches constantly or finds no node. | The origin of the frontend is missing from `CORS_ORIGINS` on the voter. The response arrives without `Access-Control-Allow-Origin`, and the browser reports status 0. | Enter the origin with scheme and port in `CORS_ORIGINS` of every voter, and restart the voters. |
+| After a failover the session ends, although the user was signed in. | The refresh cookie does not apply to the target voter, because `AUTH_COOKIE_DOMAIN` is missing or the frontend is cross-site. Alternatively, the session family was revoked by a lost refresh response. | Set a shared `AUTH_COOKIE_DOMAIN` (section 5) or use `AUTH_MODE=oidc`. After a revocation, sign in again. |
+| The warning `CORS origin is cross-site to PUBLIC_URL` appears in the log. | A `CORS_ORIGINS` entry lies on a different site than `PUBLIC_URL`, with `AUTH_MODE=local`. | Place the frontend on a subdomain of the same domain, or use `AUTH_MODE=oidc`. |
+| A voter is never selected. | `/api/v1/health` returns `degraded: true` or `stale: true`, or the voter does not respond. | Check the voter's health response in the browser or with `curl https://n1.example.com/api/v1/health`. `stale` indicates a missing leader or lag; see [cluster.md](cluster.md). |
+| The container does not start. The log shows `FRONTEND_NODES: node "…": invalid public node URL: …`. | An entry violates the rules in section 2.1, for example `http` for a public address, a path, or port 0. | Correct the entry. The message names the violated rule. |
+| The container does not start. The log shows `invalid configuration:` with several lines. | Several variables are invalid, for example `OIDC_CLIENT_ID` is missing with `AUTH_MODE=oidc`, or TLS is only half set. | Check all named variables (section 4.1). |
+| The container shows "unhealthy" in Docker status, but the SPA runs. | `FRONTEND_LISTEN` differs from `HTTP_ADDR`; the health check tests the wrong port. | Set `HTTP_ADDR` to the same value as `FRONTEND_LISTEN`. |
+| A voter is missing from the failover list. | Its `PUBLIC_URL` is invalid or missing. The command level is still below 11. | Check the log for `PUBLIC_URL is not a plain origin`. At level 11, the cluster may still be in an update; see [cluster.md](cluster.md). |
+| The list in the frontend is outdated after a voter has moved. | The frontend's `config.json` still points to the old address. Reloading can only narrow the list. | Adapt `config.json` or `FRONTEND_NODES`, and restart the host. |
+| A Chrome prompt about the local network appears on a public page. | The SPA calls voters under private addresses (section 7). | Run the voters under public addresses, or deliver the frontend in the same network. |
+| Requests to `/api/...` on the frontend host return 404. | Intended: the frontend host does not forward API requests. | Let the SPA talk directly to the voters. A proxy in the frontend host is not planned. |
