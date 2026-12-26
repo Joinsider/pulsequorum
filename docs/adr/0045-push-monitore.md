@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Datum**       | 2026-12-26                                                  |
 | **Entscheider** | Projektinhaber                                              |
 | **Bezug**       | Z-K-02, AP-6.2, FA-CHK-01, FA-CON-01/05, FA-API-07, E3, ADR 0004, ADR 0015, ADR 0017, ADR 0018, ADR 0021, ADR 0031, ADR 0038 |
@@ -170,3 +170,4 @@ nachbauen, was Raft schon leistet:
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude | Nachtarbeit auf Anweisung des Projektinhabers; Umsetzung liegt in einem eigenen, obersten Branch des Stacks |
 | 2026-12-26 | Zustimmung | Projektinhaber | im Chat: mit den Entscheidungen einschließlich 1B einverstanden; Status noch nicht gesetzt |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |

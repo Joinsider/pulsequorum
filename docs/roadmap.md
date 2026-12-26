@@ -13,7 +13,7 @@ Arbeitsgrundlage für die Umsetzung. Anforderungen: [Pflichtenheft](pflichtenhef
 | | |
 |---|---|
 | **Aktive Phase** | P5 – Reichweite (P1 bis P4 abgenommen; AP-0.9/0.10 in AP-5.0 aufgegangen) |
-| **Wartet auf Projektinhaber** | ADR 0045 (Push-Monitore), ADR 0046 (Statusseiten) und ADR 0047 (weitere Monitortypen) prüfen; Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6; F1–F5 entschieden); Frage aus AP-5.3: 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholen? |
+| **Wartet auf Projektinhaber** | Repository öffentlich schalten vor `v0.0.1` (ADR 0040 F6; F1–F5 entschieden); Frage aus AP-5.3: 503 „no leader“ während der Leaderwahl länger als einen Wechsel wiederholen? |
 | **Nächster Schritt (Claude)** | AP-5.5b: Runbook der CA-Rotation gegen einen Compose-Cluster testen (Branch `feat/AP5.5b-ca-rotation`); AP-5.5a fertig auf Branch `feat/AP5.5a-backup-format` (PR #68); parallel AP-5.0 bis zum ersten Release `v0.0.1` |
 
 ---
@@ -141,10 +141,10 @@ ADRs 0034–0040 vorgeschlagen am 2026-11-19; 0035–0040 am 2026-11-20 akzeptie
 
 | AP | Inhalt | Status |
 |----|--------|--------|
-| AP-6.1 | Statusseiten pro Mandant (FA-STP-01) | blockiert (ADR 0046, Proposed) |
-| AP-6.2 | Push-/Heartbeat-Monitore (FA-CHK-50..53), ADR 0045 | 🔄 Umgesetzt auf Branch `feat/AP6.2-push-monitors`, Merge **blockiert (ADR 0045, Proposed)**: Befehlsstufe 14 (`SetPushToken`, `RecordPushes`), Migration `00023_push_monitors`, `internal/push` (Sammeln und gebündelt schreiben), `internal/checker/pushcheck`, `GET`/`POST /api/v1/push/{token}`, Backup-Format 2, Bereich „Push“ auf der Detailseite, Doku `docs/betrieb/push-monitore.md`. Test mit drei Votern samt Leaderwechsel: `internal/clusterhost/push_test.go` |
-| AP-6.3 | Weitere Typen (Zertifikats-/Domain-Ablauf, gRPC-Health, SMTP/IMAP, DB, MQTT) | blockiert (ADR 0047, Proposed) |
+| AP-6.1 | Statusseiten pro Mandant (FA-STP-01) | offen (ADR 0046 Accepted); beginnt mit einem Entwurf der Seite, den der Projektinhaber freigibt, bevor das Backend entsteht |
+| AP-6.2 | Push-/Heartbeat-Monitore (FA-CHK-50..53), ADR 0045 | 🔄 Umgesetzt auf Branch `feat/AP6.2-push-monitors`, ADR 0045 Accepted, Merge steht aus: Befehlsstufe 14 (`SetPushToken`, `RecordPushes`), Migration `00023_push_monitors`, `internal/push` (Sammeln und gebündelt schreiben), `internal/checker/pushcheck`, `GET`/`POST /api/v1/push/{token}`, Backup-Format 2, Bereich „Push“ auf der Detailseite, Doku `docs/betrieb/push-monitore.md`. Test mit drei Votern samt Leaderwechsel: `internal/clusterhost/push_test.go` |
+| AP-6.3 | Weitere Typen (Zertifikats-/Domain-Ablauf, gRPC-Health, SMTP/IMAP, DB, MQTT) | offen (ADR 0047 Accepted) |
 | AP-6.4 | Node-Labels, Proxy pro Monitor, Gruppen-Monitore | ⬜ |
 | AP-6.5 | Client-Zertifikate (mTLS) für HTTP-Monitore (FA-CHK-16), ADR 0042 akzeptiert am 2026-11-21: PEM-Upload im Editor, Senden nur auf Anforderung und nur an den Host der URL, Ablaufwarnung, Gate über die Node-Capability `http-client-cert` | ✅ |
-| AP-6.6 | Post-Quanten-Kryptografie im Cluster: ML-KEM festschreiben, ML-DSA-65 als Standard für neue Cluster, beides vor `v0.0.1` | 🔄 Stufe 1 (nur noch hybrider Schlüsselaustausch mit ML-KEM, Test) fertig auf Branch `feat/AP5.5a-restored-incidents`; Stufe 2 (ML-DSA-65) blockiert (ADR 0048, Proposed) |
+| AP-6.6 | Post-Quanten-Kryptografie im Cluster: ML-KEM festschreiben, ML-DSA-65 als Standard für neue Cluster, beides vor `v0.0.1` | 🔄 Stufe 1 (nur noch hybrider Schlüsselaustausch mit ML-KEM, Test) fertig auf Branch `feat/AP5.5a-restored-incidents`; Stufe 2 (ML-DSA-65) in Arbeit (ADR 0048 Accepted) |
 | AP-6.7 | Optionale Enterprise-Funktion: Offline-Root mit Zwischen-CA (ADR 0039, Option E). Vorgemerkt durch den Projektinhaber am 2026-12-26, braucht vor der Umsetzung einen eigenen ADR | ⬜ später |

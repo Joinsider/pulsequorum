@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Datum**       | 2026-12-26                                                  |
 | **Entscheider** | Projektinhaber                                              |
 | **Bezug**       | FA-STP-01, FA-TEN-04, Z-K-01, E14, AP-6.1, ADR 0012, ADR 0018, ADR 0029, ADR 0036, ADR 0038 |
@@ -140,3 +140,4 @@ schlechter aus als eine Seite mit JavaScript. Daraus folgt:
 | Datum      | Status   | Durch  | Anmerkung |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen, 2B mit den genannten Bedingungen |

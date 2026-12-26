@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Datum**       | 2026-12-26                                                  |
 | **Entscheider** | Projektinhaber                                              |
 | **Bezug**       | FA-PKI-01, FA-PKI-05, NFA-SEC-01, ADR 0006, ADR 0018, ADR 0038, ADR 0039 |
@@ -130,3 +130,4 @@ Backups heute kopiert und später entschlüsselt werden können.
 | 2026-12-26 | Proposed | Claude |           |
 | 2026-12-26 | Stufe 1 angewiesen | Projektinhaber | im Chat: ML-KEM explizit aktivieren und testen; umgesetzt auf Branch `feat/AP5.5a-restored-incidents` |
 | 2026-12-26 | Zustimmung zu F1 und F2 | Projektinhaber | im Chat: ML-DSA-65 als Standard für neue Cluster, noch vor `v0.0.1`; F3 und der Status sind offen |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; F1 bis F3 wie vorgeschlagen |
