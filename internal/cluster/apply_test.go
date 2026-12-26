@@ -208,3 +208,141 @@ func TestApplyCommandGolden(t *testing.T) {
 		t.Errorf("fingerprint = %s, FSM.Apply gives %s", corePrint, fsmPrint)
 	}
 }
+
+// errApplyStorage is the storage failure that faultyApplyTx returns.
+var errApplyStorage = errors.New("injected storage failure")
+
+// faultyApplyTx returns errApplyStorage from every call of method and passes all other
+// calls to the real transaction. It has no state, so repeated calls of the
+// failing method behave the same.
+type faultyApplyTx struct {
+	store.StateTx
+	method string
+}
+
+func (f faultyApplyTx) fails(method string) bool { return f.method == method }
+
+func (f faultyApplyTx) GetDedup(ctx context.Context, id string) (store.DedupEntry, error) {
+	if f.fails("GetDedup") {
+		return store.DedupEntry{}, errApplyStorage
+	}
+	return f.StateTx.GetDedup(ctx, id)
+}
+
+func (f faultyApplyTx) CommandLevel(ctx context.Context) (uint32, error) {
+	if f.fails("CommandLevel") {
+		return 0, errApplyStorage
+	}
+	return f.StateTx.CommandLevel(ctx)
+}
+
+func (f faultyApplyTx) InsertAudit(ctx context.Context, entries []store.AuditEntry) error {
+	if f.fails("InsertAudit") {
+		return errApplyStorage
+	}
+	return f.StateTx.InsertAudit(ctx, entries)
+}
+
+func (f faultyApplyTx) SetLastIssuedAt(ctx context.Context, ms int64) error {
+	if f.fails("SetLastIssuedAt") {
+		return errApplyStorage
+	}
+	return f.StateTx.SetLastIssuedAt(ctx, ms)
+}
+
+func (f faultyApplyTx) PutDedup(ctx context.Context, e store.DedupEntry) error {
+	if f.fails("PutDedup") {
+		return errApplyStorage
+	}
+	return f.StateTx.PutDedup(ctx, e)
+}
+
+func (f faultyApplyTx) PruneDedup(ctx context.Context, beforeMs int64) error {
+	if f.fails("PruneDedup") {
+		return errApplyStorage
+	}
+	return f.StateTx.PruneDedup(ctx, beforeMs)
+}
+
+func (f faultyApplyTx) SetAppliedIndex(ctx context.Context, index uint64) error {
+	if f.fails("SetAppliedIndex") {
+		return errApplyStorage
+	}
+	return f.StateTx.SetAppliedIndex(ctx, index)
+}
+
+// TestApplyCommandInfrastructureErrors checks that a storage failure inside
+// ApplyCommand is returned as such, never as a deterministic *CommandError
+// (which would be stored as the outcome of the request), and that the
+// transaction rolls back completely.
+func TestApplyCommandInfrastructureErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name   string
+		method string
+	}{
+		{name: "get dedup", method: "GetDedup"},
+		{name: "command level read", method: "CommandLevel"},
+		{name: "audit write", method: "InsertAudit"},
+		{name: "issued-at write", method: "SetLastIssuedAt"},
+		{name: "put dedup", method: "PutDedup"},
+		{name: "prune dedup", method: "PruneDedup"},
+		{name: "applied index", method: "SetAppliedIndex"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			st := openStore(t, t.TempDir())
+
+			// Index 1 creates the tenant. The command level is raised to the
+			// audit level, so that the audit and issued-at paths run as well.
+			tenant, err := NewPutTenant("ie-tenant", "default", TenantDocument{Name: "Default", Plan: "default"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tenant.IssuedAtMs = 1000
+			if err := st.Update(ctx, func(tx store.StateTx) error {
+				if _, err := ApplyCommand(ctx, tx, 1, tenant); err != nil {
+					return err
+				}
+				return tx.SetCommandLevel(ctx, AuditCommandLevel)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			before := fingerprintOf(t, st)
+
+			monitor, err := NewPutMonitor("ie-monitor", "default", "m1", monitorDoc("one"), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			monitor.IssuedAtMs = 1001
+			var outcome CommandOutcome
+			err = st.Update(ctx, func(tx store.StateTx) error {
+				o, err := ApplyCommand(ctx, faultyApplyTx{StateTx: tx, method: tc.method}, 2, monitor)
+				outcome = o
+				return err
+			})
+
+			if !errors.Is(err, errApplyStorage) {
+				t.Fatalf("ApplyCommand error = %v, want %v", err, errApplyStorage)
+			}
+			var cmdErr *CommandError
+			if errors.As(err, &cmdErr) {
+				t.Errorf("storage failure recorded as deterministic rejection %q", cmdErr.Code)
+			}
+			if len(outcome.Events) != 0 {
+				t.Errorf("events = %+v, want none", outcome.Events)
+			}
+			if after := fingerprintOf(t, st); after != before {
+				t.Errorf("fingerprint changed after rollback: %s, was %s", after, before)
+			}
+			if idx, err := st.AppliedIndex(ctx); err != nil || idx != 1 {
+				t.Errorf("applied index = %d (%v), want 1", idx, err)
+			}
+			if _, err := st.GetMonitor(ctx, "default", "m1"); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("GetMonitor() error = %v, want ErrNotFound after rollback", err)
+			}
+		})
+	}
+}
