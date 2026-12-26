@@ -176,6 +176,7 @@
       "mixed_versions": "Gemischte Versionen",
       "probe_offline": "Probe offline",
       "quorum": "Quorum",
+      "ca_rotation_stalled": "CA-Rotation hängt",
       "test": "Testalarm"
     }
   },

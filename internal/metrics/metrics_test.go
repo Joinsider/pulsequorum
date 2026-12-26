@@ -100,7 +100,7 @@ func TestNilSourcesAreNotExported(t *testing.T) {
 	for _, name := range []string{
 		"pulsequorum_raft_", "pulsequorum_replication_", "pulsequorum_db_",
 		"pulsequorum_disk_free_ratio", "pulsequorum_outbox_pending", "pulsequorum_degraded",
-		"pulsequorum_system_alerts_active", "pulsequorum_clock_offset_seconds",
+		"pulsequorum_system_alerts_active", "pulsequorum_clock_offset_seconds", "pulsequorum_ca_",
 	} {
 		if strings.Contains(body, name) {
 			t.Errorf("%s exported without its source:\n%s", name, body)

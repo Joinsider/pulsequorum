@@ -176,6 +176,7 @@
       "mixed_versions": "Mixed versions",
       "probe_offline": "Probe offline",
       "quorum": "Quorum",
+      "ca_rotation_stalled": "CA rotation stalled",
       "test": "Test alert"
     }
   },

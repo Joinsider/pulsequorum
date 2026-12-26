@@ -5,8 +5,12 @@ package metrics
 
 import (
 	"context"
+	"crypto/x509"
 
 	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/joinsider/pulsequorum/internal/store"
+	"github.com/joinsider/pulsequorum/internal/sysalert"
 )
 
 // raftStates are always exported, so a state change shows as a 0/1 flip.
@@ -21,6 +25,7 @@ type collector struct {
 	replLag, replDropped, dbSize, dbWAL                 *prometheus.Desc
 	diskFree, outboxPending, degraded                   *prometheus.Desc
 	alertsActive, clockOffset, buildInfo                *prometheus.Desc
+	caNotAfter, caRotationPhase                         *prometheus.Desc
 }
 
 func newCollector(src Sources) *collector {
@@ -40,6 +45,12 @@ func newCollector(src Sources) *collector {
 		alertsActive:    prometheus.NewDesc("pulsequorum_system_alerts_active", "Active system alerts by kind.", []string{"kind"}, nil),
 		clockOffset:     prometheus.NewDesc("pulsequorum_clock_offset_seconds", "Clock offset to a peer in seconds.", []string{"peer"}, nil),
 		buildInfo:       prometheus.NewDesc("pulsequorum_build_info", "Build information; always 1.", []string{"version"}, nil),
+		caNotAfter: prometheus.NewDesc("pulsequorum_ca_not_after_seconds",
+			"Expiry of a cluster CA in Unix seconds, by state: active, next or previous. Only the states that exist are exported.",
+			[]string{"state"}, nil),
+		caRotationPhase: prometheus.NewDesc("pulsequorum_ca_rotation_phase",
+			"Phase of the CA rotation: 0 none, 1 trust, 2 issue. The abort phase reports 2: two CAs are trusted and the formerly active one has yet to be removed.",
+			nil, nil),
 	}
 }
 
@@ -54,6 +65,7 @@ func (c *collector) Collect(ch chan<- prometheus.Metric) {
 	c.collectReplication(ch)
 	c.collectStorage(ch)
 	c.collectAlertsAndClock(ch)
+	c.collectCAs(ch)
 	version := c.src.Version
 	if version == "" {
 		version = "unknown"
@@ -142,6 +154,37 @@ func (c *collector) collectAlertsAndClock(ch chan<- prometheus.Metric) {
 			c.gauge(ch, c.clockOffset, off.Seconds(), peer)
 		}
 	}
+}
+
+// collectCAs exports the expiry of every cluster CA by state and the phase of
+// the CA rotation. Both come from the local replicated state (ADR 0039, 8); a
+// CA that is removed stops being exported at the next scrape.
+func (c *collector) collectCAs(ch chan<- prometheus.Metric) {
+	if c.src.ClusterCAs == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), scrapeTimeout)
+	defer cancel()
+	cas, err := c.src.ClusterCAs(ctx)
+	if err != nil {
+		return
+	}
+	for _, ca := range cas {
+		cert, err := x509.ParseCertificate(ca.CertDER)
+		if err != nil {
+			continue
+		}
+		c.gauge(ch, c.caNotAfter, float64(cert.NotAfter.Unix()), caStateLabel(ca.State))
+	}
+	c.gauge(ch, c.caRotationPhase, float64(sysalert.RotationPhase(cas)))
+}
+
+// caStateLabel is the state label of a CA; an empty state is the active one.
+func caStateLabel(s store.CAState) string {
+	if s == "" {
+		return string(store.CAStateActive)
+	}
+	return string(s)
 }
 
 func (*collector) gauge(ch chan<- prometheus.Metric, d *prometheus.Desc, v float64, labels ...string) {

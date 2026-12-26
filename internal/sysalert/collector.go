@@ -86,6 +86,10 @@ type Options struct {
 	// Peers returns the signals of the peer voters by node ID (see
 	// clusterhost.Host.PeerSignals).
 	Peers func() map[string]Signals
+	// CARotation returns the state of the CA rotation (membership.CARotator.View).
+	// It contacts every voter, so the collector calls it only for a rotation that
+	// has lasted CARotationStalledAfter. Nil means no rotation is watched.
+	CARotation func(ctx context.Context) (*pb.RotateCAResponse, error)
 	// ClockOffsets returns the clock offset of each peer in milliseconds,
 	// positive when the peer is ahead (ADR 0020). Nil means none.
 	ClockOffsets func() map[string]int64
@@ -257,7 +261,12 @@ func (c *Collector) Tick(ctx context.Context) {
 			}
 		}
 	}
-	verdicts = append(verdicts, c.caVerdict(ctx, now)...)
+	if cas, err := c.opts.State.ListClusterCAs(ctx); err != nil {
+		c.opts.Logger.Warn("system alerts: read cluster CA", "err", err)
+	} else {
+		verdicts = append(verdicts, c.caVerdict(now, cas)...)
+		verdicts = append(verdicts, c.caRotationVerdict(ctx, now, cas, level)...)
+	}
 	verdicts = append(verdicts, c.mixedVerdict(now, r.voters)...)
 	c.reconcile(ctx, persist, verdicts)
 	c.reconcilePrivateProbes(ctx, level, now, r.probes)
@@ -430,14 +439,10 @@ func (c *Collector) systemFieldVerdicts(now time.Time, s Signals) []verdict {
 	return out
 }
 
-// caVerdict evaluates the expiry of the cluster CA from the replicated state.
-// Like Authority.current, it takes the first CA row.
-func (c *Collector) caVerdict(ctx context.Context, now time.Time) []verdict {
-	cas, err := c.opts.State.ListClusterCAs(ctx)
-	if err != nil {
-		c.opts.Logger.Warn("system alerts: read cluster CA", "err", err)
-		return nil
-	}
+// caVerdict evaluates the expiry of the active cluster CA (ADR 0039, section 8).
+// ListClusterCAs returns the active CA first, so cas[0] is that CA; an expiring
+// "next" or "previous" CA during a rotation does not raise the alert.
+func (c *Collector) caVerdict(now time.Time, cas []store.ClusterCA) []verdict {
 	if len(cas) == 0 {
 		return nil
 	}
