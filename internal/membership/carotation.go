@@ -32,8 +32,10 @@ const (
 	// caDwell is the minimum time in which the new CA is only trusted.
 	caDwell = 2 * time.Minute
 	// caRetireWait is how long the old CA stays trusted after every node has a
-	// new certificate: the longest life of a connection.
-	caRetireWait    = clusternet.MaxConnectionAge + 30*time.Second
+	// new certificate: the longest life of a connection. gRPC varies the
+	// maximum age by up to 10 % and then lets calls finish for 30 s; a shorter
+	// wait would cut off calls that are still running.
+	caRetireWait    = clusternet.MaxConnectionAge*11/10 + 30*time.Second
 	caStatusTimeout = 5 * time.Second
 )
 
