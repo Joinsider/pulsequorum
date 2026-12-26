@@ -124,5 +124,6 @@ Die Voter messen die Abweichung jedes anderen Voters alle 15 s über `GetStatus`
 ## Verwandte Dokumente
 
 - [recovery.md](recovery.md): Quorumverlust, Recovery-CLI und Zurücksetzen des Admin-Passworts
+- [ca-rotation.md](ca-rotation.md): CA-Rotation und Notfallrotation
 - [compose.md](compose.md): Konfiguration eines einzelnen Knotens und Variablen
 - [icmp.md](icmp.md): ICMP-Prüfungen im Container
