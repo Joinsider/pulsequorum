@@ -111,6 +111,8 @@ type Deps struct {
 	// Stale reports whether this voter lags too far behind the leader, so
 	// reads may be outdated (ADR 0012 A9, ADR 0036). Nil omits the health field.
 	Stale func() bool
+	// Pushes receives the reports of push monitors (ADR 0045); nil refuses them.
+	Pushes PushReceiver
 }
 
 // Handlers implements gen.StrictServerInterface.
@@ -182,6 +184,9 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	})
 	// The WebSocket upgrade is not part of the OpenAPI contract.
 	mux.HandleFunc("GET "+streamPath, h.serveStream)
+	// Senders authenticate with the token in the path (ADR 0045).
+	mux.HandleFunc("GET "+PushPathPrefix+"{token}", h.servePush)
+	mux.HandleFunc("POST "+PushPathPrefix+"{token}", h.servePush)
 	gen.HandlerWithOptions(strict, gen.StdHTTPServerOptions{
 		BaseURL:    BaseURL,
 		BaseRouter: mux,

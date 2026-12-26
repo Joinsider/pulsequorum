@@ -469,7 +469,50 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/CheckResult" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+  /monitors/{monitorId}/push:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    get:
+      tags: [monitors]
+      operationId: getMonitorPush
+      summary: Token state and last push of a push monitor (ADR 0045)
+      responses:
+        "200":
+          description: Push state
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MonitorPush" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+  /monitors/{monitorId}/push-token:
+    parameters:
+      - $ref: "#/components/parameters/MonitorId"
+    post:
+      tags: [monitors]
+      operationId: createPushToken
+      summary: Create or replace the push token of a push monitor (ADR 0045)
+      description: >-
+        Returns the token once; only its hash is stored. A previous token stops
+        working at once. The sender calls GET or POST {API base}/push/{token},
+        optionally with the query parameters status (up or down) and msg. That
+        endpoint needs no login and answers 204 (stored), 202 (accepted, stored
+        when the cluster has a quorum again), 404 or 429.
+      responses:
+        "201":
+          description: New token
+          headers:
+            Cache-Control:
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/PushToken" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /monitors/{monitorId}/heartbeats:
     parameters:
       - $ref: "#/components/parameters/MonitorId"
@@ -1905,6 +1948,22 @@ components:
           description: Type-specific details, e.g. statusCode, resolvedIp, tlsExpiresAt, phase timings
         checkedAt: { type: string, format: date-time }
         nodeId: { type: string }
+    MonitorPush:
+      type: object
+      required: [hasToken]
+      properties:
+        hasToken: { type: boolean }
+        tokenCreatedAt: { type: string, format: date-time }
+        lastPushAt: { type: string, format: date-time, description: Missing until the first push }
+        lastStatus: { type: string, enum: [up, down], x-enum-varnames: [PushStatusUp, PushStatusDown] }
+        lastMessage: { type: string }
+    PushToken:
+      type: object
+      required: [token]
+      properties:
+        token:
+          type: string
+          description: The push token (ucp_…). Shown exactly once; it is not stored.
     Heartbeat:
       type: object
       required: [nodeId, ts, status, latencyMs]

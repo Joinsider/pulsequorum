@@ -429,7 +429,10 @@ func TestHeartbeatsAndTypesAndTestRun(t *testing.T) {
 	for _, mt := range types {
 		byType[mt.Type] = mt
 	}
-	if len(byType) != 4 || byType["icmp"].RequiresCapability == nil || byType["http"].ConfigSchema["properties"] == nil {
+	// Push monitors need a voter capability, so that a rolling update does not
+	// store them before every voter can receive pushes (ADR 0045).
+	if len(byType) != 5 || byType["icmp"].RequiresCapability == nil || byType["push"].RequiresCapability == nil ||
+		byType["http"].ConfigSchema["properties"] == nil {
 		t.Errorf("monitor types = %+v", types)
 	}
 	if order, ok := byType["http"].ConfigSchema["x-order"].([]any); !ok || len(order) == 0 || order[0] != "url" {
