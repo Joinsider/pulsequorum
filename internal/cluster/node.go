@@ -90,6 +90,11 @@ type Config struct {
 	// follower does not forward and returns ErrNotApplied (FA-CLU-05).
 	Forwarder Forwarder
 
+	// LeaderCommitIndex returns the commit index of the leader at
+	// leaderAddress; WaitReadIndex on a follower asks it. Nil means that a
+	// follower cannot take a read index.
+	LeaderCommitIndex func(ctx context.Context, leaderAddress string) (uint64, error)
+
 	Logger *slog.Logger
 	// RaftLogLevel and RaftLogJSON configure the library logger.
 	RaftLogLevel string
@@ -551,7 +556,7 @@ func (n *Node) Status() Status {
 		// Raft's applied index also counts configuration entries, which never
 		// reach the FSM; a joiner's own AddNonvoter entry is one of them, and
 		// the promotion waits for it (ADR 0012 A3).
-		AppliedIndex:  max(n.fsm.AppliedIndex(), n.raft.AppliedIndex()),
+		AppliedIndex:  n.appliedIndex(),
 		CommitIndex:   commit,
 		LastLogIndex:  n.raft.LastIndex(),
 		LastContactMs: lastContact,
@@ -635,6 +640,109 @@ func (n *Node) ID() string { return n.cfg.NodeID }
 // Snapshot forces a Raft snapshot (used by tests and admin tooling).
 func (n *Node) Snapshot() error {
 	return n.raft.Snapshot().Error()
+}
+
+// RestoreState installs the state.db file at path as a new snapshot through
+// raft.Restore (ADR 0038, 4 step 5). Only the leader can do this. raft keeps
+// the current configuration and leaves a gap in the log, so followers and new
+// nodes receive the state by InstallSnapshot. The FSM's Restore replaces
+// state.db with the file.
+//
+// timeout bounds only the wait until raft accepts the restore; raft then runs
+// the restore to completion.
+func (n *Node) RestoreState(ctx context.Context, path string, minIndex uint64, timeout time.Duration) error {
+	if n.raft.State() != raft.Leader {
+		return fmt.Errorf("%w: not the leader", ErrNotApplied)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: the restore file is named by the local admin CLI
+	if err != nil {
+		return fmt.Errorf("open state file: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("stat state file: %w", err)
+	}
+	// raft requires Size to equal the bytes it reads. raft takes Index only as a
+	// lower bound for the new snapshot index and uses its current term.
+	// minIndex keeps every later entry above the indexes that restored rows
+	// already carry (audit_log.raft_index): without it a fresh cluster with a
+	// shorter log than the source reuses those indexes.
+	meta := &raft.SnapshotMeta{Version: raft.SnapshotVersionMax, Index: minIndex, Size: info.Size()}
+	if err := n.raft.Restore(meta, f, timeout); err != nil {
+		return fmt.Errorf("restore raft snapshot: %w", err)
+	}
+	return nil
+}
+
+// appliedIndex is the highest log index this node has applied. The FSM index
+// alone lags behind after configuration and no-op entries, which never reach
+// the FSM; raft's index covers them and is set only after the FSM applied the
+// entries before it.
+func (n *Node) appliedIndex() uint64 {
+	return max(n.fsm.AppliedIndex(), n.raft.AppliedIndex())
+}
+
+// WaitReadIndex blocks until this node has applied every entry the leader
+// had committed when the call started (ADR 0038, 3B steps 1-2): on the leader
+// after a raft Barrier, on a follower by asking the leader for its commit
+// index and waiting for the local applied index. It returns the index waited for.
+func (n *Node) WaitReadIndex(ctx context.Context, timeout time.Duration) (uint64, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if n.raft.State() == raft.Leader {
+		if err := n.raft.Barrier(timeout).Error(); err != nil {
+			return 0, fmt.Errorf("raft barrier: %w", err)
+		}
+		return n.appliedIndex(), nil
+	}
+	leader, _ := n.raft.LeaderWithID()
+	if leader == "" {
+		return 0, fmt.Errorf("%w: no leader", ErrNotApplied)
+	}
+	if n.cfg.LeaderCommitIndex == nil {
+		return 0, errors.New("read index: no leader commit index reader configured")
+	}
+	commit, err := n.cfg.LeaderCommitIndex(ctx, string(leader))
+	if err != nil {
+		return 0, fmt.Errorf("read commit index of leader %s: %w", leader, err)
+	}
+	// The FSM sees only command entries; raft's applied index also moves past
+	// no-op and configuration entries, and it is set before the FSM has applied
+	// its batch. So the wait is for the FSM to reach the last command at or
+	// below the commit index.
+	want, err := n.lastCommandIndex(n.fsm.AppliedIndex(), commit)
+	if err != nil {
+		return 0, err
+	}
+	ticker := time.NewTicker(appliedPoll)
+	defer ticker.Stop()
+	for n.fsm.AppliedIndex() < want {
+		select {
+		case <-ctx.Done():
+			return 0, fmt.Errorf("wait for applied index %d: %w", want, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	return commit, nil
+}
+
+// lastCommandIndex returns the highest index in (applied, commit] of a command
+// entry, or 0 if there is none. Only command entries reach the FSM.
+func (n *Node) lastCommandIndex(applied, commit uint64) (uint64, error) {
+	var l raft.Log
+	for idx := commit; idx > applied; idx-- {
+		if err := n.bolt.GetLog(idx, &l); err != nil {
+			return 0, fmt.Errorf("read raft log entry %d: %w", idx, err)
+		}
+		if l.Type == raft.LogCommand {
+			return idx, nil
+		}
+	}
+	return 0, nil
 }
 
 // OnPeerResumed calls fn with the ID of a peer whose heartbeats resumed after

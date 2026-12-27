@@ -215,7 +215,7 @@ func applyOnLeader(ctx context.Context, localAddr string, sec clusternet.Securit
 	}
 	leaderAddr := st.GetLeaderAddress()
 	if leaderAddr == "" {
-		return errors.New("the cluster has no leader: without quorum, see \"pulsequorum admin recover\" in docs/betrieb/recovery.md")
+		return errNoLeader()
 	}
 	conn := local
 	if leaderAddr != localAddr {

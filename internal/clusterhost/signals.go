@@ -10,6 +10,8 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/membership"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/store"
+	"github.com/joinsider/pulsequorum/internal/store/sqlite"
 	"github.com/joinsider/pulsequorum/internal/sysalert"
 )
 
@@ -38,7 +40,45 @@ func (h *Host) ownSignals(opts Options) membership.OwnSignals {
 	if opts.Metrics != nil {
 		own.Incarnation = opts.Metrics.Incarnation
 	}
+	if opts.State != nil {
+		own.MetricsImportPending = func(ctx context.Context) bool {
+			return metricsImportPending(ctx, opts.State, opts.Metrics)
+		}
+	}
 	return own
+}
+
+// metricsImportPending reports that the cluster was restored from a backup
+// with metrics and this node's metrics.db does not hold their import (ADR 0038,
+// point 5). A read error is no signal, so it reports false.
+func metricsImportPending(ctx context.Context, state *sqlite.StateStore, metrics store.Metrics) bool {
+	backupID, withMetrics, err := state.RestoreMarker(ctx)
+	if err != nil || !withMetrics || backupID == "" {
+		return false
+	}
+	m, ok := metrics.(interface {
+		RestoredMetricsFrom(context.Context) (string, error)
+	})
+	if !ok {
+		return false
+	}
+	imported, err := m.RestoredMetricsFrom(ctx)
+	if err != nil {
+		return false
+	}
+	return imported != backupID
+}
+
+// MetricsImportPendingByNode reports, by node ID, whether each node has not
+// imported the metrics of the backup the cluster was restored from (ADR 0038,
+// point 5). A peer appears only with a GetStatus answer within clockMaxAge.
+func (h *Host) MetricsImportPendingByNode() map[string]bool {
+	out := make(map[string]bool)
+	for id, s := range h.signals.snapshot(h.clock()) {
+		out[id] = s.MetricsImportPending
+	}
+	out[h.Node.ID()] = h.SelfSignals().MetricsImportPending
+	return out
 }
 
 // replicationLagMs is the largest lag to a connected peer in milliseconds, 0

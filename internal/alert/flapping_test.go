@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -158,20 +159,66 @@ func TestFlappingWatcherErrors(t *testing.T) {
 }
 
 // TestFlappingWatcherRunsOnLeaderOnly: Run checks only while this node leads.
+// The interval is short, but the deadlines are generous so that a loaded CI
+// runner cannot make the test fail spuriously.
 func TestFlappingWatcherRunsOnLeaderOnly(t *testing.T) {
 	const now = int64(10_000_000)
+	const deadline = 10 * time.Second
 	f := newFlapStore(t)
 	f.add("m1", store.MonitorState{Status: store.StatusUp, SinceMs: now - 40*60_000, Flapping: true, FlappingSinceMs: now - 41*60_000})
-	for _, leader := range []bool{false, true} {
+
+	t.Run("follower ticks but does not propose", func(t *testing.T) {
+		fake := &fakeApplier{}
+		var leaderChecks atomic.Int64
+		w := NewFlappingWatcher(FlappingWatcherOptions{State: f.st, Cluster: fake, Interval: time.Millisecond,
+			IsLeader: func() bool { leaderChecks.Add(1); return false }, Now: func() time.Time { return time.UnixMilli(now) },
+			Logger: slog.New(slog.DiscardHandler)})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.Run(ctx)
+		}()
+		// IsLeader is called once per tick; several calls prove the watcher ran.
+		timeout := time.After(deadline)
+		for leaderChecks.Load() < 5 {
+			select {
+			case <-timeout:
+				cancel()
+				<-done
+				t.Fatalf("watcher ticked %d times within %v, want at least 5", leaderChecks.Load(), deadline)
+			case <-time.After(time.Millisecond):
+			}
+		}
+		cancel()
+		<-done
+		if got := len(fake.proposed()); got != 0 {
+			t.Errorf("follower proposed %d commands, want 0", got)
+		}
+	})
+
+	t.Run("leader proposes", func(t *testing.T) {
 		fake := &fakeApplier{}
 		w := NewFlappingWatcher(FlappingWatcherOptions{State: f.st, Cluster: fake, Interval: time.Millisecond,
-			IsLeader: func() bool { return leader }, Now: func() time.Time { return time.UnixMilli(now) },
+			IsLeader: func() bool { return true }, Now: func() time.Time { return time.UnixMilli(now) },
 			Logger: slog.New(slog.DiscardHandler)})
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
-		w.Run(ctx)
-		cancel()
-		if got := len(fake.proposed()) > 0; got != leader {
-			t.Errorf("leader=%v: proposed = %v", leader, got)
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			w.Run(ctx)
+		}()
+		timeout := time.After(deadline)
+		for len(fake.proposed()) == 0 {
+			select {
+			case <-timeout:
+				cancel()
+				<-done
+				t.Fatalf("leader proposed nothing within %v", deadline)
+			case <-time.After(time.Millisecond):
+			}
 		}
-	}
+		cancel()
+		<-done
+	})
 }

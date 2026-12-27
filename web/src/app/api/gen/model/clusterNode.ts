@@ -51,6 +51,8 @@ export interface ClusterNode {
   connectivityReason?: ClusterNodeConnectivityReason;
   /** Whether SSRF protection is on for the node's checks and notifications (ADR 0030); absent while the node has not answered recently or is older than ADR 0030. */
   ssrfProtection?: boolean;
+  /** True while the node has not imported the metrics of the backup the cluster was restored from (ADR 0038, point 5); absent while the node has not answered recently. */
+  metricsImportPending?: boolean;
   /** Role of the node in the cluster (ADR 0034); defaults to voter. */
   role?: ClusterNodeRole;
   /** Optional region label of the node. */

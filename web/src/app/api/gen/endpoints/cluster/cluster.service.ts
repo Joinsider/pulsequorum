@@ -29,6 +29,7 @@ import type {
 } from 'rxjs';
 
 import type {
+  BackupRequest,
   ClusterNodeList,
   JoinToken,
   JoinTokenRequest,
@@ -129,6 +130,57 @@ export class ClusterService {
     );
   }
 /**
+ * Platform admins only. API tokens are refused. The response streams a
+ * file in the age format, encrypted to the public keys in `recipients`;
+ * the server holds no passphrase and cannot read the file. Only age
+ * public keys are accepted in the request body.
+ *
+ * The export runs on this node once the node has applied every entry the
+ * leader had committed when the request started, so the backup reflects a
+ * consistent point in time. At most one export runs per node at a time; a
+ * second request gets 429 with `Retry-After`. The export is not an
+ * `application/json` document: read it as a binary stream and store it
+ * without modification. `X-Backup-Id` identifies this export.
+ *
+ * Measurement data is included only with `includeMetrics`; `metricsSince`
+ * (only with `includeMetrics`) limits it to the given Go duration before
+ * now. The response is sent with Cache-Control no-store.
+ * @summary Export a backup of the cluster state, encrypted for the given recipients
+ */
+ createBackup(backupRequest: BackupRequest, options?: HttpClientBodyOptions): Observable<Blob>;
+ createBackup(backupRequest: BackupRequest, options?: HttpClientEventOptions): Observable<HttpEvent<Blob>>;
+ createBackup(backupRequest: BackupRequest, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<Blob>>;
+  createBackup(
+    backupRequest: BackupRequest, options?: HttpClientObserveOptions): Observable<Blob | HttpEvent<Blob> | AngularHttpResponse<Blob>> {
+    if (options?.observe === 'events') {
+      return this.http.post(
+      `/api/v1/admin/backups`,
+      backupRequest,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',}
+    ) as Observable<HttpEvent<Blob>>;
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.post(
+      `/api/v1/admin/backups`,
+      backupRequest,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',}
+    ) as Observable<AngularHttpResponse<Blob>>;
+    }
+
+    return this.http.post(
+      `/api/v1/admin/backups`,
+      backupRequest,{
+        responseType: 'blob',
+    ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',}
+    ) as Observable<Blob>;
+  }
+/**
  * Platform admins only. `warnings` names quorum risks: an even number of
  * voters (2, 4, ...) or more than five voters (FA-CLU-11).
  * @summary List the cluster members
@@ -203,5 +255,6 @@ export class ClusterService {
 };
 
 export type CreateJoinTokenClientResult = NonNullable<JoinToken>
+export type CreateBackupClientResult = NonNullable<Blob>
 export type ListClusterNodesClientResult = NonNullable<ClusterNodeList>
 export type RemoveClusterNodeClientResult = NonNullable<NodeRemoval>

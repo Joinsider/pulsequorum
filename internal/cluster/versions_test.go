@@ -66,6 +66,8 @@ func TestMinVersion(t *testing.T) {
 		{"constructor bind tenant org", NewBindTenantOrg("t1", "org-1"), 7},
 		{"register probe", &pb.Command{Payload: &pb.Command_RegisterProbe{RegisterProbe: &pb.RegisterProbe{}}}, ProbeCommandLevel},
 		{"constructor register probe", NewRegisterProbe("r", store.Node{ID: "probe-1"}), ProbeCommandLevel},
+		{"record backup", &pb.Command{Payload: &pb.Command_RecordBackup{RecordBackup: &pb.RecordBackup{}}}, BackupCommandLevel},
+		{"constructor record backup", must(NewRecordBackup("r", backupRecord(pb.RecordBackup_KIND_EXPORT))), BackupCommandLevel},
 		{"constructor set monitor state stays at 1", NewSetMonitorState(StateChange{TenantID: "t1", MonitorID: "m1", From: store.StatusUp, To: store.StatusDown, SinceMs: 1, Incident: &store.Incident{ID: "i"}, Reporters: []string{"n1"}}), 1},
 	}
 	for _, tt := range tests {

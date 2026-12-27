@@ -82,6 +82,9 @@ type Signals struct {
 	// FingerprintIndex and Fingerprint describe the last FSM checkpoint.
 	FingerprintIndex uint64
 	Fingerprint      string
+	// MetricsImportPending is whether the node has not imported the metrics of
+	// the backup the cluster was restored from (ADR 0038, point 5).
+	MetricsImportPending bool
 }
 
 // FromStatus converts a GetStatus answer of the node nodeID.
@@ -94,6 +97,7 @@ func FromStatus(nodeID string, st *pb.GetStatusResponse, answeredAt time.Time) S
 		StateWALBytes: st.GetStateWalBytes(), MetricsWALBytes: st.GetMetricsWalBytes(),
 		ReplicationLagMs: st.GetReplicationLagMs(),
 		FingerprintIndex: st.GetFingerprintIndex(), Fingerprint: st.GetFingerprint(),
+		MetricsImportPending: st.GetMetricsImportPending(),
 	}
 	if ms := st.GetCertNotAfterMs(); ms > 0 {
 		s.CertNotAfter = time.UnixMilli(ms)

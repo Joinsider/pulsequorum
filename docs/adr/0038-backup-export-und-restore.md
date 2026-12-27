@@ -356,3 +356,4 @@ neue Tabelle ohne Eintrag lässt den Test fehlschlagen.
 |------------|----------|--------|-----------|
 | 2026-11-19 | Proposed | Claude |           |
 | 2026-11-20 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |
+| 2026-12-04 | Präzisiert | Projektinhaber | im Chat: Der Audit-Eintrag `backup.export`/`backup.restore` enthält Akteur und `backup_id`; Empfänger-Fingerprints und Umfang stehen nur im Raft-Eintrag `RecordBackup`, keine Detail-Spalte in `audit_log` |

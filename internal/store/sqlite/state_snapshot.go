@@ -149,23 +149,8 @@ func (s *StateStore) WriteSnapshot(ctx context.Context, w io.Writer) error {
 	}
 	defer func() { _ = os.Remove(tmp) }()
 
-	conn, err := s.db.reader.Conn(ctx)
-	if err != nil {
+	if err := s.vacuumInto(ctx, tmp); err != nil {
 		return fmt.Errorf("snapshot: %w", err)
-	}
-	defer func() { _ = conn.Close() }()
-	// VACUUM INTO writes a new file and is allowed despite query_only.
-	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 0"); err != nil {
-		return fmt.Errorf("snapshot: %w", err)
-	}
-	_, vacErr := conn.ExecContext(ctx, "VACUUM INTO ?", tmp)
-	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 1"); err != nil {
-		// Never return a writable connection to the read pool.
-		_ = conn.Raw(func(any) error { return errors.New("discard connection") })
-		return fmt.Errorf("snapshot: restore query_only: %w", err)
-	}
-	if vacErr != nil {
-		return fmt.Errorf("snapshot: vacuum into: %w", vacErr)
 	}
 
 	f, err := os.Open(tmp) //nolint:gosec // G304: temp file created above inside the data directory
@@ -175,6 +160,32 @@ func (s *StateStore) WriteSnapshot(ctx context.Context, w io.Writer) error {
 	defer func() { _ = f.Close() }()
 	if _, err := io.Copy(w, f); err != nil {
 		return fmt.Errorf("snapshot: copy: %w", err)
+	}
+	return nil
+}
+
+// vacuumInto writes a consistent copy of state.db to dst, which must not exist
+// yet (VACUUM INTO refuses to overwrite a file). It runs on one read-pool
+// connection; the caller holds s.mu for reading. Errors are returned unprefixed
+// so that each caller can add its own context.
+func (s *StateStore) vacuumInto(ctx context.Context, dst string) error {
+	conn, err := s.db.reader.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	// VACUUM INTO writes a new file and is allowed despite query_only.
+	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 0"); err != nil {
+		return err
+	}
+	_, vacErr := conn.ExecContext(ctx, "VACUUM INTO ?", dst)
+	if _, err := conn.ExecContext(ctx, "PRAGMA query_only = 1"); err != nil {
+		// Never return a writable connection to the read pool.
+		_ = conn.Raw(func(any) error { return errors.New("discard connection") })
+		return fmt.Errorf("restore query_only: %w", err)
+	}
+	if vacErr != nil {
+		return fmt.Errorf("vacuum into: %w", vacErr)
 	}
 	return nil
 }

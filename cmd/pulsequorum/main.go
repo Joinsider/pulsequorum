@@ -26,6 +26,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/api"
 	"github.com/joinsider/pulsequorum/internal/auth"
 	"github.com/joinsider/pulsequorum/internal/authswitch"
+	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/checker"
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
@@ -249,6 +250,14 @@ func openVoterStores(ctx context.Context, dataDir string, log *slog.Logger) (*sq
 	state, err := sqlite.OpenState(ctx, dataDir)
 	if err != nil {
 		return nil, nil, 0, nil, nil, err
+	}
+	// Leftovers of an interrupted export or restore (ADR 0038). They are not
+	// needed any more, and a failure to remove them does not stop the start.
+	if err := sqlite.RemoveStaleBackupCopies(dataDir); err != nil {
+		log.Warn("remove stale backup copies", "error", err)
+	}
+	if err := backup.RemoveStaleSpools(dataDir); err != nil {
+		log.Warn("remove stale restore files", "error", err)
 	}
 	// Read before Raft starts so the gap job sees the time before the quorum
 	// returned (ADR 0033).
@@ -684,12 +693,19 @@ func buildAPIDeps(deps voterRuntimeDeps, checkEnv *checker.Env, sender *alert.Se
 		Degraded: detector,
 		Stream:   deps.hub, Tickets: tickets,
 		ClusterAdmin: clusterAdmin{host: deps.host},
+		// One exporter per voter: it holds the export slot of this node (ADR 0038, 3).
+		Backups: &backup.Exporter{
+			Node: deps.host.Node, State: deps.state, KEK: deps.creds.kek, DataDir: deps.cfg.DataDir,
+			ProgramVersion: version.Version, AuthMode: string(deps.cfg.AuthMode), Log: deps.log,
+		},
 		Replication:  deps.host.Replication,
 		ClockOffsets: deps.host.ClockOffsets,
 		Now:          deps.clock,
 		SSRFPolicy:   deps.prober.policy,
 		// The SSRF setting of each node in the cluster view (ADR 0030).
 		SSRFProtectionByNode: deps.host.SSRFProtectionByNode,
+		// Whether each node still lacks the metrics of its restored backup (ADR 0038, point 5).
+		MetricsImportPendingByNode: deps.host.MetricsImportPendingByNode,
 		// Public origins of the voters for client failover (ADR 0036).
 		PublicNodes: publicnodes.New(deps.creds.nodeID, deps.cfg.PublicURL, deps.state, deps.clock, deps.log),
 		Stale:       func() bool { return cluster.IsStale(deps.host.Node.Status()) },

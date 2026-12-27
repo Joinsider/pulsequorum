@@ -49,6 +49,10 @@ type Options struct {
 	CacheSizeKiB int
 	// Migrations holds goose SQL migrations at the root of the FS.
 	Migrations fs.FS
+	// ReadOnly opens an existing file for reading only (ADR 0038 export copies).
+	// No migrations run and no self-test is done. Both pools carry query_only,
+	// so writes fail, and the file is not switched to WAL.
+	ReadOnly bool
 }
 
 // DB is one SQLite file with a single-connection writer and a read pool.
@@ -67,6 +71,9 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 	}
 	if opts.ReadConns < 1 {
 		opts.ReadConns = 1
+	}
+	if opts.ReadOnly {
+		return openReadOnly(opts)
 	}
 
 	writer, err := sql.Open("sqlite", writerDSN(opts))
@@ -104,6 +111,32 @@ func Open(ctx context.Context, opts Options) (*DB, error) {
 		return nil, err
 	}
 	return db, nil
+}
+
+// openReadOnly opens both pools on the file with query_only set. The pools are
+// lazy, so no connection is made until a query runs. The writer pool is kept
+// (rather than nil) so that every StateStore method works and fails only on
+// the write itself.
+func openReadOnly(opts Options) (*DB, error) {
+	pragmas := []string{
+		"busy_timeout(" + strconv.Itoa(busyTimeoutMs) + ")",
+		"foreign_keys(1)",
+		"query_only(1)",
+	}
+	writer, err := sql.Open("sqlite", dsn(opts.Path, pragmas))
+	if err != nil {
+		return nil, fmt.Errorf("open read-only writer %s: %w", opts.Path, err)
+	}
+	writer.SetMaxOpenConns(1)
+	writer.SetMaxIdleConns(1)
+	reader, err := sql.Open("sqlite", dsn(opts.Path, pragmas))
+	if err != nil {
+		_ = writer.Close()
+		return nil, fmt.Errorf("open read-only reader %s: %w", opts.Path, err)
+	}
+	reader.SetMaxOpenConns(opts.ReadConns)
+	reader.SetMaxIdleConns(opts.ReadConns)
+	return &DB{path: opts.Path, opts: opts, writer: writer, reader: reader}, nil
 }
 
 // Pragma order matters: auto_vacuum must precede journal_mode, otherwise some

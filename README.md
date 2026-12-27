@@ -83,3 +83,5 @@ Container: `docker compose -f deploy/compose.single.yaml up --build`
 ## Lizenz
 
 [AGPL-3.0-only](LICENSE) + kommerzielle Lizenz, siehe [LICENSING.md](LICENSING.md). Externe Beiträge werden derzeit noch nicht angenommen, siehe [CONTRIBUTING.md](CONTRIBUTING.md).
+
+

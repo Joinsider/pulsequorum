@@ -5,6 +5,9 @@
       <app-icon name="refresh" size="1.125rem" />
       {{ t('admin.cluster.refresh') }}
     </button>
+    <button mat-stroked-button type="button" data-testid="cluster-backup" (click)="backup()">
+      {{ t('admin.cluster.backup') }}
+    </button>
     <button mat-flat-button type="button" (click)="addVoter()">
       <app-icon name="add" size="1.125rem" />
       {{ t('admin.cluster.addVoter') }}
@@ -118,6 +121,11 @@
                 @if (row.node.self) {
                   <span class="badge">{{ t('admin.cluster.node.selfBadge') }}</span>
                 }
+                @if (row.node.metricsImportPending) {
+                  <span class="badge badge--connectivity" data-testid="metrics-import-badge">{{
+                    t('admin.cluster.node.metricsImportPendingBadge')
+                  }}</span>
+                }
               </div>
             </div>
 
@@ -224,6 +232,12 @@
                 </dd>
               </div>
             </dl>
+
+            @if (row.node.metricsImportPending) {
+              <p class="banner banner--warn" role="status" data-testid="metrics-import-hint">
+                {{ t('admin.cluster.node.metricsImportPending') }}
+              </p>
+            }
 
             <div class="node__actions">
               <span [matTooltip]="row.impact.blockedKey ? t(row.impact.blockedKey) : ''">

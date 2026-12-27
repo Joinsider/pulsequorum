@@ -342,6 +342,26 @@ describe('ClusterPage', () => {
     expect(facts('cologne-1')).toContain('–');
   });
 
+  it('hints at the metrics import of a node restored from a backup (ADR 0038, point 5)', async () => {
+    const pending: ClusterNode[] = [
+      { ...NODES[0], metricsImportPending: false },
+      { ...NODES[1], metricsImportPending: true },
+      NODES[2],
+      NODES[3],
+    ];
+    api.listClusterNodes.mockReturnValue(of(listOf(pending)));
+    await render();
+
+    const hint = (name: string) =>
+      cardFor(name).querySelector('[data-testid="metrics-import-hint"]');
+    expect(hint('berlin-1')?.textContent).toContain('admin.cluster.node.metricsImportPending');
+    expect(
+      cardFor('berlin-1').querySelector('[data-testid="metrics-import-badge"]'),
+    ).not.toBeNull();
+    expect(hint('frankfurt-1')).toBeNull();
+    expect(hint('cologne-1')).toBeNull();
+  });
+
   it('warns when the answered nodes report different SSRF settings (ADR 0030)', async () => {
     const differing: ClusterNode[] = [
       { ...NODES[0], ssrfProtection: true },

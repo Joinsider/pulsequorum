@@ -60,6 +60,8 @@ type Deps struct {
 	Cluster Applier
 	// ClusterAdmin serves the cluster administration (FA-CLU-08); nil answers 503.
 	ClusterAdmin ClusterAdmin
+	// Backups runs backup exports (ADR 0038, 3); nil answers 503.
+	Backups BackupExporter
 	// Replication reports the state of the heartbeat replication to the other
 	// voters for the cluster listing (FA-REP-05); nil omits the lag.
 	Replication interface {
@@ -71,6 +73,10 @@ type Deps struct {
 	// SSRFProtectionByNode returns whether SSRF protection is on for each node
 	// that answered recently, including this node (ADR 0030). Nil means unknown.
 	SSRFProtectionByNode func() map[string]bool
+	// MetricsImportPendingByNode returns, by node ID, whether the node has not
+	// imported the metrics of the backup the cluster was restored from (ADR
+	// 0038, point 5); a node absent from it reads as unknown. Nil means unknown.
+	MetricsImportPendingByNode func() map[string]bool
 	// ProbeSessions returns merged active probe sessions by probe ID (ADR 0034).
 	ProbeSessions func() map[string]ProbeSessionView
 	Registry      *checker.Registry
@@ -157,7 +163,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	}
 	h := &Handlers{cfg: cfg, deps: deps, log: log, uptime: &uptime.Service{State: deps.State, Metrics: deps.Metrics},
 		schemas: &configsecret.Schemas{Registry: deps.Registry}}
-	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
+	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
 		},

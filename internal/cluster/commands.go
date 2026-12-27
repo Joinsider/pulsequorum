@@ -28,8 +28,9 @@ import (
 // version 7 BindTenantOrg (ADR 0027), version 8 the tenant and plan commands and
 // limit enforcement (ADR 0029), version 9 API tokens, the audit log and Batch
 // (ADR 0031), version 10 RegisterProbe and the probe registry columns (ADR 0034, 0035),
-// version 11 the public node URL of voters (ADR 0036).
-const CommandVersion = 11
+// version 11 the public node URL of voters (ADR 0036), version 12 RecordBackup
+// (ADR 0038).
+const CommandVersion = 12
 
 // ProbeCommandLevel is the command level of RegisterProbe and the probe
 // registry columns (ADR 0034, ADR 0035).
@@ -38,6 +39,10 @@ const ProbeCommandLevel = 10
 // PublicURLCommandLevel is the command level of NodeInfo.public_url, the
 // public origin of a voter (ADR 0036). Below it the field is ignored.
 const PublicURLCommandLevel = 11
+
+// BackupCommandLevel is the command level of RecordBackup, the audit entry of a
+// backup export or restore (ADR 0038). Below it the caller only logs via slog.
+const BackupCommandLevel = 12
 
 // BaseCommandLevel is the command level of a cluster that never stored one:
 // the first release with the feature gate (ADR 0018). Commands up to this
@@ -58,6 +63,50 @@ func NewSetNodeConnectivity(nodeID string, impaired bool, reason string) *pb.Com
 			NodeId: nodeID, Impaired: impaired, Reason: reason,
 		}},
 	})
+}
+
+// NewRecordBackup builds the command that audits a backup export or restore
+// (ADR 0038). The caller sets Command.Actor: a signed-in platform admin, or the
+// CLI system actor "cli:<node>". The request ID should name the backup, so a
+// retry is deduplicated. It returns an ErrInvalidCommand error for a record the
+// FSM would reject: an empty backup_id, no kind, a fingerprint that is not
+// lowercase hex, more than MaxBackupRecipients recipients, or not exactly one of
+// recipients and passphrase.
+func NewRecordBackup(requestID string, rb *pb.RecordBackup) (*pb.Command, error) {
+	if err := validateRecordBackup(rb); err != nil {
+		return nil, err
+	}
+	return stamp(&pb.Command{
+		RequestId: requestID,
+		Payload:   &pb.Command_RecordBackup{RecordBackup: rb},
+	}), nil
+}
+
+// MaxBackupRecipients bounds the recipients of one backup (ADR 0038).
+const MaxBackupRecipients = 16
+
+// validateRecordBackup checks a RecordBackup. The constructor and the FSM run
+// the same check, so a rejected record never reaches the log from this binary.
+func validateRecordBackup(rb *pb.RecordBackup) error {
+	switch {
+	case rb.GetBackupId() == "":
+		return invalid("backup record without backup ID")
+	case rb.GetKind() != pb.RecordBackup_KIND_EXPORT && rb.GetKind() != pb.RecordBackup_KIND_RESTORE:
+		return invalid("backup record kind %s is not allowed", rb.GetKind())
+	case len(rb.GetRecipientFingerprints()) > MaxBackupRecipients:
+		return invalid("backup record has %d recipients, at most %d allowed", len(rb.GetRecipientFingerprints()), MaxBackupRecipients)
+	case rb.GetKind() == pb.RecordBackup_KIND_EXPORT && rb.GetPassphrase() == (len(rb.GetRecipientFingerprints()) > 0):
+		return invalid("backup export record needs exactly one of recipients and passphrase")
+	case rb.GetKind() == pb.RecordBackup_KIND_RESTORE && len(rb.GetRecipientFingerprints()) > 0:
+		// The restoring side holds a private key or passphrase, not recipients.
+		return invalid("backup restore record has no recipients")
+	}
+	for _, fp := range rb.GetRecipientFingerprints() {
+		if !isLowerHex(fp) {
+			return invalid("backup record fingerprint %q is not lowercase hex", fp)
+		}
+	}
+	return nil
 }
 
 // NewClearMonitorFlapping builds the command that ends the flapping period
