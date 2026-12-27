@@ -22,23 +22,23 @@ This runbook describes how the cluster CA is exchanged for a new CA without a re
 
 - **Changing the algorithm:** New clusters use ML-DSA-65, which withstands quantum computers (ADR 0048). A cluster with ECDSA P-256 switches with a normal rotation. To go back, use `--algorithm ecdsa-p256`, for example if a weakness in ML-DSA or its implementation becomes known.
 
-**Caution:** `rotate` without `--algorithm` always creates a CA with ML-DSA-65, even if the active CA uses ECDSA. The preview and `admin ca status` name the algorithm. Older OpenSSL versions cannot display ML-DSA certificates; `admin ca status` shows everything that is needed.
+**Caution:** `rotate` without `--algorithm` always creates a CA with ML-DSA-65, even if the active CA uses ECDSA. The preview, `admin ca status` and the cluster page of the UI name the algorithm. Older OpenSSL versions cannot display ML-DSA certificates; `admin ca status` shows everything that is needed.
 
 The node certificates (90 days) renew automatically. A CA rotation is not required for this.
 
 ## 2. Procedure and duration
 
-The rotation runs through the Raft state and is controlled by the leader. No node is restarted. The duration is about 1 to 2 hours. Most of this is waiting until no connection can still be open with the old CA (one hour, see below).
+The rotation runs through the Raft state and is controlled by the leader. No node is restarted. The duration is about 1 to 2 hours. Most of this is waiting until no connection can still be open with the old CA (a little more than one hour, see below).
 
 | Phase in `status` | What happens | Waiting condition |
 |-------------------|--------------|-------------------|
 | `1/2 trust` | The leader creates the new CA, key encrypted, and stores it as `next`. Each voter adds it to its trust bundle (`DATA_DIR/tls/ca-bundle.pem`). The old CA continues to sign. | At least 2 minutes. Afterwards, all voters and all connected probes must trust the new CA. |
-| `2/2 issue` | The new CA becomes `active` and signs from now on. The old one remains trusted as `previous`. Unused join tokens are deleted. Each node renews its certificate: the leader immediately, followers within 0 to 30 seconds. | All voters and connected probes have a certificate from the active CA. Afterwards at least 1 hour 0 minutes 30 seconds, until all connections of the old CA are closed. |
+| `2/2 issue` | The new CA becomes `active` and signs from now on. The old one remains trusted as `previous`. Unused join tokens are deleted. Each node renews its certificate: the leader immediately, followers within 0 to 30 seconds. | All voters and connected probes have a certificate from the active CA. Afterwards at least 1 hour 6 minutes 30 seconds, until all connections of the old CA are closed: the maximum connection age of one hour, which gRPC varies by up to 10 %, and 30 seconds for running calls. |
 | (no rotation) | The old CA is removed, together with its encrypted key. Nodes close connections whose peer has a certificate of the old CA. | – |
 
 - The leader checks the phases every 30 seconds. In an emergency, every 2 seconds.
 - In the default mode, the leader advances the phases itself as soon as the conditions are met.
-- The leader keeps track of the waiting time after `2/2 issue`. If the leader changes, the wait starts over. This only extends the overlap.
+- Only the leader keeps track of the waiting time after `2/2 issue`. The CLI and the cluster page of every voter show its value; if the leader does not answer, the page names no time. If the leader changes, the wait starts over. This only extends the overlap.
 
 ## 3. Prerequisites
 
@@ -165,7 +165,7 @@ pulsequorum admin ca rotate --emergency --yes
 - No waiting time before activation, no waiting time before removal. The CLI mentions about one minute.
 - Probes do not block. A probe that does not follow the new CA must join again.
 - From the start, the nodes trust the old CA only for certificates that are recorded for the respective node. Anyone who has the old key cannot inject a new certificate with it, because they cannot have it recorded.
-- Removing the old CA does not wait one hour. The nodes close the connections themselves.
+- Removing the old CA does not wait for the old connections. The nodes close the connections themselves.
 - No abort. `admin ca abort` is rejected (`an emergency rotation cannot return to the compromised CA`).
 - Unused join tokens are deleted. New tokens bind the new CA.
 

@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/pki"
+	"github.com/joinsider/pulsequorum/internal/store"
 )
 
 // rotNode is the cluster node of a RotateCA test: the fake Raft of the
@@ -314,4 +316,59 @@ func TestRotateCAServiceMapsRejections(t *testing.T) {
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("abort without rotation: %v, want FailedPrecondition", err)
 	}
+}
+
+// TestCAView: every voter shows the wait of the leader. A follower that cannot
+// ask it names no time, because its own guess would move with every request.
+func TestCAView(t *testing.T) {
+	t.Parallel()
+	const fromLeader = "connections of the old CA may be open until 2026-12-27T12:00:30Z"
+	issuePhase := func(t *testing.T) *caFixture {
+		f := newCAFixture(t)
+		next := caTestCA(t, f.now)
+		next.ActivatedMs = f.now.UnixMilli()
+		f.cas[0].State = store.CAStatePrevious
+		f.cas = []store.ClusterCA{next, f.cas[0]}
+		for _, id := range []string{caSelf, "v2", "v3"} {
+			f.setStatus(id, next.Fingerprint, next.Fingerprint, f.oldFP)
+		}
+		return f
+	}
+	view := func(t *testing.T, svc *Service) string {
+		t.Helper()
+		st, err := svc.CAView(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(st.GetBlockers(), "; ")
+	}
+
+	t.Run("leader", func(t *testing.T) {
+		t.Parallel()
+		f := issuePhase(t)
+		svc := rotService(f, true, nil)
+		first := view(t, svc)
+		f.advance(time.Minute)
+		if second := view(t, svc); !strings.Contains(first, "may be open until") || second != first {
+			t.Errorf("blockers = %q, then %q; want the same time", first, second)
+		}
+	})
+	t.Run("follower asks the leader", func(t *testing.T) {
+		t.Parallel()
+		client := &rotClient{resp: &pb.RotateCAResponse{Phase: caPhaseIssue, Blockers: []string{fromLeader}}}
+		if got := view(t, rotService(issuePhase(t), false, client)); got != fromLeader {
+			t.Errorf("blockers = %q, want those of the leader", got)
+		}
+		if len(client.calls) != 1 || !client.calls[0].forwarded || client.calls[0].req.GetAction() != pb.RotateCARequest_ACTION_STATUS {
+			t.Errorf("calls = %v, want one forwarded STATUS", client.calls)
+		}
+	})
+	t.Run("follower without leader", func(t *testing.T) {
+		t.Parallel()
+		client := &rotClient{err: status.Error(codes.Unavailable, "no leader")}
+		got := view(t, rotService(issuePhase(t), false, client))
+		if !strings.Contains(got, "only the leader knows until when") {
+			t.Errorf("blockers = %q, want no time", got)
+		}
+	})
 }

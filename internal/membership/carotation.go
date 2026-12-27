@@ -38,6 +38,9 @@ const (
 	// wait would cut off calls that are still running.
 	caRetireWait    = clusternet.MaxConnectionAge*11/10 + 30*time.Second
 	caStatusTimeout = 5 * time.Second
+	// caViewTimeout bounds the question of a follower to the leader, which may
+	// wait caStatusTimeout for an unreachable voter itself.
+	caViewTimeout = caStatusTimeout + 2*time.Second
 )
 
 // Errors of the CA rotation.
@@ -535,6 +538,13 @@ func (c *CARotator) waitBlocker(r caRotation, allFollowed bool) string {
 	if r.phase == caPhaseTrust {
 		return waitUntil(time.UnixMilli(r.sinceMs).Add(orDefault(c.Dwell, caDwell)), now, "the new CA is only trusted until")
 	}
+	if !c.Raft.IsLeader() {
+		// The start of the wait is not replicated (see CARotator.followed).
+		if !allFollowed {
+			return ""
+		}
+		return "connections of the old CA may still be open; only the leader knows until when"
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !allFollowed {
@@ -584,8 +594,8 @@ func (c *CARotator) JoinReady(ctx context.Context) error {
 	return nil
 }
 
-// View returns the state of the rotation as this node sees it, for display on
-// any voter. Only the leader knows how long the retire phase still waits.
+// View returns the state of the rotation as this node sees it. Only the leader
+// knows how long the retire phase still waits; see Service.CAView.
 func (c *CARotator) View(ctx context.Context) (*pb.RotateCAResponse, error) {
 	st, _, err := c.evaluate(ctx)
 	return st, err

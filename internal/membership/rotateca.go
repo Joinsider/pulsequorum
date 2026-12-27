@@ -68,6 +68,21 @@ func (s *Service) forwardRotateCA(ctx context.Context, req *pb.RotateCARequest, 
 	})
 }
 
+// CAView returns the state of the rotation for display on any voter. Only the
+// leader knows how long the old CA is still kept, so a follower asks it. If the
+// leader does not answer, the follower shows what it sees itself.
+func (s *Service) CAView(ctx context.Context) (*pb.RotateCAResponse, error) {
+	if !s.Node.IsLeader() {
+		callCtx, cancel := context.WithTimeout(ctx, caViewTimeout)
+		defer cancel()
+		st, err := s.forwardRotateCA(callCtx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS}, s.Node.ID())
+		if err == nil {
+			return st, nil
+		}
+	}
+	return s.Rotator.View(ctx)
+}
+
 func rotateCAError(err error) error {
 	var cmdErr *cluster.CommandError
 	switch {
