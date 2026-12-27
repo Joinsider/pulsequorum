@@ -141,6 +141,40 @@ describe('ClusterCaSection', () => {
     expect(pending[0]?.textContent).toContain('admin.cluster.ca.signedByUnknown');
   });
 
+  it('shows the signature algorithm of each CA next to its state', async () => {
+    const f = create(
+      vi.fn(() =>
+        of({
+          ...TRUST,
+          cas: [
+            { ...ACTIVE_CA, algorithm: 'ml-dsa-65' as const },
+            { ...PREVIOUS_CA, algorithm: 'ecdsa-p256' as const },
+          ],
+        }),
+      ),
+    );
+    f.detectChanges();
+    const root = await settle(f);
+
+    const items = root.querySelectorAll('[data-testid="cluster-ca-item"]');
+    expect(items).toHaveLength(2);
+    const first = items[0]?.querySelector('[data-testid="cluster-ca-algorithm"]');
+    const second = items[1]?.querySelector('[data-testid="cluster-ca-algorithm"]');
+    expect(first?.textContent).toContain('admin.cluster.ca.algorithm.ml-dsa-65');
+    expect(first?.classList).toContain('chip');
+    expect(second?.textContent).toContain('admin.cluster.ca.algorithm.ecdsa-p256');
+    expect(second?.classList).toContain('chip');
+  });
+
+  it('shows no algorithm chip when the algorithm of a CA is absent', async () => {
+    const f = create(vi.fn(() => of(IDLE)));
+    f.detectChanges();
+    const root = await settle(f);
+
+    expect(root.querySelectorAll('[data-testid="cluster-ca-item"]')).toHaveLength(1);
+    expect(root.querySelector('[data-testid="cluster-ca-algorithm"]')).toBeNull();
+  });
+
   it('lists the blockers of the next step', async () => {
     const f = create(vi.fn(() => of(TRUST)));
     f.detectChanges();

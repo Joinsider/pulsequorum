@@ -124,6 +124,49 @@ func TestGetClusterCAMapsRotation(t *testing.T) {
 	}
 }
 
+func TestGetClusterCAAlgorithm(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		alg  pb.CAAlgorithm
+		want *gen.ClusterCAAlgorithm
+	}{
+		{"ml-dsa-65", pb.CAAlgorithm_CA_ALGORITHM_ML_DSA_65, ptr(gen.ClusterCAAlgorithm("ml-dsa-65"))},
+		{"ecdsa-p256", pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256, ptr(gen.ClusterCAAlgorithm("ecdsa-p256"))},
+		{"unspecified is absent", pb.CAAlgorithm_CA_ALGORITHM_UNSPECIFIED, nil},
+		{"unknown value is absent", pb.CAAlgorithm(99), nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			view := &pb.RotateCAResponse{
+				Phase: pb.RotateCAResponse_PHASE_NONE,
+				Cas:   []*pb.ClusterCAInfo{{Fingerprint: "sha256:cccc3333", State: "active", Algorithm: c.alg}},
+			}
+			e := clusterEnv(t, &fakeClusterAdmin{caView: view})
+			res := e.do("GET", caPath, platformAdmin, nil)
+			if res.code != http.StatusOK {
+				t.Fatalf("= %d %s", res.code, res.body)
+			}
+			got := decode[gen.ClusterCAStatus](t, res)
+			if len(got.Cas) != 1 {
+				t.Fatalf("cas = %d, want 1", len(got.Cas))
+			}
+			switch {
+			case c.want == nil && got.Cas[0].Algorithm != nil:
+				t.Errorf("algorithm = %q, want absent", *got.Cas[0].Algorithm)
+			case c.want != nil && (got.Cas[0].Algorithm == nil || *got.Cas[0].Algorithm != *c.want):
+				t.Errorf("algorithm = %v, want %q", got.Cas[0].Algorithm, *c.want)
+			}
+			if c.want == nil && strings.Contains(string(res.body), `"algorithm"`) {
+				t.Errorf("algorithm key present without a known value: %s", res.body)
+			}
+		})
+	}
+}
+
+func ptr[T any](v T) *T { return &v }
+
 func TestGetClusterCAErrorMapping(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

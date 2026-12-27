@@ -158,7 +158,13 @@ func authorize(ctx context.Context, levels map[string]Access, method string) err
 // DialVoter opens a gRPC connection to another voter with this node's
 // certificate; the server must be a voter of this cluster.
 func DialVoter(address string, sec Security) (*grpc.ClientConn, error) {
-	cfg := pki.ClientConfig(sec.Holder, sec.Verifier, "", pki.OnlyVoters, ALPNGRPC)
+	return DialVoterNode(address, "", sec)
+}
+
+// DialVoterNode is DialVoter for one particular voter: with nodeID set, a
+// server with the certificate of another node is rejected.
+func DialVoterNode(address, nodeID string, sec Security) (*grpc.ClientConn, error) {
+	cfg := pki.ClientConfig(sec.Holder, sec.Verifier, nodeID, pki.OnlyVoters, ALPNGRPC)
 	return grpc.NewClient(address,
 		grpc.WithTransportCredentials(trackedCreds{TransportCredentials: credentials.NewTLS(cfg), tracker: sec.Conns}),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: true}),

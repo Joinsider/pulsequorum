@@ -124,6 +124,11 @@ func (v voter) securityFor() clusternet.Security {
 	return clusternet.Security{Holder: v.holder, Verifier: v.verifier}
 }
 
+// at is the node as the admin commands see it, reached and known at addr.
+func (v voter) at(addr string) localNode {
+	return localNode{id: v.nodeID, addr: addr, advertise: addr, sec: v.securityFor()}
+}
+
 // config returns the configuration of a command run against v, with the
 // cluster port at advertise.
 func (v voter) config(advertise string) config.Config {

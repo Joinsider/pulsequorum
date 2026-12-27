@@ -143,6 +143,10 @@
         "next": "Next",
         "previous": "Previous"
       },
+      "algorithm": {
+        "ecdsa-p256": "ECDSA P-256 (classical)",
+        "ml-dsa-65": "ML-DSA-65 (post-quantum)"
+      },
       "expires": "Expires",
       "pendingTitle": "Nodes that have not followed yet",
       "pendingNone": "Every node has followed.",

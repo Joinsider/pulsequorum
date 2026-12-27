@@ -2,6 +2,8 @@
 
 This runbook describes the commands under `pulsequorum admin` (ADR 0019, FA-OBS-04, FA-CLU-08). They run in the same image as the server and read the same configuration (`DATA_DIR`, `CLUSTER_ADVERTISE`, …), for example with `docker compose run --rm <service> admin …` while the node is stopped, or `docker compose exec <service> /pulsequorum admin …` while it is running. The examples below shorten this to `pulsequorum admin …`.
 
+Commands that need the running node connect to its listen address (`CLUSTER_ADDR`) on the same host and accept only the certificate of this node. If nothing listens there, for example in a separate container, they use `CLUSTER_ADVERTISE`. Up to `v0.0.7`, only `CLUSTER_ADVERTISE` was used, which fails with a timeout if a container cannot reach itself through the address of its host. There, add `-e CLUSTER_ADVERTISE=127.0.0.1:9443` to `docker compose exec`.
+
 | Command | Node | Purpose |
 |---------|------|---------|
 | `admin raft-info [--json]` | stopped | Show the log position and last Raft configuration of this node |
@@ -122,7 +124,7 @@ Anyone who can run `admin` commands has access to `DATA_DIR` and therefore to th
 | `no Raft state in …` | The data directory never belonged to a cluster, or `DATA_DIR` points elsewhere. | Check `DATA_DIR`. |
 | `this node is not a member of its last configuration` | The node was no longer a member at its last configuration. | Run `recover` on another survivor. |
 | `the cluster has no leader` | `reset-password` requires quorum. | First restore quorum (see above). |
-| `this node at … does not answer` | The node is not running, or `CLUSTER_ADVERTISE` is wrong. | Start the node or check the configuration. |
+| `this node at … does not answer` | The node is not running, or neither `CLUSTER_ADDR` on this host nor `CLUSTER_ADVERTISE` leads to it. | Start the node or check the configuration. |
 | `the user was changed in the meantime, or this node has not caught up …` | The user was just changed, or this node lags behind the leader. | Repeat after a few seconds. |
 | `no local user …` | The user name does not exist. | Check the user name (case-insensitive). |
 | `password must have 12 to … characters` | The password is too short or too long. | Choose a longer password. |

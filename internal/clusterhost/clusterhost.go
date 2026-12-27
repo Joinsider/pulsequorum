@@ -754,6 +754,12 @@ func (h *Host) dial(address string) (pb.ClusterServiceClient, func(), error) {
 	return pb.NewClusterServiceClient(conn), func() { _ = conn.Close() }, nil
 }
 
+// CAView returns the state of the CA rotation as the leader sees it, for
+// display on any voter (ADR 0039, 5).
+func (h *Host) CAView(ctx context.Context) (*pb.RotateCAResponse, error) {
+	return h.service.CAView(ctx)
+}
+
 // ownStatus is the GetStatus answer of this node, without a connection.
 func (h *Host) ownStatus(ctx context.Context) (*pb.GetStatusResponse, error) {
 	return h.service.GetStatus(ctx, &pb.GetStatusRequest{})

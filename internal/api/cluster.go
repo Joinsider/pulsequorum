@@ -185,29 +185,14 @@ func (h *Handlers) ListClusterNodes(ctx context.Context, _ gen.ListClusterNodesR
 	if err != nil {
 		return nil, err
 	}
-	var offsets map[string]int64
-	if h.deps.ClockOffsets != nil {
-		offsets = h.deps.ClockOffsets()
-	}
-	var ssrf map[string]bool
-	if h.deps.SSRFProtectionByNode != nil {
-		ssrf = h.deps.SSRFProtectionByNode()
-	}
-	var metricsPending map[string]bool
-	if h.deps.MetricsImportPendingByNode != nil {
-		metricsPending = h.deps.MetricsImportPendingByNode()
-	}
-	var probeSessions map[string]ProbeSessionView
-	if h.deps.ProbeSessions != nil {
-		probeSessions = h.deps.ProbeSessions()
-	}
+	probeSessions := callOptional(h.deps.ProbeSessions)
 	view := clusterNodeView{
 		leaderID:       leaderID,
 		self:           self,
 		registered:     registeredNodesByID(registry),
-		offsets:        offsets,
-		ssrf:           ssrf,
-		metricsPending: metricsPending,
+		offsets:        callOptional(h.deps.ClockOffsets),
+		ssrf:           callOptional(h.deps.SSRFProtectionByNode),
+		metricsPending: callOptional(h.deps.MetricsImportPendingByNode),
 		peers:          peers,
 		now:            h.deps.Now(),
 	}
@@ -241,6 +226,14 @@ func (h *Handlers) ListClusterNodes(ctx context.Context, _ gen.ListClusterNodesR
 		Nodes: nodes, LeaderId: leaderID, Warnings: warnings,
 		CommandLevel: &level, UpgradePending: &upgradePending,
 	}, nil
+}
+
+// callOptional calls an optional dependency; without it the map is nil.
+func callOptional[V any](f func() map[string]V) map[string]V {
+	if f == nil {
+		return nil
+	}
+	return f()
 }
 
 type clusterNodeView struct {
@@ -469,6 +462,7 @@ func caStatusBody(st *pb.RotateCAResponse) (gen.ClusterCAStatus, error) {
 			State:       gen.ClusterCAState(ca.GetState()),
 			NotAfter:    time.UnixMilli(ca.GetNotAfterMs()).UTC(),
 			CreatedAt:   time.UnixMilli(ca.GetCreatedMs()).UTC(),
+			Algorithm:   caAlgorithm(ca.GetAlgorithm()),
 		})
 	}
 	for _, n := range st.GetNodes() {
@@ -486,6 +480,21 @@ func caStatusBody(st *pb.RotateCAResponse) (gen.ClusterCAStatus, error) {
 	}
 	body.Blockers = append(body.Blockers, st.GetBlockers()...)
 	return body, nil
+}
+
+// caAlgorithm maps the algorithm of a CA to the API schema. Unspecified or
+// unknown algorithms yield nil, so that the field is absent and the request is
+// never failed because of it.
+func caAlgorithm(alg pb.CAAlgorithm) *gen.ClusterCAAlgorithm {
+	name, err := clusterpki.AlgorithmFromProto(alg)
+	if err != nil || name == "" {
+		return nil
+	}
+	v := gen.ClusterCAAlgorithm(name)
+	if !v.Valid() {
+		return nil
+	}
+	return &v
 }
 
 // caPhase maps the phase of the rotation to the API enum. An unspecified phase

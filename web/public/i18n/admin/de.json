@@ -143,6 +143,10 @@
         "next": "Nächste",
         "previous": "Vorherige"
       },
+      "algorithm": {
+        "ecdsa-p256": "ECDSA P-256 (klassisch)",
+        "ml-dsa-65": "ML-DSA-65 (quantensicher)"
+      },
       "expires": "Läuft ab",
       "pendingTitle": "Nodes, die noch nicht umgestellt sind",
       "pendingNone": "Alle Nodes sind umgestellt.",

@@ -39,6 +39,11 @@
           <li class="ca-item" data-testid="cluster-ca-item">
             <code class="ca-item__fp" [title]="ca.fingerprint">{{ short(ca.fingerprint) }}</code>
             <span class="chip">{{ t('admin.cluster.ca.state.' + ca.state) }}</span>
+            @if (ca.algorithm; as alg) {
+              <span class="chip" data-testid="cluster-ca-algorithm">{{
+                t('admin.cluster.ca.algorithm.' + alg)
+              }}</span>
+            }
             <span class="ca-item__expiry">
               {{ t('admin.cluster.ca.expires') }}
               <time [attr.datetime]="ca.notAfter">{{

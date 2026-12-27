@@ -91,21 +91,7 @@ func runResetPassword(ctx context.Context, cfg config.Config, args []string, env
 		return fmt.Errorf("read user: %w", err)
 	}
 
-	password, err := readNewPassword(env, *passwordFile)
-	if err != nil {
-		return err
-	}
-	if err := auth.CheckPassword(password); err != nil {
-		return err
-	}
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		return err
-	}
-	cmd, err := cluster.NewPutUser(uuid.NewString(), u.TenantID, u.ID, cluster.UserDocument{
-		Username: u.Username, DisplayName: u.DisplayName, PasswordHash: hash, Role: u.Role,
-		Disabled: u.Disabled && !*enable,
-	}, u.Revision)
+	cmd, err := newPasswordCommand(env, *passwordFile, u, *enable)
 	if err != nil {
 		return err
 	}
@@ -115,18 +101,41 @@ func runResetPassword(ctx context.Context, cfg config.Config, args []string, env
 	if err != nil {
 		return err
 	}
-	if err := applyOnLeader(ctx, cfg.ClusterAdvertise, sec, cmd); err != nil {
+	if err := applyOnLeader(ctx, findLocalNode(ctx, cfg, id, sec), cmd); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(env.Stdout, "Password of %q reset; all sessions of the user ended.\n", u.Username)
-	if u.Disabled {
-		if *enable {
-			_, _ = fmt.Fprintln(env.Stdout, "The user is enabled again.")
-		} else {
-			_, _ = fmt.Fprintln(env.Stdout, "The user is still disabled; use --enable to enable it.")
-		}
-	}
+	printPasswordReset(env.Stdout, u, *enable)
 	return nil
+}
+
+// newPasswordCommand reads and checks the new password and returns the command
+// that stores its hash; everything else of the user stays as it is.
+func newPasswordCommand(env Env, passwordFile string, u store.User, enable bool) (*pb.Command, error) {
+	password, err := readNewPassword(env, passwordFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := auth.CheckPassword(password); err != nil {
+		return nil, err
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	return cluster.NewPutUser(uuid.NewString(), u.TenantID, u.ID, cluster.UserDocument{
+		Username: u.Username, DisplayName: u.DisplayName, PasswordHash: hash, Role: u.Role,
+		Disabled: u.Disabled && !enable,
+	}, u.Revision)
+}
+
+func printPasswordReset(out io.Writer, u store.User, enabled bool) {
+	_, _ = fmt.Fprintf(out, "Password of %q reset; all sessions of the user ended.\n", u.Username)
+	switch {
+	case u.Disabled && enabled:
+		_, _ = fmt.Fprintln(out, "The user is enabled again.")
+	case u.Disabled:
+		_, _ = fmt.Fprintln(out, "The user is still disabled; use --enable to enable it.")
+	}
 }
 
 // readNewPassword reads the new password from file, or from stdin: twice
@@ -205,23 +214,23 @@ func voterSecurity(ctx context.Context, dataDir, nodeID string, state store.Stat
 
 // applyOnLeader asks the local node for the leader and proposes cmd there.
 // Followers never forward commands they receive (AP-2.3), so the CLI does.
-func applyOnLeader(ctx context.Context, localAddr string, sec clusternet.Security, cmd *pb.Command) error {
-	local, err := clusternet.DialVoter(localAddr, sec)
+func applyOnLeader(ctx context.Context, node localNode, cmd *pb.Command) error {
+	local, err := node.dial()
 	if err != nil {
-		return fmt.Errorf("connect to this node at %s: %w", localAddr, err)
+		return err
 	}
 	defer func() { _ = local.Close() }()
 	st, err := pb.NewClusterServiceClient(local).GetStatus(ctx, &pb.GetStatusRequest{})
 	if err != nil {
-		return fmt.Errorf("this node at %s does not answer (is it running?): %w", localAddr, err)
+		return fmt.Errorf("this node at %s does not answer (is it running?): %w", node.addr, err)
 	}
 	leaderAddr := st.GetLeaderAddress()
 	if leaderAddr == "" {
 		return errNoLeader()
 	}
 	conn := local
-	if leaderAddr != localAddr {
-		conn, err = clusternet.DialVoter(leaderAddr, sec)
+	if !node.is(leaderAddr) {
+		conn, err = clusternet.DialVoter(leaderAddr, node.sec)
 		if err != nil {
 			return fmt.Errorf("connect to the leader at %s: %w", leaderAddr, err)
 		}
