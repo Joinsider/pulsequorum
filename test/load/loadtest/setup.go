@@ -146,9 +146,10 @@ func createMonitors(ctx context.Context, client *apiClient, opts setupOptions, l
 		}
 		errMu.Unlock()
 	}
+	progress := createProgress{start: start, log: log, done: &done, failed: &failed, noteFailure: noteFailure, wg: &wg}
 	for w := 0; w < opts.workers; w++ {
 		wg.Add(1)
-		go runCreateMonitorWorker(ctx, client, opts, jobs, start, log, &done, &failed, noteFailure, &wg)
+		go runCreateMonitorWorker(ctx, client, opts, jobs, progress)
 	}
 	feedMonitorJobs(ctx, opts.count, jobs)
 	close(jobs)
@@ -166,7 +167,18 @@ func createMonitors(ctx context.Context, client *apiClient, opts setupOptions, l
 	return nil
 }
 
-func runCreateMonitorWorker(ctx context.Context, client *apiClient, opts setupOptions, jobs <-chan int, start time.Time, log *slog.Logger, done, failed *atomic.Int64, noteFailure func(int, error), wg *sync.WaitGroup) {
+// createProgress is the state that the parallel monitor creation workers share.
+type createProgress struct {
+	start       time.Time
+	log         *slog.Logger
+	done        *atomic.Int64
+	failed      *atomic.Int64
+	noteFailure func(int, error)
+	wg          *sync.WaitGroup
+}
+
+func runCreateMonitorWorker(ctx context.Context, client *apiClient, opts setupOptions, jobs <-chan int, p createProgress) {
+	start, log, done, failed, noteFailure, wg := p.start, p.log, p.done, p.failed, p.noteFailure, p.wg
 	defer wg.Done()
 	for i := range jobs {
 		if err := createMonitor(ctx, client, opts, i); err != nil {

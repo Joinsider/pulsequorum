@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 The Pulsequorum Authors
 
-import { DatePipe } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -12,6 +11,7 @@ import {
 } from '@angular/core';
 import { MatButtonModule } from '@angular/material/button';
 import { MatDialog } from '@angular/material/dialog';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { MatSnackBar } from '@angular/material/snack-bar';
 import { TranslocoDirective, TranslocoService } from '@jsverse/transloco';
 import { firstValueFrom } from 'rxjs';
@@ -19,6 +19,7 @@ import { ApiTokensService } from '../../api/gen/endpoints/api-tokens/api-tokens.
 import { ApiToken } from '../../api/gen/model';
 import { confirm } from '../../shared/confirm-dialog';
 import { Icon } from '../../shared/icon/icon';
+import { LocalDatePipe } from '../../shared/local-date.pipe';
 import { PageHeader } from '../../shared/page-header';
 import { RelativeTimePipe } from '../../shared/relative-time.pipe';
 import { openApiTokenDialog } from './api-token-dialog';
@@ -27,7 +28,7 @@ import { apiTokenErrorKey, sortTokens } from './api-token-rules';
 /** API token management (FA-AUTH-10, ADR 0031). Only reachable for admins (adminGuard). */
 @Component({
   selector: 'app-api-tokens-page',
-  imports: [DatePipe, MatButtonModule, Icon, PageHeader, RelativeTimePipe, TranslocoDirective],
+  imports: [LocalDatePipe, MatButtonModule, Icon, PageHeader, RelativeTimePipe, TranslocoDirective],
   templateUrl: './api-tokens-page.html',
   styleUrl: './api-tokens-page.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -37,6 +38,10 @@ export class ApiTokensPage implements OnInit {
   private readonly dialog = inject(MatDialog);
   private readonly snack = inject(MatSnackBar);
   private readonly transloco = inject(TranslocoService);
+  /** Active UI language; dates follow a language change at runtime. */
+  protected readonly lang = toSignal(this.transloco.langChanges$, {
+    initialValue: this.transloco.getActiveLang(),
+  });
 
   protected readonly tokens = signal<ApiToken[]>([]);
   protected readonly loading = signal(true);

@@ -2,8 +2,8 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 import { ChangeDetectionStrategy, Component, inject, OnDestroy, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { CdkCopyToClipboard } from '@angular/cdk/clipboard';
-import { DatePipe } from '@angular/common';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import {
@@ -14,10 +14,11 @@ import {
 } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
-import { TranslocoDirective } from '@jsverse/transloco';
+import { TranslocoDirective, TranslocoService } from '@jsverse/transloco';
 import { firstValueFrom } from 'rxjs';
 import { ClusterService } from '../../api/gen/endpoints/cluster/cluster.service';
 import { Icon } from '../../shared/icon/icon';
+import { LocalDatePipe } from '../../shared/local-date.pipe';
 import { problemOf } from '../../shared/problem';
 
 /** Limits of `JoinTokenRequest.ttlMinutes` in api/openapi.yaml. */
@@ -43,7 +44,7 @@ export interface JoinTokenDialogData {
   selector: 'app-join-token-dialog',
   imports: [
     ReactiveFormsModule,
-    DatePipe,
+    LocalDatePipe,
     CdkCopyToClipboard,
     MatDialogModule,
     MatButtonModule,
@@ -60,6 +61,11 @@ export class JoinTokenDialog implements OnDestroy {
   private readonly api = inject(ClusterService);
   private readonly ref = inject<MatDialogRef<JoinTokenDialog, boolean>>(MatDialogRef);
   protected readonly data = inject<JoinTokenDialogData>(MAT_DIALOG_DATA, { optional: true }) ?? {};
+  private readonly transloco = inject(TranslocoService);
+  /** Active UI language; dates follow a language change at runtime. */
+  protected readonly lang = toSignal(this.transloco.langChanges$, {
+    initialValue: this.transloco.getActiveLang(),
+  });
 
   protected readonly form = inject(NonNullableFormBuilder).group({
     ttlMinutes: [

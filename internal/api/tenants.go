@@ -311,39 +311,64 @@ func (h *Handlers) buildUpdateTenant(ctx context.Context, tenantID string, in *g
 	var fields []checker.FieldError
 	upd := &pb.UpdateTenant{TenantId: tenantID}
 	if in.Name != nil {
-		if tenant.ValidName(*in.Name) {
-			upd.Name = in.Name
-		} else {
-			fields = append(fields, fieldError("/name", tenantNameRule))
-		}
+		fields = setTenantName(upd, in.Name, fields)
 	}
 	if in.Plan != nil {
-		msg, err := h.planFieldError(ctx, *in.Plan)
-		if err != nil {
+		var err error
+		if fields, err = h.setTenantPlan(ctx, upd, in.Plan, fields); err != nil {
 			return nil, nil, err
-		}
-		if msg != "" {
-			fields = append(fields, fieldError("/plan", msg))
-		} else {
-			upd.PlanId = in.Plan
 		}
 	}
 	if in.Limits != nil {
-		if s, err := overridesJSON(*in.Limits); err != nil {
-			fields = append(fields, fieldError(fieldLimits, limitMessage(err)))
-		} else {
-			upd.LimitsJson = &s
-		}
+		fields = setTenantLimits(upd, *in.Limits, fields)
 	}
 	if in.OrgId != nil {
-		// An empty organization ID unbinds the tenant.
-		if *in.OrgId == "" || tenant.ValidOrgID(*in.OrgId) {
-			upd.OrgId = in.OrgId
-		} else {
-			fields = append(fields, fieldError("/orgId", tenant.OrgIDRule))
-		}
+		fields = setTenantOrg(upd, in.OrgId, fields)
 	}
 	return upd, fields, nil
+}
+
+// setTenantName sets a valid name; an invalid one is reported in fields.
+func setTenantName(upd *pb.UpdateTenant, name *string, fields []checker.FieldError) []checker.FieldError {
+	if !tenant.ValidName(*name) {
+		return append(fields, fieldError("/name", tenantNameRule))
+	}
+	upd.Name = name
+	return fields
+}
+
+// setTenantPlan sets an existing plan; a missing one is reported in fields. A
+// failing plan read is returned as error.
+func (h *Handlers) setTenantPlan(ctx context.Context, upd *pb.UpdateTenant, plan *string, fields []checker.FieldError) ([]checker.FieldError, error) {
+	msg, err := h.planFieldError(ctx, *plan)
+	if err != nil {
+		return fields, err
+	}
+	if msg != "" {
+		return append(fields, fieldError("/plan", msg)), nil
+	}
+	upd.PlanId = plan
+	return fields, nil
+}
+
+// setTenantLimits sets the limit overrides; invalid ones are reported in fields.
+func setTenantLimits(upd *pb.UpdateTenant, limits map[string]*int, fields []checker.FieldError) []checker.FieldError {
+	s, err := overridesJSON(limits)
+	if err != nil {
+		return append(fields, fieldError(fieldLimits, limitMessage(err)))
+	}
+	upd.LimitsJson = &s
+	return fields
+}
+
+// setTenantOrg sets the organization; an empty one unbinds the tenant, an
+// invalid one is reported in fields.
+func setTenantOrg(upd *pb.UpdateTenant, org *string, fields []checker.FieldError) []checker.FieldError {
+	if *org != "" && !tenant.ValidOrgID(*org) {
+		return append(fields, fieldError("/orgId", tenant.OrgIDRule))
+	}
+	upd.OrgId = org
+	return fields
 }
 
 // SuspendTenant suspends a tenant (ADR 0029). Its users are rejected, its

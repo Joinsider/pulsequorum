@@ -236,9 +236,9 @@
             </dl>
 
             @if (row.node.metricsImportPending) {
-              <p class="banner banner--warn" role="status" data-testid="metrics-import-hint">
+              <output class="banner banner--warn" data-testid="metrics-import-hint">
                 {{ t('admin.cluster.node.metricsImportPending') }}
-              </p>
+              </output>
             }
 
             <div class="node__actions">

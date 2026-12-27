@@ -64,9 +64,7 @@ export default async function globalSetup(): Promise<void> {
     await startCluster(runDir);
     await waitForVoterList();
   } catch (err) {
-    for (const p of readStateSafely(runDir)?.processes ?? []) {
-      await stopProcess(p.pid);
-    }
+    await Promise.all((readStateSafely(runDir)?.processes ?? []).map((p) => stopProcess(p.pid)));
     throw new Error(`failover startup failed, logs kept in ${runDir}: ${String(err)}`);
   }
 }
@@ -77,9 +75,12 @@ async function startCluster(runDir: string): Promise<void> {
   const token = await startBootstrapVoter(runDir, first);
   const accessToken = await createAdmin(first, token);
 
-  for (const v of others) {
-    await joinVoter(runDir, v, accessToken);
-  }
+  // Voters join one after another: each join changes the Raft configuration, and the
+  // next join must see the previous one as finished.
+  await others.reduce<Promise<void>>(
+    (previous, v) => previous.then(() => joinVoter(runDir, v, accessToken)),
+    Promise.resolve(),
+  );
 }
 
 async function startBootstrapVoter(runDir: string, v: VoterSpec): Promise<string> {

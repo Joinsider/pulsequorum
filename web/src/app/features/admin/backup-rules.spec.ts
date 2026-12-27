@@ -10,6 +10,7 @@ import {
   buildBackupRequest,
   MAX_RECIPIENTS,
   parseRecipients,
+  readBlobText,
   recipientIssue,
 } from './backup-rules';
 
@@ -193,5 +194,18 @@ describe('backupProblemOf', () => {
 
   it('returns null for errors that are not HTTP errors', async () => {
     expect(await backupProblemOf(new Error('offline'))).toBeNull();
+  });
+});
+
+describe('readBlobText', () => {
+  it('returns the text of the blob', async () => {
+    await expect(readBlobText(new Blob(['{"error":"nope"}']))).resolves.toBe('{"error":"nope"}');
+  });
+
+  it('returns null when the blob cannot be read', async () => {
+    const broken = {
+      text: () => Promise.reject(new Error('unreadable')),
+    } as unknown as Blob;
+    await expect(readBlobText(broken)).resolves.toBeNull();
   });
 });

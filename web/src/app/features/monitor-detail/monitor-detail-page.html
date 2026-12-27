@@ -207,14 +207,10 @@
         <p class="muted">{{ t('monitorDetail.chart.bucketNote') }}</p>
       }
       @if (hasChartData()) {
-        <div
-          class="chart"
-          echarts
-          [options]="chart()"
-          [autoResize]="true"
-          role="img"
-          [attr.aria-label]="t('monitorDetail.chart.ariaLabel')"
-        ></div>
+        <figure class="chart-figure">
+          <div class="chart" echarts [options]="chart()" [autoResize]="true"></div>
+          <figcaption class="visually-hidden">{{ t('monitorDetail.chart.ariaLabel') }}</figcaption>
+        </figure>
       } @else {
         <p class="muted">{{ t('monitorDetail.chart.noData') }}</p>
       }

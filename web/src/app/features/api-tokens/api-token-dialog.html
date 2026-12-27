@@ -42,7 +42,9 @@
         }
       </div>
       @if (expiresAt(); as exp) {
-        <p class="hint">{{ t('apiTokens.dialog.expires', { when: (exp | date: 'medium') }) }}</p>
+        <p class="hint">
+          {{ t('apiTokens.dialog.expires', { when: (exp | localDate: 'medium' : lang()) }) }}
+        </p>
       }
       <p class="hint">{{ t('apiTokens.dialog.howTo') }}</p>
       <pre class="env">Authorization: Bearer uct_…</pre>

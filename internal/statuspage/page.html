@@ -30,7 +30,7 @@
 <summary><svg class="chev" viewBox="0 -960 960 960" aria-hidden="true"><path d="M504-480 320-664l56-56 240 240-240 240-56-56 184-184Z"/></svg><h2>{{.Name}}</h2><span class="sum state {{.Status}}">{{template "icon" .Status}}{{t (print .Status)}}</span></summary>
 <ul>{{range .Entries}}
 <li class="entry"><h3>{{.Name}}</h3><span class="state {{.Status}}">{{template "icon" .Status}}{{t (print .Status)}}</span>
-<div class="strip" role="img" aria-label="{{.Label}}">{{range .Days}}<i{{if ne (print .Status) "operational"}} class="{{.Status}}"{{end}} data-t="{{.Tip}}"></i>{{end}}</div>
+<p class="vh">{{.Label}}</p><div class="strip" aria-hidden="true">{{range .Days}}<i{{if ne (print .Status) "operational"}} class="{{.Status}}"{{end}} data-t="{{.Tip}}"></i>{{end}}</div>
 <div class="scale" aria-hidden="true"><span class="d90">{{t "ago90"}}</span><span class="d45">{{t "ago45"}}</span><span>{{t "today"}}</span></div>
 <dl class="uptime"><div><dt>{{t "h24"}}</dt><dd>{{.H24}}</dd></div><div><dt>{{t "d7"}}</dt><dd>{{.D7}}</dd></div><div><dt>{{t "d30"}}</dt><dd>{{.D30}}</dd></div></dl></li>{{end}}
 </ul>

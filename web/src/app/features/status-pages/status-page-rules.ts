@@ -51,17 +51,31 @@ export interface StatusPageFormValue {
 }
 
 /**
+ * Removes the '-' at both ends of a text. A loop instead of a regular expression:
+ * `-+$` backtracks over long runs of '-' in super-linear time.
+ */
+function trimDashes(text: string): string {
+  let start = 0;
+  let end = text.length;
+  while (start < end && text[start] === '-') {
+    start++;
+  }
+  while (end > start && text[end - 1] === '-') {
+    end--;
+  }
+  return text.slice(start, end);
+}
+
+/**
  * Suggests a slug from a title: lower case, ä/ö/ü/ß transliterated, every other
  * run of characters replaced by one '-', no '-' at the ends, at most the maximum length.
  */
 export function suggestSlug(title: string): string {
-  return title
+  const slug = title
     .toLowerCase()
     .replace(/[äöüß]/g, (c) => TRANSLITERATIONS[c] ?? c)
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, STATUS_PAGE_LIMITS.slugMax)
-    .replace(/-+$/, '');
+    .replace(/[^a-z0-9]+/g, '-');
+  return trimDashes(trimDashes(slug).slice(0, STATUS_PAGE_LIMITS.slugMax));
 }
 
 /** Whether a slug follows the rule: 3 to 63 characters of a-z, 0-9 and '-', no '-' at the ends. */
@@ -167,8 +181,17 @@ export function prefilledEntryName(monitorName: string): string {
  * of the runtime configuration, or the origin of the page if that is empty.
  */
 export function publicStatusUrl(slug: string, apiBase: string, origin: string): string {
-  const base = (apiBase.trim() || origin).replace(/\/+$/, '');
+  const base = trimTrailingSlashes(apiBase.trim() || origin);
   return `${base}/status/${encodeURIComponent(slug)}`;
+}
+
+/** Removes the '/' at the end of a URL; a loop for the same reason as {@link trimDashes}. */
+function trimTrailingSlashes(url: string): string {
+  let end = url.length;
+  while (end > 0 && url[end - 1] === '/') {
+    end--;
+  }
+  return url.slice(0, end);
 }
 
 /** Language of a page for a UI language: German or English, German otherwise. */

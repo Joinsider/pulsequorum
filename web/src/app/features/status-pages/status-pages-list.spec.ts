@@ -5,8 +5,9 @@ import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { TranslocoTestingModule } from '@jsverse/transloco';
-import { of } from 'rxjs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MatDialog } from '@angular/material/dialog';
+import { NEVER, of, throwError } from 'rxjs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StatusPagesService } from '../../api/gen/endpoints/status-pages/status-pages.service';
 import { StatusPage, StatusPageInputLanguage } from '../../api/gen/model';
 import { AuthService } from '../../core/auth/auth.service';
@@ -78,13 +79,20 @@ async function setup({
   const fixture = TestBed.createComponent(StatusPagesList);
   fixture.detectChanges();
   // The list loads asynchronously; let the load settle before reading the DOM.
-  await new Promise((resolve) => setTimeout(resolve));
+  await flushMicrotasks();
   fixture.detectChanges();
   return fixture;
 }
 
 function root(fixture: ComponentFixture<StatusPagesList>): HTMLElement {
   return fixture.nativeElement as HTMLElement;
+}
+
+/** Lets the promise chains of the component run to their next request, without timers. */
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 20; i++) {
+    await Promise.resolve();
+  }
 }
 
 describe('StatusPagesList', () => {
@@ -186,5 +194,202 @@ describe('StatusPagesList', () => {
     fixture = await setup({ pages: [], canEdit: false, canAdmin: false });
     expect(root(fixture).textContent).toContain('statusPages.empty.text');
     expect(root(fixture).querySelector('a[href="/status-pages/new"]')).toBeNull();
+  });
+});
+
+describe('StatusPagesList actions', () => {
+  let answer: boolean;
+  let dialogOpen: ReturnType<typeof vi.fn>;
+  let api: {
+    listStatusPages: ReturnType<typeof vi.fn>;
+    setStatusPagePublished: ReturnType<typeof vi.fn>;
+    deleteStatusPage: ReturnType<typeof vi.fn>;
+  };
+  let fixture: ComponentFixture<StatusPagesList>;
+
+  async function settle(): Promise<void> {
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function mount(): Promise<void> {
+    fixture = TestBed.createComponent(StatusPagesList);
+    fixture.detectChanges();
+    await settle();
+  }
+
+  function button(label: string): HTMLButtonElement | undefined {
+    return [...root(fixture).querySelectorAll('button')].find(
+      (b) => b.getAttribute('aria-label') === label,
+    );
+  }
+
+  beforeEach(() => {
+    TestBed.resetTestingModule();
+    answer = true;
+    dialogOpen = vi.fn((_dialog: unknown, _config?: unknown) => ({
+      afterClosed: () => of(answer),
+    }));
+    api = {
+      listStatusPages: vi.fn(() => of([])),
+      setStatusPagePublished: vi.fn((id: string, body: { published: boolean }) =>
+        of(page({ id, published: body.published })),
+      ),
+      deleteStatusPage: vi.fn(() => of(undefined)),
+    };
+    TestBed.configureTestingModule({
+      imports: [
+        StatusPagesList,
+        TranslocoTestingModule.forRoot({
+          langs: { en: {} },
+          translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
+        }),
+      ],
+      providers: [
+        provideRouter([]),
+        { provide: StatusPagesService, useValue: api },
+        { provide: MatDialog, useValue: { open: dialogOpen } },
+        {
+          provide: AuthService,
+          useValue: {
+            canEdit: signal(true).asReadonly(),
+            canAdmin: signal(true).asReadonly(),
+          },
+        },
+        { provide: ConfigService, useValue: { apiBaseUrl: () => '' } },
+      ],
+    });
+  });
+
+  afterEach(() => {
+    fixture?.destroy();
+    TestBed.resetTestingModule();
+  });
+
+  it('shows the loading text while the pages are requested', () => {
+    api.listStatusPages.mockReturnValueOnce(NEVER);
+    fixture = TestBed.createComponent(StatusPagesList);
+    fixture.detectChanges();
+
+    expect(root(fixture).textContent).toContain('common.loading');
+  });
+
+  it('shows the load error and loads the pages again on retry', async () => {
+    api.listStatusPages
+      .mockReturnValueOnce(throwError(() => new Error('offline')))
+      .mockReturnValueOnce(of([page({ title: 'Ops' })]));
+    await mount();
+
+    expect(root(fixture).querySelector('[role="alert"]')?.textContent).toContain(
+      'statusPages.errors.load',
+    );
+    [...root(fixture).querySelectorAll('button')]
+      .find((b) => b.textContent.includes('common.retry'))
+      ?.click();
+    await settle();
+
+    expect(root(fixture).querySelector('.card__title')?.textContent).toContain('Ops');
+  });
+
+  it('sorts the pages by title', async () => {
+    api.listStatusPages.mockReturnValueOnce(
+      of([page({ id: 'z', title: 'Zeta' }), page({ id: 'a', title: 'Alpha' })]),
+    );
+    await mount();
+
+    const titles = [...root(fixture).querySelectorAll('.card__title')].map((t) =>
+      t.textContent.trim(),
+    );
+    expect(titles).toEqual(['Alpha', 'Zeta']);
+  });
+
+  it('publishes a draft after confirmation and shows it as published', async () => {
+    api.listStatusPages.mockReturnValueOnce(
+      of([page({ id: 'd1', title: 'Draft', published: false })]),
+    );
+    await mount();
+
+    button('statusPages.list.publishNamed')?.click();
+    await settle();
+
+    expect(api.setStatusPagePublished).toHaveBeenCalledWith('d1', { published: true });
+    expect(root(fixture).textContent).toContain('statusPages.list.published');
+  });
+
+  it('unpublishes a published page after confirmation', async () => {
+    api.listStatusPages.mockReturnValueOnce(
+      of([page({ id: 'p1', title: 'Live', published: true })]),
+    );
+    await mount();
+
+    button('statusPages.list.unpublishNamed')?.click();
+    await settle();
+
+    expect(api.setStatusPagePublished).toHaveBeenCalledWith('p1', { published: false });
+    expect(root(fixture).textContent).toContain('statusPages.list.draft');
+  });
+
+  it('keeps the state when the publication is not confirmed', async () => {
+    api.listStatusPages.mockReturnValueOnce(
+      of([page({ id: 'd1', title: 'Draft', published: false })]),
+    );
+    await mount();
+    answer = false;
+
+    button('statusPages.list.publishNamed')?.click();
+    await settle();
+
+    expect(api.setStatusPagePublished).not.toHaveBeenCalled();
+  });
+
+  it('shows the action error when the publication fails', async () => {
+    api.listStatusPages.mockReturnValueOnce(
+      of([page({ id: 'd1', title: 'Draft', published: false })]),
+    );
+    api.setStatusPagePublished.mockReturnValueOnce(throwError(() => new Error('nope')));
+    await mount();
+
+    button('statusPages.list.publishNamed')?.click();
+    await settle();
+
+    expect(root(fixture).querySelector('[role="alert"]')?.textContent).toContain(
+      'statusPages.errors.action',
+    );
+  });
+
+  it('deletes a page after confirmation and removes its card', async () => {
+    api.listStatusPages.mockReturnValueOnce(
+      of([page({ id: 'x1', title: 'Old' }), page({ id: 'x2', title: 'Keep' })]),
+    );
+    await mount();
+
+    // Sorted by title: Keep first, Old second.
+    const deletes = [
+      ...root(fixture).querySelectorAll<HTMLButtonElement>(
+        'button[aria-label="statusPages.list.deleteNamed"]',
+      ),
+    ];
+    deletes[1]?.click();
+    await settle();
+
+    expect(api.deleteStatusPage).toHaveBeenCalledWith('x1');
+    const titles = [...root(fixture).querySelectorAll('.card__title')].map((t) =>
+      t.textContent.trim(),
+    );
+    expect(titles).toEqual(['Keep']);
+  });
+
+  it('keeps the page and shows the action error when the deletion fails', async () => {
+    api.listStatusPages.mockReturnValueOnce(of([page({ id: 'x1', title: 'Old' })]));
+    api.deleteStatusPage.mockReturnValueOnce(throwError(() => new Error('nope')));
+    await mount();
+
+    button('statusPages.list.deleteNamed')?.click();
+    await settle();
+
+    expect(root(fixture).querySelector('[role="alert"]')?.textContent).toContain(
+      'statusPages.errors.action',
+    );
+    expect(root(fixture).querySelector('.card__title')?.textContent).toContain('Old');
   });
 });

@@ -96,44 +96,62 @@ func (h *Handlers) apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyRes
 	if err == nil {
 		return res, nil
 	}
+	return res, applyProblem(cmd, err)
+}
+
+// applyProblem maps the error of a proposed command to its HTTP problem. An
+// error without a mapping is returned unchanged.
+func applyProblem(cmd *pb.Command, err error) error {
 	var ce *cluster.CommandError
+	if errors.As(err, &ce) {
+		return commandProblem(cmd, ce)
+	}
 	switch {
-	case errors.As(err, &ce):
-		switch ce.Code {
-		case cluster.CodeConflict:
-			if tenantAdminCommand(cmd) {
-				// The FSM messages of the tenant commands name the cause
-				// (organization bound, ID of a deleted tenant, not suspended).
-				return res, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: ce.Message}
-			}
-			if cmd.GetPutStatusPage() != nil && strings.Contains(ce.Message, "slug") {
-				// The slug may belong to another tenant, which the message does not say.
-				return res, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: "this address is already in use"}
-			}
-			if cmd.GetBatch() != nil {
-				// The FSM names the operation and monitor (ADR 0031, section 3).
-				return res, &Problem{Status: http.StatusConflict, Title: "Conflict",
-					Detail: "nothing was applied; a monitor was changed concurrently: " + ce.Message}
-			}
-			return res, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: "the object was changed concurrently or already exists; reload and retry"}
-		case cluster.CodeNotFound:
-			return res, notFound("object")
-		case cluster.CodeNotEnabled:
-			return res, notEnabled(ce)
-		case cluster.CodeLimitExceeded:
-			return res, limitProblem(ce)
-		default:
-			return res, &Problem{Status: http.StatusUnprocessableEntity, Title: "Unprocessable Entity", Detail: ce.Message}
-		}
 	case errors.Is(err, cluster.ErrNotApplied):
-		return res, &Problem{Status: http.StatusServiceUnavailable, Title: "Service Unavailable", Detail: "no leader available, retry", RetryAfter: 1}
+		return &Problem{Status: http.StatusServiceUnavailable, Title: "Service Unavailable", Detail: "no leader available, retry", RetryAfter: 1}
 	case errors.Is(err, cluster.ErrUnknownOutcome):
-		return res, &Problem{Status: http.StatusServiceUnavailable, Title: "Result Unknown",
+		return &Problem{Status: http.StatusServiceUnavailable, Title: "Result Unknown",
 			Detail: "the change may or may not have been applied; retry with the same Idempotency-Key", RetryAfter: 1}
 	case errors.Is(err, cluster.ErrFSMHalted):
-		return res, &Problem{Status: http.StatusServiceUnavailable, Title: "Service Unavailable", Detail: "this node is halted"}
+		return &Problem{Status: http.StatusServiceUnavailable, Title: "Service Unavailable", Detail: "this node is halted"}
 	}
-	return res, err
+	return err
+}
+
+// commandProblem maps a command rejected by the FSM to its HTTP problem.
+func commandProblem(cmd *pb.Command, ce *cluster.CommandError) error {
+	switch ce.Code {
+	case cluster.CodeConflict:
+		return conflictProblem(cmd, ce)
+	case cluster.CodeNotFound:
+		return notFound("object")
+	case cluster.CodeNotEnabled:
+		return notEnabled(ce)
+	case cluster.CodeLimitExceeded:
+		return limitProblem(ce)
+	default:
+		return &Problem{Status: http.StatusUnprocessableEntity, Title: "Unprocessable Entity", Detail: ce.Message}
+	}
+}
+
+// conflictProblem names the cause of a conflict where the FSM message does,
+// and otherwise says that the object was changed concurrently.
+func conflictProblem(cmd *pb.Command, ce *cluster.CommandError) *Problem {
+	if tenantAdminCommand(cmd) {
+		// The FSM messages of the tenant commands name the cause
+		// (organization bound, ID of a deleted tenant, not suspended).
+		return &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: ce.Message}
+	}
+	if cmd.GetPutStatusPage() != nil && strings.Contains(ce.Message, "slug") {
+		// The slug may belong to another tenant, which the message does not say.
+		return &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: "this address is already in use"}
+	}
+	if cmd.GetBatch() != nil {
+		// The FSM names the operation and monitor (ADR 0031, section 3).
+		return &Problem{Status: http.StatusConflict, Title: "Conflict",
+			Detail: "nothing was applied; a monitor was changed concurrently: " + ce.Message}
+	}
+	return &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: "the object was changed concurrently or already exists; reload and retry"}
 }
 
 // ListMonitors returns a page of the caller's monitors.

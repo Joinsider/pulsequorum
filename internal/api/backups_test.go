@@ -382,3 +382,24 @@ func TestBackupWriteDeadlineOnlyForCreateBackup(t *testing.T) {
 		t.Errorf("write deadline in %s, want about %s", d, backupDownloadTimeout)
 	}
 }
+
+// TestCreateBackupRejectsTooManyRecipients: more distinct recipients than the
+// cluster accepts are a validation error on recipients, and nothing is recorded.
+func TestCreateBackupRejectsTooManyRecipients(t *testing.T) {
+	t.Parallel()
+	b := newBackupEnv(t, 12)
+	recipients := make([]string, cluster.MaxBackupRecipients+1)
+	for i := range recipients {
+		_, recipients[i] = newRecipient(t)
+	}
+	res := b.do("POST", backupsPath, platformAdmin, backupBody(recipients...))
+	if res.code != http.StatusUnprocessableEntity {
+		t.Fatalf("= %d, want 422: %s", res.code, res.body)
+	}
+	if p := decode[gen.Problem](t, res); p.Errors == nil || !hasFieldError(*p.Errors, "recipients") {
+		t.Errorf("no field error on recipients: %s", res.body)
+	}
+	if n := len(b.node.commands()); n != 0 {
+		t.Errorf("invalid request recorded %d commands", n)
+	}
+}

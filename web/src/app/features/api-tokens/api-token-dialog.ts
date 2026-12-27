@@ -2,19 +2,20 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 import { CdkCopyToClipboard } from '@angular/cdk/clipboard';
-import { DatePipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, inject, OnDestroy, signal } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
 import { MatSelectModule } from '@angular/material/select';
-import { TranslocoDirective } from '@jsverse/transloco';
+import { TranslocoDirective, TranslocoService } from '@jsverse/transloco';
 import { firstValueFrom } from 'rxjs';
 import { ApiTokensService } from '../../api/gen/endpoints/api-tokens/api-tokens.service';
 import { ApiTokenRole } from '../../api/gen/model';
 import { Icon } from '../../shared/icon/icon';
+import { LocalDatePipe } from '../../shared/local-date.pipe';
 import { applyFieldErrors, problemOf } from '../../shared/problem';
 
 /** Lifetimes offered in the dialog, in days. The server accepts 1 hour to 366 days (ADR 0031). */
@@ -62,7 +63,7 @@ export function apiTokenCreateErrorKey(status: number | undefined): string {
   selector: 'app-api-token-dialog',
   imports: [
     ReactiveFormsModule,
-    DatePipe,
+    LocalDatePipe,
     CdkCopyToClipboard,
     MatDialogModule,
     MatButtonModule,
@@ -79,6 +80,11 @@ export function apiTokenCreateErrorKey(status: number | undefined): string {
 export class ApiTokenDialog implements OnDestroy {
   private readonly api = inject(ApiTokensService);
   private readonly ref = inject<MatDialogRef<ApiTokenDialog, boolean>>(MatDialogRef);
+  private readonly transloco = inject(TranslocoService);
+  /** Active UI language; dates follow a language change at runtime. */
+  protected readonly lang = toSignal(this.transloco.langChanges$, {
+    initialValue: this.transloco.getActiveLang(),
+  });
 
   protected readonly roles = API_TOKEN_ROLES;
   protected readonly lifetimes = API_TOKEN_LIFETIMES;

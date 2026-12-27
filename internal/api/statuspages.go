@@ -279,69 +279,95 @@ func (h *Handlers) statusPageDocument(ctx context.Context, tenantID string, in *
 	if in == nil {
 		return cluster.StatusPageDocument{}, &Problem{Status: http.StatusBadRequest, Title: problemTitleBadRequest, Detail: "request body is required"}
 	}
-	var fields []checker.FieldError
-	add := func(field, msg string) { fields = append(fields, checker.FieldError{Field: field, Message: msg}) }
-	name := func(field, s string) string {
-		s = strings.TrimSpace(s)
-		if n := utf8.RuneCountInString(s); n < 1 || n > cluster.MaxStatusPageTitleRunes || strings.ContainsFunc(s, unicode.IsControl) {
-			add(field, fmt.Sprintf("must be 1 to %d characters without control characters", cluster.MaxStatusPageTitleRunes))
-		}
-		return s
-	}
-
+	var fields statusPageFields
 	doc := cluster.StatusPageDocument{
-		Slug: in.Slug, Title: name("/title", in.Title), Language: string(in.Language), Timezone: in.Timezone,
-		Groups: make([]store.StatusPageGroup, 0, len(in.Groups)),
+		Slug: in.Slug, Title: fields.name("/title", in.Title), Language: string(in.Language), Timezone: in.Timezone,
 	}
 	if !cluster.ValidStatusPageSlug(in.Slug) {
-		add("/slug", "must be 3 to 63 characters of a-z, 0-9 and -, without - at the start or end")
+		fields.add("/slug", "must be 3 to 63 characters of a-z, 0-9 and -, without - at the start or end")
 	}
 	if in.Description != nil {
 		doc.Description = strings.TrimSpace(strings.ReplaceAll(*in.Description, "\r\n", "\n"))
 		if utf8.RuneCountInString(doc.Description) > cluster.MaxStatusPageDescriptionRunes {
-			add("/description", fmt.Sprintf("must be at most %d characters", cluster.MaxStatusPageDescriptionRunes))
+			fields.add("/description", fmt.Sprintf("must be at most %d characters", cluster.MaxStatusPageDescriptionRunes))
 		}
 	}
 	if !in.Language.Valid() {
-		add("/language", "must be de or en")
+		fields.add("/language", "must be de or en")
 	}
 	// "Local" would be the zone of whichever node answers.
 	if _, err := time.LoadLocation(in.Timezone); err != nil || in.Timezone == "" || in.Timezone == "Local" {
-		add("/timezone", "unknown time zone")
+		fields.add("/timezone", "unknown time zone")
 	}
-	if len(in.Groups) > cluster.MaxStatusPageGroups {
-		add("/groups", fmt.Sprintf("at most %d groups are allowed", cluster.MaxStatusPageGroups))
+	groups, err := h.statusPageGroups(ctx, tenantID, in.Groups, &fields)
+	if err != nil {
+		return cluster.StatusPageDocument{}, err
 	}
-	entries := 0
-	for _, g := range in.Groups {
-		entries += len(g.Entries)
-	}
-	if entries > cluster.MaxStatusPageEntries {
-		add("/groups", fmt.Sprintf("at most %d entries are allowed in all groups", cluster.MaxStatusPageEntries))
-	}
-	// The limits bound the lookups below.
-	if entries <= cluster.MaxStatusPageEntries && len(in.Groups) <= cluster.MaxStatusPageGroups {
-		for i, g := range in.Groups {
-			group := store.StatusPageGroup{Name: name(fmt.Sprintf("/groups/%d/name", i), g.Name), Entries: make([]store.StatusPageEntry, 0, len(g.Entries))}
-			for j, e := range g.Entries {
-				at := fmt.Sprintf("/groups/%d/entries/%d", i, j)
-				entry := store.StatusPageEntry{MonitorID: e.MonitorId.String(), Name: name(at+"/name", e.Name)}
-				_, err := h.deps.State.GetMonitor(ctx, tenantID, entry.MonitorID)
-				if errors.Is(err, store.ErrNotFound) {
-					add(at+"/monitorId", "monitor not found")
-				} else if err != nil {
-					return cluster.StatusPageDocument{}, err
-				}
-				group.Entries = append(group.Entries, entry)
-			}
-			doc.Groups = append(doc.Groups, group)
-		}
-	}
+	doc.Groups = groups
 	if len(fields) > 0 {
 		return cluster.StatusPageDocument{}, &Problem{Status: http.StatusUnprocessableEntity, Title: problemTitleValidationFailed,
 			Detail: "the status page is invalid", Fields: fields}
 	}
 	return doc, nil
+}
+
+// statusPageFields collects the field errors of one status page.
+type statusPageFields []checker.FieldError
+
+func (f *statusPageFields) add(field, msg string) {
+	*f = append(*f, checker.FieldError{Field: field, Message: msg})
+}
+
+// name returns the trimmed public name and reports an invalid one at field.
+func (f *statusPageFields) name(field, s string) string {
+	s = strings.TrimSpace(s)
+	if n := utf8.RuneCountInString(s); n < 1 || n > cluster.MaxStatusPageTitleRunes || strings.ContainsFunc(s, unicode.IsControl) {
+		f.add(field, fmt.Sprintf("must be 1 to %d characters without control characters", cluster.MaxStatusPageTitleRunes))
+	}
+	return s
+}
+
+// statusPageGroups validates the groups. It looks up monitors only when the
+// size limits hold, because they bound the number of lookups.
+func (h *Handlers) statusPageGroups(ctx context.Context, tenantID string, in []gen.StatusPageGroup, fields *statusPageFields) ([]store.StatusPageGroup, error) {
+	total := 0
+	for _, g := range in {
+		total += len(g.Entries)
+	}
+	if len(in) > cluster.MaxStatusPageGroups {
+		fields.add("/groups", fmt.Sprintf("at most %d groups are allowed", cluster.MaxStatusPageGroups))
+	}
+	if total > cluster.MaxStatusPageEntries {
+		fields.add("/groups", fmt.Sprintf("at most %d entries are allowed in all groups", cluster.MaxStatusPageEntries))
+	}
+	groups := make([]store.StatusPageGroup, 0, len(in))
+	if len(in) > cluster.MaxStatusPageGroups || total > cluster.MaxStatusPageEntries {
+		return groups, nil
+	}
+	for i, g := range in {
+		at := fmt.Sprintf("/groups/%d", i)
+		group := store.StatusPageGroup{Name: fields.name(at+"/name", g.Name), Entries: make([]store.StatusPageEntry, 0, len(g.Entries))}
+		for j, e := range g.Entries {
+			entry, err := h.statusPageEntry(ctx, tenantID, e, fmt.Sprintf("%s/entries/%d", at, j), fields)
+			if err != nil {
+				return nil, err
+			}
+			group.Entries = append(group.Entries, entry)
+		}
+		groups = append(groups, group)
+	}
+	return groups, nil
+}
+
+// statusPageEntry reports a monitor of another tenant like an unknown one.
+func (h *Handlers) statusPageEntry(ctx context.Context, tenantID string, e gen.StatusPageEntry, at string, fields *statusPageFields) (store.StatusPageEntry, error) {
+	entry := store.StatusPageEntry{MonitorID: e.MonitorId.String(), Name: fields.name(at+"/name", e.Name)}
+	_, err := h.deps.State.GetMonitor(ctx, tenantID, entry.MonitorID)
+	if errors.Is(err, store.ErrNotFound) {
+		fields.add(at+"/monitorId", "monitor not found")
+		return entry, nil
+	}
+	return entry, err
 }
 
 // statusPageProblem turns a document the command constructor refuses into 422.

@@ -10,12 +10,13 @@ import {
   inject,
   signal,
 } from '@angular/core';
-import { DatePipe } from '@angular/common';
+import { toSignal } from '@angular/core/rxjs-interop';
 import { MatButtonModule } from '@angular/material/button';
-import { TranslocoDirective } from '@jsverse/transloco';
+import { TranslocoDirective, TranslocoService } from '@jsverse/transloco';
 import { firstValueFrom } from 'rxjs';
 import { ClusterService } from '../../api/gen/endpoints/cluster/cluster.service';
 import { ClusterCAStatus } from '../../api/gen/model';
+import { LocalDatePipe } from '../../shared/local-date.pipe';
 import { clusterErrorKey, statusOf } from './cluster-rules';
 import { nodeDisplayName, pendingNodes, shortFingerprint } from './cluster-ca-rules';
 
@@ -29,7 +30,7 @@ const RELOAD_INTERVAL_MS = 10_000;
  */
 @Component({
   selector: 'app-cluster-ca-section',
-  imports: [DatePipe, MatButtonModule, TranslocoDirective],
+  imports: [LocalDatePipe, MatButtonModule, TranslocoDirective],
   templateUrl: './cluster-ca-section.html',
   styleUrl: './cluster-ca-section.scss',
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -37,6 +38,11 @@ const RELOAD_INTERVAL_MS = 10_000;
 export class ClusterCaSection implements OnInit {
   private readonly api = inject(ClusterService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly transloco = inject(TranslocoService);
+  /** Active UI language; dates follow a language change at runtime. */
+  protected readonly lang = toSignal(this.transloco.langChanges$, {
+    initialValue: this.transloco.getActiveLang(),
+  });
 
   /** Last successful read; kept during reloads and after a failed poll. */
   protected readonly status = signal<ClusterCAStatus | null>(null);

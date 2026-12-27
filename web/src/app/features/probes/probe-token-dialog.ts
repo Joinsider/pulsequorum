@@ -11,17 +11,17 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import { CdkCopyToClipboard } from '@angular/cdk/clipboard';
-import { DatePipe } from '@angular/common';
 import { NonNullableFormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatDialog, MatDialogModule, MatDialogRef } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
-import { TranslocoDirective } from '@jsverse/transloco';
+import { TranslocoDirective, TranslocoService } from '@jsverse/transloco';
 import { catchError, firstValueFrom, map, of } from 'rxjs';
 import { ProbesService } from '../../api/gen/endpoints/probes/probes.service';
 import { SystemService } from '../../api/gen/endpoints/system/system.service';
 import { Icon } from '../../shared/icon/icon';
+import { LocalDatePipe } from '../../shared/local-date.pipe';
 import { problemOf } from '../../shared/problem';
 
 export const PROBE_TOKEN_TTL_MIN = 1;
@@ -52,7 +52,7 @@ export function probeImageTagFor(version: string | null | undefined): string {
   selector: 'app-probe-token-dialog',
   imports: [
     ReactiveFormsModule,
-    DatePipe,
+    LocalDatePipe,
     CdkCopyToClipboard,
     MatDialogModule,
     MatButtonModule,
@@ -69,6 +69,11 @@ export class ProbeTokenDialog implements OnDestroy {
   private readonly api = inject(ProbesService);
   private readonly system = inject(SystemService);
   private readonly ref = inject<MatDialogRef<ProbeTokenDialog, boolean>>(MatDialogRef);
+  private readonly transloco = inject(TranslocoService);
+  /** Active UI language; dates follow a language change at runtime. */
+  protected readonly lang = toSignal(this.transloco.langChanges$, {
+    initialValue: this.transloco.getActiveLang(),
+  });
 
   /** Server version from the public health endpoint; null when it cannot be read. */
   private readonly serverVersion = toSignal(

@@ -56,35 +56,25 @@ type Recipients struct {
 func ParseRecipients(entries ...string) (Recipients, error) {
 	var out Recipients
 	n, hybrid := 0, 0
-	for _, e := range entries {
-		for line := range strings.SplitSeq(e, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			n++
-			rs, err := age.ParseRecipients(strings.NewReader(line))
-			if err != nil || len(rs) != 1 {
-				return Recipients{}, fmt.Errorf("%w (entry %d)", ErrRecipientType, n)
-			}
-			var s string
-			switch r := rs[0].(type) {
-			case *age.X25519Recipient:
-				s = r.String()
-			case *age.HybridRecipient:
-				s = r.String()
-			default:
-				return Recipients{}, fmt.Errorf("%w (entry %d)", ErrRecipientType, n)
-			}
-			if slices.Contains(out.strings, s) {
-				continue
-			}
-			if _, ok := rs[0].(*age.HybridRecipient); ok {
-				hybrid++
-			}
-			out.list = append(out.list, rs[0])
-			out.strings = append(out.strings, s)
+	for line := range strings.SplitSeq(strings.Join(entries, "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
 		}
+		n++
+		r, err := parseRecipient(line)
+		if err != nil {
+			return Recipients{}, fmt.Errorf("%w (entry %d)", err, n)
+		}
+		s := r.String()
+		if slices.Contains(out.strings, s) {
+			continue
+		}
+		if _, ok := r.(*age.HybridRecipient); ok {
+			hybrid++
+		}
+		out.list = append(out.list, r)
+		out.strings = append(out.strings, s)
 	}
 	if len(out.list) == 0 {
 		return Recipients{}, ErrNoRecipients
@@ -93,6 +83,27 @@ func ParseRecipients(entries ...string) (Recipients, error) {
 		return Recipients{}, ErrMixedRecipients
 	}
 	return out, nil
+}
+
+// publicKeyRecipient is a native age recipient with a canonical string form.
+type publicKeyRecipient interface {
+	age.Recipient
+	fmt.Stringer
+}
+
+// parseRecipient parses one line and accepts only the native public-key types.
+func parseRecipient(line string) (publicKeyRecipient, error) {
+	rs, err := age.ParseRecipients(strings.NewReader(line))
+	if err != nil || len(rs) != 1 {
+		return nil, ErrRecipientType
+	}
+	switch r := rs[0].(type) {
+	case *age.X25519Recipient:
+		return r, nil
+	case *age.HybridRecipient:
+		return r, nil
+	}
+	return nil, ErrRecipientType
 }
 
 // Fingerprints returns the SHA-256 (hex, first 16 bytes) of each recipient's

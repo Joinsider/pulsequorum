@@ -25,6 +25,26 @@ const (
 
 type minorityHBKey struct{ survivor, monitor, victim int }
 
+// minorityWrites are the confirmed writes of the minority scenario: the
+// monitor that was updated, its new name and the maintenance window.
+type minorityWrites struct {
+	monitorID string
+	updName   string
+	windowID  string
+}
+
+// minorityHeartbeats are the heartbeat records that the minority checks
+// compare: the monitors and killed voters, the node IDs, the start of the run
+// and the heartbeats seen before the kill (baseline) and their union.
+type minorityHeartbeats struct {
+	ids      []string
+	victims  []int
+	nodes    map[int]string
+	created  time.Time
+	baseline map[minorityHBKey]map[string]bool
+	union    map[string]map[int]map[string]bool
+}
+
 func init() {
 	register(Scenario{
 		ID:    "minority",
@@ -91,9 +111,9 @@ func runMinority(ctx context.Context, env *Env) error {
 		return err
 	}
 
-	ids := []string{monA.ID, monB.ID}
-	baseline, union, err := minorityCaptureBaselineHeartbeats(ctx, env, cl, survivors, victims, ids, producers, nodes, created, interval)
-	if err != nil {
+	writes := minorityWrites{monitorID: monA.ID, updName: updName, windowID: win.ID}
+	hb := &minorityHeartbeats{ids: []string{monA.ID, monB.ID}, victims: victims, nodes: nodes, created: created}
+	if err := minorityCaptureBaselineHeartbeats(ctx, env, cl, survivors, producers, hb, interval); err != nil {
 		return err
 	}
 
@@ -102,15 +122,15 @@ func runMinority(ctx context.Context, env *Env) error {
 		return err
 	}
 
-	minorityExerciseSurvivors(ctx, env, cl, survivors, suffix, intervalSec, monA.ID, updName, win.ID)
-	if err := minorityCheckSurvivorHeartbeats(ctx, env, cl, survivors, ids, nodes, killAt, interval); err != nil {
+	minorityExerciseSurvivors(ctx, env, cl, survivors, suffix, intervalSec, writes)
+	if err := minorityCheckSurvivorHeartbeats(ctx, env, cl, survivors, hb, killAt, interval); err != nil {
 		return err
 	}
 	if err := minorityRestartVictims(ctx, env, cl, victims, leader, n); err != nil {
 		return err
 	}
-	minorityVerifyConfirmedWritesAllVoters(ctx, env, cl, slots, monA.ID, updName, win.ID)
-	return minorityVerifyVictimHeartbeats(ctx, env, cl, slots, survivors, victims, ids, nodes, baseline, union, created)
+	minorityVerifyConfirmedWritesAllVoters(ctx, env, cl, slots, writes)
+	return minorityVerifyVictimHeartbeats(ctx, env, cl, slots, survivors, hb)
 }
 
 func selectFollowerWriter(survivors []int, leader int) int {
@@ -171,13 +191,14 @@ func minorityCreateConfirmedWrites(ctx context.Context, env *Env, wc *ucapi.Clie
 	return monA, monB, updName, win, nil
 }
 
-func minorityCaptureBaselineHeartbeats(ctx context.Context, env *Env, cl *harness.Cluster, survivors, victims []int, ids, producers []string, nodes map[int]string, created time.Time, interval time.Duration) (map[minorityHBKey]map[string]bool, map[string]map[int]map[string]bool, error) {
+func minorityCaptureBaselineHeartbeats(ctx context.Context, env *Env, cl *harness.Cluster, survivors []int, producers []string, hb *minorityHeartbeats, interval time.Duration) error {
 	rep := env.Rep
+	ids, victims, nodes, created := hb.ids, hb.victims, hb.nodes, hb.created
 	seen, _ := waitHeartbeatsOfAll(ctx, cl, survivors[0], ids, producers, created, 2*interval+replicationRound)
 	rep.Check("Every voter produces heartbeats before the kill", "heartbeats of all voters for both monitors",
 		fmt.Sprintf("complete: %v", seen), seen)
 	if err := waitUntil(ctx, created.Add(3*interval)); err != nil {
-		return nil, nil, err
+		return err
 	}
 
 	baseline := make(map[minorityHBKey]map[string]bool)
@@ -191,7 +212,7 @@ func minorityCaptureBaselineHeartbeats(ctx context.Context, env *Env, cl *harnes
 				keys, err := heartbeatKeys(ctx, cl, s, m, nodes[v], created, nowBefore)
 				if err != nil {
 					rep.Check("Heartbeats of killed voters read before the kill", "readable", err.Error(), false)
-					return nil, nil, err
+					return err
 				}
 				baseline[minorityHBKey{s, indexOf(ids, m), v}] = keys
 				baseTotal += len(keys)
@@ -204,7 +225,8 @@ func minorityCaptureBaselineHeartbeats(ctx context.Context, env *Env, cl *harnes
 	}
 	rep.Check("Killed voters have heartbeats before the kill", "at least 2 per survivor, monitor and killed voter",
 		fmt.Sprintf("%d heartbeats in total, fewest %d", baseTotal, baseMin), baseMin >= 2)
-	return baseline, union, nil
+	hb.baseline, hb.union = baseline, union
+	return nil
 }
 
 func addToUnion(union map[string]map[int]map[string]bool, m string, v int, keys map[string]bool) {
@@ -236,7 +258,8 @@ func minorityKillVictims(ctx context.Context, env *Env, cl *harness.Cluster, vic
 	return killAt, nil
 }
 
-func minorityExerciseSurvivors(ctx context.Context, env *Env, cl *harness.Cluster, survivors []int, suffix string, intervalSec int, monAID, updName, winID string) {
+func minorityExerciseSurvivors(ctx context.Context, env *Env, cl *harness.Cluster, survivors []int, suffix string, intervalSec int, w minorityWrites) {
+	monAID, updName, winID := w.monitorID, w.updName, w.windowID
 	for _, s := range survivors {
 		minorityExerciseSingleSurvivor(ctx, env, cl, s, suffix, intervalSec)
 	}
@@ -314,8 +337,9 @@ func hasMaintenanceWindow(wins []ucapi.MaintenanceWindow, id string) bool {
 	return false
 }
 
-func minorityCheckSurvivorHeartbeats(ctx context.Context, env *Env, cl *harness.Cluster, survivors []int, ids []string, nodes map[int]string, killAt time.Time, interval time.Duration) error {
+func minorityCheckSurvivorHeartbeats(ctx context.Context, env *Env, cl *harness.Cluster, survivors []int, hb *minorityHeartbeats, killAt time.Time, interval time.Duration) error {
 	rep := env.Rep
+	ids, nodes := hb.ids, hb.nodes
 	if err := waitUntil(ctx, killAt.Add(3*interval)); err != nil {
 		return err
 	}
@@ -361,11 +385,11 @@ func minorityRestartVictims(ctx context.Context, env *Env, cl *harness.Cluster, 
 	return nil
 }
 
-func minorityVerifyConfirmedWritesAllVoters(ctx context.Context, env *Env, cl *harness.Cluster, slots []int, monAID, updName, winID string) {
+func minorityVerifyConfirmedWritesAllVoters(ctx context.Context, env *Env, cl *harness.Cluster, slots []int, w minorityWrites) {
 	rep := env.Rep
 	var missing []string
 	okWrites, _ := pollUntil(ctx, 120*time.Second, 2*time.Second, func() (bool, error) {
-		missing = minorityFindMissingConfirmedWrites(ctx, cl, slots, monAID, updName, winID)
+		missing = minorityFindMissingConfirmedWrites(ctx, cl, slots, w)
 		return len(missing) == 0, nil
 	})
 	rep.Check("All confirmed writes on all voters", "monitor update and maintenance window present on every voter (NFA-REL-04)",
@@ -376,7 +400,8 @@ func minorityVerifyConfirmedWritesAllVoters(ctx context.Context, env *Env, cl *h
 		snapshotSummary(equal, diffs), equal)
 }
 
-func minorityFindMissingConfirmedWrites(ctx context.Context, cl *harness.Cluster, slots []int, monAID, updName, winID string) []string {
+func minorityFindMissingConfirmedWrites(ctx context.Context, cl *harness.Cluster, slots []int, w minorityWrites) []string {
+	monAID, updName, winID := w.monitorID, w.updName, w.windowID
 	var missing []string
 	for _, i := range slots {
 		c := cl.Client(i)
@@ -400,10 +425,10 @@ func minorityFindMissingConfirmedWrites(ctx context.Context, cl *harness.Cluster
 	return missing
 }
 
-func minorityVerifyVictimHeartbeats(ctx context.Context, env *Env, cl *harness.Cluster, slots, survivors, victims []int, ids []string, nodes map[int]string, baseline map[minorityHBKey]map[string]bool, union map[string]map[int]map[string]bool, created time.Time) error {
+func minorityVerifyVictimHeartbeats(ctx context.Context, env *Env, cl *harness.Cluster, slots, survivors []int, hb *minorityHeartbeats) error {
 	rep := env.Rep
 	for _, s := range survivors {
-		lost, total, err := minorityCountMissingOnSurvivor(ctx, cl, s, ids, victims, nodes, baseline, created)
+		lost, total, err := minorityCountMissingOnSurvivor(ctx, cl, s, hb)
 		if err != nil {
 			return err
 		}
@@ -413,7 +438,7 @@ func minorityVerifyVictimHeartbeats(ctx context.Context, env *Env, cl *harness.C
 	}
 	lostAll := make(map[int]int)
 	okHB, _ := pollUntil(ctx, 120*time.Second, 2*time.Second, func() (bool, error) {
-		return minorityCheckAllVotersHaveUnion(ctx, cl, slots, ids, victims, nodes, union, created, lostAll)
+		return minorityCheckAllVotersHaveUnion(ctx, cl, slots, hb, lostAll)
 	})
 	var parts []string
 	for _, i := range slots {
@@ -425,7 +450,8 @@ func minorityVerifyVictimHeartbeats(ctx context.Context, env *Env, cl *harness.C
 	return nil
 }
 
-func minorityCountMissingOnSurvivor(ctx context.Context, cl *harness.Cluster, s int, ids []string, victims []int, nodes map[int]string, baseline map[minorityHBKey]map[string]bool, created time.Time) (int, int, error) {
+func minorityCountMissingOnSurvivor(ctx context.Context, cl *harness.Cluster, s int, hb *minorityHeartbeats) (int, int, error) {
+	ids, victims, nodes, baseline, created := hb.ids, hb.victims, hb.nodes, hb.baseline, hb.created
 	lost, total := 0, 0
 	for _, m := range ids {
 		for _, v := range victims {
@@ -441,7 +467,8 @@ func minorityCountMissingOnSurvivor(ctx context.Context, cl *harness.Cluster, s 
 	return lost, total, nil
 }
 
-func minorityCheckAllVotersHaveUnion(ctx context.Context, cl *harness.Cluster, slots []int, ids []string, victims []int, nodes map[int]string, union map[string]map[int]map[string]bool, created time.Time, lostAll map[int]int) (bool, error) {
+func minorityCheckAllVotersHaveUnion(ctx context.Context, cl *harness.Cluster, slots []int, hb *minorityHeartbeats, lostAll map[int]int) (bool, error) {
+	ids, victims, nodes, union, created := hb.ids, hb.victims, hb.nodes, hb.union, hb.created
 	done := true
 	for _, i := range slots {
 		lostAll[i] = 0

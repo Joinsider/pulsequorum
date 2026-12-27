@@ -165,43 +165,77 @@ func (s *Service) build(ctx context.Context, p store.StatusPage, now time.Time) 
 		return gen.PublicStatusPage{}, err
 	}
 
-	out := gen.PublicStatusPage{
+	b := pageBuilder{s: s, page: p, loc: loc, now: now, monitors: monitors, stats: stats,
+		incidents: map[string][]store.Incident{}}
+	b.out = gen.PublicStatusPage{
 		Title: p.Title, Language: gen.PublicStatusPageLanguage(p.Language), Timezone: p.Timezone,
 		Status: gen.PublicUnknown, Stale: s.Stale != nil && s.Stale(), UpdatedAt: now.UTC(),
 		Groups: []gen.PublicStatusGroup{}, Incidents: []gen.PublicStatusIncident{},
 	}
 	if p.Description != "" {
-		out.Description = &p.Description
+		b.out.Description = &p.Description
 	}
-	incidents := map[string][]store.Incident{}
 	for _, g := range p.Groups {
-		group := gen.PublicStatusGroup{Name: g.Name, Status: gen.PublicUnknown, Entries: []gen.PublicStatusEntry{}}
-		for _, e := range g.Entries {
-			m, ok := monitors[e.MonitorID]
-			if !ok {
-				continue // deleted since the page was saved
-			}
-			entry := publicEntry(e.Name, m.State, stats[m.ID], loc)
-			group.Status = worse(group.Status, entry.Status)
-			group.Entries = append(group.Entries, entry)
-			if _, ok := incidents[m.ID]; !ok {
-				if incidents[m.ID], err = s.incidents(ctx, p.TenantID, m.ID, now); err != nil {
-					return gen.PublicStatusPage{}, err
-				}
-			}
-			for _, in := range incidents[m.ID] {
-				out.Incidents = append(out.Incidents, publicIncident(e.Name, in))
-			}
+		group, ok, err := b.group(ctx, g)
+		if err != nil {
+			return gen.PublicStatusPage{}, err
 		}
-		if len(group.Entries) == 0 {
+		if !ok {
 			continue
 		}
-		out.Status = worse(out.Status, group.Status)
-		out.Groups = append(out.Groups, group)
+		b.out.Status = worse(b.out.Status, group.Status)
+		b.out.Groups = append(b.out.Groups, group)
 	}
-	slices.SortStableFunc(out.Incidents, func(a, b gen.PublicStatusIncident) int { return b.StartedAt.Compare(a.StartedAt) })
-	out.Incidents = out.Incidents[:min(len(out.Incidents), maxIncidents)]
-	return out, nil
+	slices.SortStableFunc(b.out.Incidents, func(a, b gen.PublicStatusIncident) int { return b.StartedAt.Compare(a.StartedAt) })
+	b.out.Incidents = b.out.Incidents[:min(len(b.out.Incidents), maxIncidents)]
+	return b.out, nil
+}
+
+// pageBuilder collects the parts of one public page while build maps its groups.
+type pageBuilder struct {
+	s         *Service
+	page      store.StatusPage
+	loc       *time.Location
+	now       time.Time
+	monitors  map[string]store.Monitor
+	stats     map[string]uptime.LocalDays
+	incidents map[string][]store.Incident // by monitor ID, read once per page
+	out       gen.PublicStatusPage
+}
+
+// group maps one group of the page. ok is false when none of its entries names
+// an existing monitor, and the group is then left out.
+func (b *pageBuilder) group(ctx context.Context, g store.StatusPageGroup) (group gen.PublicStatusGroup, ok bool, err error) {
+	group = gen.PublicStatusGroup{Name: g.Name, Status: gen.PublicUnknown, Entries: []gen.PublicStatusEntry{}}
+	for _, e := range g.Entries {
+		m, found := b.monitors[e.MonitorID]
+		if !found {
+			continue // deleted since the page was saved
+		}
+		entry := publicEntry(e.Name, m.State, b.stats[m.ID], b.loc)
+		group.Status = worse(group.Status, entry.Status)
+		group.Entries = append(group.Entries, entry)
+		if err := b.addIncidents(ctx, e.Name, m.ID); err != nil {
+			return gen.PublicStatusGroup{}, false, err
+		}
+	}
+	return group, len(group.Entries) > 0, nil
+}
+
+// addIncidents appends the incidents of a monitor to the page under the name
+// of the entry that shows it.
+func (b *pageBuilder) addIncidents(ctx context.Context, name, monitorID string) error {
+	if _, ok := b.incidents[monitorID]; !ok {
+		list, err := b.s.incidents(ctx, b.page.TenantID, monitorID, b.now)
+		if err != nil {
+			return err
+		}
+		b.incidents[monitorID] = list
+	}
+	for _, in := range b.incidents[monitorID] {
+		b.out.Incidents = append(b.out.Incidents, publicIncident(name, in))
+	}
+	return nil
 }
 
 // monitors returns the existing monitors of the page by ID.

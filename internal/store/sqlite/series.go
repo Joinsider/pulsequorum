@@ -127,33 +127,41 @@ func (m *MetricsStore) retainPerSeries(ctx context.Context, what string, batchSi
 	}
 	var total int64
 	err := m.write(ctx, what, func(q *metricsdb.Queries) error {
-		total = 0
-		limit := int64(batchSize)
-		var after int64
-		for total < limit {
-			ids, err := q.ListSeriesIDsAfter(ctx, metricsdb.ListSeriesIDsAfterParams{AfterID: after, RowLimit: seriesPage})
-			if err != nil {
-				return mapErr(err)
-			}
-			if len(ids) == 0 {
-				return nil
-			}
-			for _, id := range ids {
-				n, err := del(ctx, q, id, limit-total)
-				if err != nil {
-					return mapErr(err)
-				}
-				total += n
-				after = id
-				if total >= limit {
-					break
-				}
-			}
-		}
-		return nil
+		n, err := retainSeriesBatch(ctx, q, int64(batchSize), del)
+		total = n
+		return err
 	})
 	if err != nil {
 		return 0, err
+	}
+	return total, nil
+}
+
+// retainSeriesBatch deletes up to limit rows series by series, in the
+// transaction of q, and returns the number of rows it deleted. It stops early
+// once every series has been visited.
+func retainSeriesBatch(ctx context.Context, q *metricsdb.Queries, limit int64,
+	del func(ctx context.Context, q *metricsdb.Queries, seriesID, limit int64) (int64, error)) (int64, error) {
+	var total, after int64
+	for total < limit {
+		ids, err := q.ListSeriesIDsAfter(ctx, metricsdb.ListSeriesIDsAfterParams{AfterID: after, RowLimit: seriesPage})
+		if err != nil {
+			return total, mapErr(err)
+		}
+		if len(ids) == 0 {
+			return total, nil
+		}
+		for _, id := range ids {
+			n, err := del(ctx, q, id, limit-total)
+			if err != nil {
+				return total, mapErr(err)
+			}
+			total += n
+			after = id
+			if total >= limit {
+				break
+			}
+		}
 	}
 	return total, nil
 }

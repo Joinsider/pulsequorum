@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 import { CdkCopyToClipboard } from '@angular/cdk/clipboard';
-import { DatePipe } from '@angular/common';
+import { toSignal } from '@angular/core/rxjs-interop';
 import {
   ChangeDetectionStrategy,
   Component,
@@ -20,13 +20,14 @@ import { MatButtonModule } from '@angular/material/button';
 import { MatDialog } from '@angular/material/dialog';
 import { MatFormFieldModule } from '@angular/material/form-field';
 import { MatInputModule } from '@angular/material/input';
-import { TranslocoDirective } from '@jsverse/transloco';
+import { TranslocoDirective, TranslocoService } from '@jsverse/transloco';
 import { firstValueFrom } from 'rxjs';
 import { MonitorsService } from '../../api/gen/endpoints/monitors/monitors.service';
 import { AuthService } from '../../core/auth/auth.service';
 import { ConfigService } from '../../core/config/config.service';
 import { confirm } from '../../shared/confirm-dialog';
 import { Icon } from '../../shared/icon/icon';
+import { LocalDatePipe } from '../../shared/local-date.pipe';
 import { RelativeTimePipe } from '../../shared/relative-time.pipe';
 import { StatusBadge } from '../../shared/status/status-badge';
 
@@ -58,7 +59,7 @@ export function pushCurlExample(url: string): string {
   selector: 'app-push-section',
   imports: [
     CdkCopyToClipboard,
-    DatePipe,
+    LocalDatePipe,
     MatButtonModule,
     MatFormFieldModule,
     MatInputModule,
@@ -76,6 +77,11 @@ export class PushSection implements OnDestroy {
   private readonly config = inject(ConfigService);
   private readonly dialog = inject(MatDialog);
   protected readonly auth = inject(AuthService);
+  private readonly transloco = inject(TranslocoService);
+  /** Active UI language; dates follow a language change at runtime. */
+  protected readonly lang = toSignal(this.transloco.langChanges$, {
+    initialValue: this.transloco.getActiveLang(),
+  });
 
   readonly monitorId = input.required<string>();
 

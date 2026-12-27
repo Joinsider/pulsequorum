@@ -3,7 +3,7 @@
 
 import { HttpErrorResponse } from '@angular/common/http';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { TranslocoTestingModule } from '@jsverse/transloco';
+import { TranslocoService, TranslocoTestingModule } from '@jsverse/transloco';
 import { of, Subject, throwError } from 'rxjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ClusterService } from '../../api/gen/endpoints/cluster/cluster.service';
@@ -72,17 +72,21 @@ describe('ClusterCaSection', () => {
     fixture = undefined;
   });
 
-  function create(getClusterCA: ReturnType<typeof vi.fn>): ComponentFixture<ClusterCaSection> {
+  function create(
+    getClusterCA: ReturnType<typeof vi.fn>,
+    lang = 'en',
+  ): ComponentFixture<ClusterCaSection> {
     TestBed.configureTestingModule({
       imports: [
         ClusterCaSection,
         TranslocoTestingModule.forRoot({
-          langs: { en: {} },
-          translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
+          langs: { en: {}, de: {} },
+          translocoConfig: { availableLangs: ['en', 'de'], defaultLang: 'en' },
         }),
       ],
       providers: [{ provide: ClusterService, useValue: { getClusterCA } }],
     });
+    TestBed.inject(TranslocoService).setActiveLang(lang);
     fixture = TestBed.createComponent(ClusterCaSection);
     return fixture;
   }
@@ -179,11 +183,26 @@ describe('ClusterCaSection', () => {
     expect(root.querySelector('[data-testid="cluster-ca-phase"]')).toBeNull();
   });
 
+  it('shows the CA expiry date in the German UI language', async () => {
+    // Local noon keeps the calendar day the same in every time zone.
+    const expiry = new Date(2036, 11, 24, 12, 0, 0).toISOString();
+    const f = create(
+      vi.fn(() => of({ ...IDLE, cas: [{ ...ACTIVE_CA, notAfter: expiry }] })),
+      'de',
+    );
+    f.detectChanges();
+    const root = await settle(f);
+
+    expect(root.querySelector('[data-testid="cluster-ca-item"] time')?.textContent).toBe(
+      '24.12.2036',
+    );
+  });
+
   it('shows the loading state until the first answer arrives', async () => {
     const f = create(vi.fn(() => new Subject<ClusterCAStatus>()));
     f.detectChanges();
     const root = await settle(f);
 
-    expect(root.querySelector('[role="status"]')?.textContent).toContain('common.loading');
+    expect(root.querySelector('output.state')?.textContent).toContain('common.loading');
   });
 });

@@ -16,10 +16,14 @@ export default async function globalTeardown(): Promise<void> {
     return;
   }
   const state = readState();
-  // Reverse start order: the frontend and the voters before the target.
-  for (const p of [...state.processes].reverse()) {
-    await stopProcess(p.pid);
-  }
+  // Reverse start order: the frontend and the voters before the target. The
+  // stops run one after another so that the order is kept.
+  await [...state.processes]
+    .reverse()
+    .reduce<Promise<void>>(
+      (previous, p) => previous.then(() => stopProcess(p.pid)),
+      Promise.resolve(),
+    );
 
   for (const entry of fs.readdirSync(state.runDir)) {
     if (entry.startsWith('data-') || entry.startsWith('join-')) {

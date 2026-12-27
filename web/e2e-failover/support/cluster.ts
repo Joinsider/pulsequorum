@@ -212,7 +212,7 @@ export async function waitFor(
   timeoutMs = STARTUP_TIMEOUT_MS,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
-  for (;;) {
+  const poll = async (): Promise<void> => {
     try {
       if (await check()) {
         return;
@@ -224,7 +224,9 @@ export async function waitFor(
       throw new Error(`${what} did not become ready within ${timeoutMs} ms`);
     }
     await new Promise((resolve) => setTimeout(resolve, 250));
-  }
+    await poll();
+  };
+  await poll();
 }
 
 /** Reports whether the voter answers on its readiness endpoint. */

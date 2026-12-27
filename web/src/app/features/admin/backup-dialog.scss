@@ -20,6 +20,7 @@ mat-progress-bar {
 }
 
 .hint {
+  display: block;
   margin: 0;
   font-size: 0.875rem;
   color: var(--muted);
@@ -33,6 +34,7 @@ mat-progress-bar {
 
 .notice,
 .error {
+  display: block;
   margin: 0;
   padding: 0.5rem 0.75rem;
   font-size: 0.875rem;

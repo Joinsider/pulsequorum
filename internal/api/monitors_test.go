@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -23,6 +24,7 @@ import (
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/config"
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/store"
 	"github.com/joinsider/pulsequorum/internal/store/sqlite"
@@ -480,5 +482,45 @@ func TestAssignmentNodesAreRegistered(t *testing.T) {
 	}
 	if res := create("node-a"); res.code != http.StatusCreated {
 		t.Errorf("registered node: status = %d %s", res.code, res.body)
+	}
+}
+
+// applierFunc is a cluster that answers every proposed command with its result.
+type applierFunc func(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
+
+func (f applierFunc) Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error) {
+	return f(ctx, cmd)
+}
+
+// TestApplyErrorsMapToProblems: the errors of a proposed command become the
+// problems of the API; an error without a mapping is a server error.
+func TestApplyErrorsMapToProblems(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		err  error
+		code int
+	}{
+		{"not applied", fmt.Errorf("propose: %w", cluster.ErrNotApplied), http.StatusServiceUnavailable},
+		{"unknown outcome", fmt.Errorf("propose: %w", cluster.ErrUnknownOutcome), http.StatusServiceUnavailable},
+		{"halted", fmt.Errorf("propose: %w", cluster.ErrFSMHalted), http.StatusServiceUnavailable},
+		{"not found", &cluster.CommandError{Code: cluster.CodeNotFound, Message: "gone"}, http.StatusNotFound},
+		{"rejected", &cluster.CommandError{Code: "invalid", Message: "bad command"}, http.StatusUnprocessableEntity},
+		{"unmapped", errors.New("disk full"), http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			e := newEnvTweaked(t, false, func(d *Deps) {
+				d.Cluster = applierFunc(func(context.Context, *pb.Command) (cluster.ApplyResult, error) {
+					return cluster.ApplyResult{}, tt.err
+				})
+			})
+			enableTenantAdmin(t, e)
+			res := e.do("POST", tenantsPath, platformAdmin, map[string]any{"name": "x"})
+			if res.code != tt.code {
+				t.Fatalf("= %d, want %d: %s", res.code, tt.code, res.body)
+			}
+		})
 	}
 }
