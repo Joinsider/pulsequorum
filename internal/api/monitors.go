@@ -230,7 +230,7 @@ func (h *Handlers) CreateMonitor(ctx context.Context, req gen.CreateMonitorReque
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.apiMonitor(ctx, m)
+	out, err := h.writtenMonitor(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -298,7 +298,7 @@ func (h *Handlers) UpdateMonitor(ctx context.Context, req gen.UpdateMonitorReque
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.apiMonitor(ctx, m)
+	out, err := h.writtenMonitor(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -341,7 +341,7 @@ func (h *Handlers) PauseMonitor(ctx context.Context, req gen.PauseMonitorRequest
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.apiMonitor(ctx, m)
+	out, err := h.writtenMonitor(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -354,7 +354,7 @@ func (h *Handlers) ResumeMonitor(ctx context.Context, req gen.ResumeMonitorReque
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.apiMonitor(ctx, m)
+	out, err := h.writtenMonitor(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func (h *Handlers) CloneMonitor(ctx context.Context, req gen.CloneMonitorRequest
 	if err != nil {
 		return nil, err
 	}
-	out, err := h.apiMonitor(ctx, m)
+	out, err := h.writtenMonitor(ctx, m)
 	if err != nil {
 		return nil, err
 	}
@@ -819,13 +819,44 @@ func (h *Handlers) apiMonitor(ctx context.Context, m store.Monitor) (gen.Monitor
 	return out[0], nil
 }
 
+// writtenMonitor converts a monitor whose write is already committed. A failing
+// metrics read must not turn the stored write into an error, because a client
+// that retries would create a second monitor; the response then has no metrics.
+func (h *Handlers) writtenMonitor(ctx context.Context, m store.Monitor) (gen.Monitor, error) {
+	ms := []store.Monitor{m}
+	metrics, err := h.loadMonitorMetrics(ctx, ms)
+	if err != nil {
+		h.log.Warn("reading the metrics of a written monitor failed", "monitor_id", m.ID, "err", err)
+		metrics = monitorMetrics{}
+	}
+	out, err := h.convertMonitors(ms, metrics)
+	if err != nil {
+		return gen.Monitor{}, err
+	}
+	return out[0], nil
+}
+
+// monitorMetrics holds the newest heartbeat and the 24 h totals by monitor ID.
+type monitorMetrics struct {
+	last   map[string]store.Heartbeat
+	totals map[string]store.Rollup
+}
+
 // apiMonitors converts monitors of one tenant. Each monitor gets the newest
-// heartbeat of any node and its 24 h uptime. Both are loaded for all monitors
-// with one query each, so a page costs a constant number of queries (NFA-PERF-03).
+// heartbeat of any node and its 24 h uptime.
 func (h *Handlers) apiMonitors(ctx context.Context, ms []store.Monitor) ([]gen.Monitor, error) {
-	out := make([]gen.Monitor, 0, len(ms))
+	metrics, err := h.loadMonitorMetrics(ctx, ms)
+	if err != nil {
+		return nil, err
+	}
+	return h.convertMonitors(ms, metrics)
+}
+
+// loadMonitorMetrics loads the metrics of monitors of one tenant with one query
+// each, so a page costs a constant number of queries (NFA-PERF-03).
+func (h *Handlers) loadMonitorMetrics(ctx context.Context, ms []store.Monitor) (monitorMetrics, error) {
 	if len(ms) == 0 {
-		return out, nil
+		return monitorMetrics{}, nil
 	}
 	tenantID := ms[0].TenantID
 	ids := make([]string, 0, len(ms))
@@ -834,12 +865,18 @@ func (h *Handlers) apiMonitors(ctx context.Context, ms []store.Monitor) ([]gen.M
 	}
 	last, err := h.deps.Metrics.LatestHeartbeatsByMonitor(ctx, tenantID, ids)
 	if err != nil {
-		return nil, err
+		return monitorMetrics{}, err
 	}
 	totals, err := h.uptime.ConsensusTotals(ctx, tenantID, ms, uptime.Range24h, h.deps.Now())
 	if err != nil {
-		return nil, err
+		return monitorMetrics{}, err
 	}
+	return monitorMetrics{last: last, totals: totals}, nil
+}
+
+// convertMonitors builds the API form of ms with the secrets masked.
+func (h *Handlers) convertMonitors(ms []store.Monitor, metrics monitorMetrics) ([]gen.Monitor, error) {
+	out := make([]gen.Monitor, 0, len(ms))
 	for _, m := range ms {
 		// Stored configurations hold the mask already; masking again also covers
 		// monitors written before ADR 0015 that are not migrated yet.
@@ -851,13 +888,13 @@ func (h *Handlers) apiMonitors(ctx context.Context, ms []store.Monitor) ([]gen.M
 			return nil, err
 		}
 		api := toAPIMonitor(m)
-		if hb, ok := last[m.ID]; ok {
+		if hb, ok := metrics.last[m.ID]; ok {
 			at := time.UnixMilli(hb.TsMs).UTC()
 			latency := hb.LatencyMs
 			api.LastCheckAt = &at
 			api.LastLatencyMs = &latency
 		}
-		if pct, ok := uptime.Percent(totals[m.ID]); ok {
+		if pct, ok := uptime.Percent(metrics.totals[m.ID]); ok {
 			api.Uptime24h = &pct
 		}
 		out = append(out, api)
