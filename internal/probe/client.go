@@ -627,30 +627,55 @@ func (c *Client) runUploadLoop(ctx context.Context, client pb.ProbeServiceClient
 	}
 
 	lost := c.opts.Buffer.LostBelow()
-	lostSent := lost == 0 || voterPos >= lost-1
+	upload := &heartbeatUpload{
+		stream:        stream,
+		inflight:      inflight,
+		recvErr:       recvErr,
+		cancelSession: cancelSession,
+		sentUpTo:      sentUpTo,
+		lost:          lost,
+		lostSent:      lost == 0 || voterPos >= lost-1,
+	}
 
 	for {
-		if !c.checkUploadAlive(ctx, recvErr, cancelSession) {
-			return
-		}
-		hbs, _, err := c.opts.Metrics.HeartbeatsAfter(ctx, c.opts.NodeID, c.opts.Buffer.incarnation, sentUpTo, 0, c.opts.UploadBatchSize)
-		if err != nil {
-			c.abortUploadOnErr(ctx, cancelSession, "reading buffered heartbeats failed", err)
-			return
-		}
-		if len(hbs) == 0 && lostSent {
-			if !c.waitForNewHeartbeats(ctx, recvErr, cancelSession) {
-				return
-			}
-			continue
-		}
-		if !c.acquireUploadSlot(ctx, inflight, recvErr, cancelSession) {
-			return
-		}
-		if !c.sendUploadBatch(ctx, stream, hbs, lost, &lostSent, &sentUpTo, cancelSession) {
+		if !c.uploadStep(ctx, upload) {
 			return
 		}
 	}
+}
+
+// heartbeatUpload is the state of one heartbeat upload session: the stream,
+// the in-flight window, the error channel of the ack receiver and the sequence
+// cursor. It is owned by runUploadLoop and only used from that goroutine.
+type heartbeatUpload struct {
+	stream        pb.ProbeService_UploadHeartbeatsClient
+	inflight      chan struct{}
+	recvErr       chan error
+	cancelSession context.CancelFunc
+	sentUpTo      uint64
+	lost          uint64
+	lostSent      bool
+}
+
+// uploadStep runs one iteration of the upload loop: it sends the next batch of
+// buffered heartbeats or waits for new ones. It reports whether the loop should
+// continue; false means the session has ended and the loop must return.
+func (c *Client) uploadStep(ctx context.Context, u *heartbeatUpload) bool {
+	if !c.checkUploadAlive(ctx, u.recvErr, u.cancelSession) {
+		return false
+	}
+	hbs, _, err := c.opts.Metrics.HeartbeatsAfter(ctx, c.opts.NodeID, c.opts.Buffer.incarnation, u.sentUpTo, 0, c.opts.UploadBatchSize)
+	if err != nil {
+		c.abortUploadOnErr(ctx, u.cancelSession, "reading buffered heartbeats failed", err)
+		return false
+	}
+	if len(hbs) == 0 && u.lostSent {
+		return c.waitForNewHeartbeats(ctx, u.recvErr, u.cancelSession)
+	}
+	if !c.acquireUploadSlot(ctx, u.inflight, u.recvErr, u.cancelSession) {
+		return false
+	}
+	return c.sendUploadBatch(ctx, u.stream, hbs, u.lost, &u.lostSent, &u.sentUpTo, u.cancelSession)
 }
 
 func (c *Client) abortUploadOnErr(ctx context.Context, cancelSession context.CancelFunc, msg string, err error) {
