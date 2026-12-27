@@ -156,6 +156,19 @@ function filterParams(
   return filteredParams;
 }
 
+function paramsToObject(params: object | undefined): object {
+  if (params === undefined) {
+    return {};
+  }
+  if (!('getAll' in params) || typeof params.getAll !== 'function') {
+    return params;
+  }
+  const httpParams = params as HttpParams;
+  return Object.fromEntries(
+    httpParams.keys().map((key) => [key, httpParams.getAll(key) ?? []]),
+  );
+}
+
 
 
 
@@ -584,7 +597,7 @@ export class TenantAdminService {
  listAdminAudit<TData = AuditPage>(params?: ListAdminAuditParams, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
   listAdminAudit<TData = AuditPage>(
     params?: ListAdminAuditParams, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
-    const filteredParams = filterParams({...params, ...options?.params}, new Set<string>([]));
+    const filteredParams = filterParams({...params, ...paramsToObject(options?.params)}, new Set<string>([]));
 
     if (options?.observe === 'events') {
       return this.http.get<TData>(

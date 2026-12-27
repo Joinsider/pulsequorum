@@ -85,6 +85,8 @@ type HttpClientObserveOptions = HttpClientOptions & {
 
 
 
+
+
 @Injectable({ providedIn: 'root' })
 export class StatusPagesService {
   private readonly http = inject(HttpClient);
