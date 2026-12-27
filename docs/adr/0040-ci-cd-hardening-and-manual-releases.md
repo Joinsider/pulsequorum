@@ -424,9 +424,9 @@ Trigger: `push: tags: ['v*']` for real releases; `workflow_dispatch` only as a t
 6. After switching to public: enable secret scanning and push protection, private vulnerability reporting, Dependabot
    alerts and security updates; set GHCR packages `pulsequorum` to public.
 
-## Change of 2026-12-27: Release Tags Signed with SSH or GPG (Proposed)
+## Change of 2026-12-27: Release Tags Signed with SSH or GPG
 
-Requested in chat by the project owner. This change **extends** the section "Signed tag: locally by the project owner".
+Decided in chat (project owner). This change **extends** the section "Signed tag: locally by the project owner".
 Everything else applies unchanged.
 
 **Reason**
@@ -473,3 +473,4 @@ key, unknown OpenPGP key that is in the user's keyring, unsigned tag. `docs/oper
 | 2026-11-20 | Accepted | Project owner | in chat; brought forward before AP-5.1; F1–F6 are clarified during implementation |
 | 2026-11-20 | Accepted | Project owner | change in chat: locally signed tag, public repository (section "Change of 2026-11-20") |
 | 2026-12-27 | Proposed | Claude | change: release tags signed with SSH or GPG (section "Change of 2026-12-27") |
+| 2026-12-27 | Accepted | Project owner | change in chat: release tags signed with SSH or GPG |
