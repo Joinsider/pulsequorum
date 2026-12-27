@@ -200,7 +200,9 @@ func openBackupSource(ctx context.Context, cfg config.Config, logger *slog.Logge
 	if err != nil {
 		return nil, err
 	}
-	src := &backupSource{id: id, state: state, closeConn: func() {}}
+	src := &backupSource{id: id, state: state, closeConn: func() {
+		// There is no connection yet; it is replaced below once one exists.
+	}}
 	src.sec, err = voterSecurity(ctx, cfg.DataDir, id, state)
 	if err != nil {
 		src.close()
