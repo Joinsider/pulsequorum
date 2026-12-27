@@ -1,6 +1,6 @@
 # Release: process, checks, and failure cases
 
-This runbook describes how a Pulsequorum release is created (ADR 0040, change of 2026-11-20). It is aimed at the project owner, who triggers and publishes releases.
+This runbook describes how a Pulsequorum release is created (ADR 0040, changes of 2026-11-20 and 2026-12-27). It is aimed at the project owner, who triggers and publishes releases.
 
 ## Overview
 
@@ -12,24 +12,23 @@ This runbook describes how a Pulsequorum release is created (ADR 0040, change of
 
 The tag message is the changelog. It is signed along with the tag and becomes the text of the release.
 
-**Why no key in CI?** The signing key is only on the project owner's machine. There is no bot account, no deploy key, and no signing secrets. An attacker who compromises CI therefore cannot create a valid tag. The workflow trusts only the key in `.github/allowed_signers` on `master`. The manual publish click is the second human gate.
+**Why no key in CI?** The signing key is only on the project owner's machine. There is no bot account, no deploy key, and no signing secrets. An attacker who compromises CI therefore cannot create a valid tag. The workflow trusts only the keys in `.github/allowed_signers` (SSH) and `.github/release_signers.asc` (OpenPGP) on `master`. The manual publish click is the second human gate.
 
 ## Prerequisites
 
 Check these before the first release:
 
-- **Local SSH signing is configured in git.** The signing key is set in `user.signingkey`, and the format is SSH:
+- **Local signing is configured in git**, with SSH or with GPG. Both are equally valid:
   ```bash
-  git config --get gpg.format        # must be "ssh"
-  git config --get user.signingkey   # path to the public key
-  git config --get user.email        # noreply address from .github/allowed_signers
+  git config --get gpg.format        # "openpgp" (or empty) for GPG, "ssh" for SSH
+  git config --get user.signingkey   # GPG key ID, or path to the SSH public key
   ```
-  The address in `user.email` must match the principal in `.github/allowed_signers`. Otherwise `git verify-tag` fails.
+  A GPG key on a security key asks for the PIN and a touch when the tag is created.
 - **`gh` is logged in** and may read the repository (check runs are queried):
   ```bash
   gh auth status
   ```
-- **The key is in `.github/allowed_signers`.** The file is versioned and valid on `master`.
+- **The key is a trust anchor on `master`:** an SSH key in `.github/allowed_signers`, a GPG key in `.github/release_signers.asc`.
 - **`master` is clean and current.** The working tree has no changes, and `master` matches `origin/master`:
   ```bash
   git switch master
@@ -77,7 +76,7 @@ Then the editor opens with the changelog. An existing tag leads to an abort, bec
 
 The editor is selected via `GIT_EDITOR`, `VISUAL`, or `EDITOR`; otherwise `vi`.
 
-**Tag and push.** After saving, the tool creates the tag (`git tag --sign --cleanup=verbatim`) and verifies it with `git verify-tag` against `.github/allowed_signers`. If the check fails, the tool deletes the local tag and aborts.
+**Tag and push.** After saving, the tool creates the tag (`git tag --sign --cleanup=verbatim`) and verifies it with `.github/scripts/verify-release-tag.sh`, the same script that the workflow uses. Only keys from the two trust anchors count; the local GPG keyring is ignored. If the check fails, the tool deletes the local tag and aborts.
 
 **Before the push, the tool asks:** "Push signed tag … This starts the release workflow." Only `y` pushes. Any other answer leaves the tag local. Later, `git push origin refs/tags/vX.Y.Z` is sufficient.
 
@@ -96,7 +95,7 @@ The workflow `Release` starts on a tag `v*` or manually via `workflow_dispatch`.
 
 | Job | Trigger | Task |
 |-----|----------|---------|
-| `verify-tag` | tag push | Checks that the tag is SemVer and annotated. Checks the signature against `.github/allowed_signers` from `origin/master`. Checks that the tagged commit is on `master`. Checks that all required checks are green on the commit. Outputs version, SHA, and notes. |
+| `verify-tag` | tag push | Checks that the tag is SemVer and annotated. Checks the SSH or GPG signature against `.github/allowed_signers` and `.github/release_signers.asc` from `origin/master`. Checks that the tagged commit is on `master`. Checks that all required checks are green on the commit. Outputs version, SHA, and notes. |
 | `gates` | tag push | `govulncheck` (pinned via `tools/go.mod`) and `npm audit` with a checked exception list. A finding aborts the release (NFA-SEC-06). |
 | `image-scan` | tag push and `workflow_dispatch` | Builds the web image locally from `Dockerfile.web` (`linux/amd64`, never pushed) and scans it with Grype. A finding of `High` or above without a valid exception in `.github/image-scan-exceptions.json` aborts the release (ADR 0036 6B). The exceptions follow the same rules as for `npm audit`: justification, expiry date; expired exceptions and exceptions that are no longer reported fail. The same scan runs in CI for every pull request. |
 | `goreleaser` | tag push, after `verify-tag`, `gates`, and `image-scan` | Runs in the environment `release`. Checks out exactly the verified commit. Builds a **draft** with GoReleaser (archives, SBOMs, multi-arch images on GHCR; arm64 for the web image via QEMU, because it applies Alpine updates). Signs `checksums.txt` and the images with cosign keyless. Creates build provenance. Verifies checksums, signatures, and attestation, and writes a link to the draft into the step summary. |
@@ -127,8 +126,10 @@ All commands replace `X.Y.Z` with the version without `v` (for images), and `vX.
 **1. Tag signature** (in the repository directory):
 
 ```bash
-git -c gpg.format=ssh -c gpg.ssh.allowedSignersFile=.github/allowed_signers verify-tag vX.Y.Z
+.github/scripts/verify-release-tag.sh vX.Y.Z .github
 ```
+
+Use a current `master` for this, not the checkout of the tag. The script accepts SSH and GPG signatures from the trusted release keys.
 
 **2. Checksums** (load the archives, `checksums.txt`, and `checksums.txt.sigstore.json` into an empty directory, e.g. with `gh release download vX.Y.Z --repo Joinsider/pulsequorum`):
 
@@ -183,8 +184,12 @@ If checks 3 to 5 fail, do not pass the release on. Determine the cause before an
 - If the server rejects the push (ruleset), the tag stays local. Determine the cause and then delete the tag: `git tag -d vX.Y.Z`. The tag was then never on the server.
 
 **Tag is on the server, workflow fails before the publish.**
-- Remote tags cannot be deleted. The ruleset blocks deletions, and immutable releases lock the tag name.
 - Fix the cause, commit to `master` (via PR), and trigger again with the **next patch version**. Example: `v0.0.1` fails, then `v0.0.2`.
+- Exception: if the workflow stopped **before** `goreleaser`, neither images nor a release exist. The repository administrator may then delete the tag and create it again. The ruleset blocks this for everyone else:
+  ```bash
+  git push origin :refs/tags/vX.Y.Z
+  git tag -d vX.Y.Z
+  ```
 
 **Failure after the publish.**
 - Tag and assets are permanently fixed. Only a new patch version fixes the error. The notes can still be corrected.
@@ -214,14 +219,22 @@ A published release is not deleted but replaced and visibly marked. Anyone who h
 
 ## Key change
 
-A new signing key must be in `.github/allowed_signers` **before the next release**. Procedure:
+A new signing key must be a trust anchor on `master` **before the next release**. Procedure:
 
-1. Create a new Ed25519 key and enter it locally as `user.signingkey`.
-2. Open a PR with the new line in `.github/allowed_signers`. The principal remains the noreply address. The commits of the PR are signed.
-3. Merge the PR via CI. Only then does the key count on `master`, because the workflow and the tool read the file from there.
+1. Create the new key and enter it locally as `user.signingkey`.
+2. Open a PR that adds the public key. The commits of the PR are signed.
+   - SSH: a new line in `.github/allowed_signers`. The principal remains the noreply address.
+   - GPG: append the armored key to `.github/release_signers.asc` and name the full fingerprint in the PR:
+     ```bash
+     gpg --armor --export-options export-minimal --export <fingerprint> >> .github/release_signers.asc
+     gpg --show-keys .github/release_signers.asc
+     ```
+3. Merge the PR via CI. Only then does the key count, because the workflow and the tool read the files from `master`.
 4. Trigger the next release with the new key.
 
-The old key stays in the file, as long as it is not compromised, so that older tags remain verifiable. Older verification also works via the file from the commit of the tag: `git show <commit>:.github/allowed_signers`. If compromise is suspected, remove the key immediately via PR and check the affected tags.
+An extended expiry date of a GPG key also needs a PR with the newly exported key. An expired or revoked key is rejected.
+
+The old key stays in its file, as long as it is not compromised, so that older tags remain verifiable. Older verification also works via the file from the commit of the tag: `git show <commit>:.github/allowed_signers`. If compromise is suspected, remove the key immediately via PR and check the affected tags.
 
 ## False-positive secret findings
 
