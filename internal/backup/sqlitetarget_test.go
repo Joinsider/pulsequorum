@@ -49,6 +49,9 @@ var tgtSeedAStmts = []string{
 	`INSERT INTO maintenance_windows (tenant_id, id, name, description, monitor_ids_json, schedule_json,
 		active, revision, created_ms, updated_ms)
 		VALUES ('t-a', 'mw-1', 'Night', '', '["m-1"]', '{}', 1, 1, 60, 61)`,
+	`INSERT INTO status_pages (tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms)
+		VALUES ('t-a', 'sp-1', 'main-status', 1, '{"title":"Main","description":"All systems","language":"en",` +
+		`"timezone":"Europe/Berlin","groups":[{"name":"Web","entries":[{"monitorId":"m-1","name":"Shop"}]}]}', 2, 62, 63)`,
 	`INSERT INTO api_tokens (id, tenant_id, scope, name, role, secret_hash, created_ms, expires_ms,
 		created_by_kind, created_by_id, created_by_name)
 		VALUES ('tok-1', 't-a', 'tenant', 'ci', 'viewer', 'sha256-hex', 70, 0, 'user', 'u-1', 'alice')`,

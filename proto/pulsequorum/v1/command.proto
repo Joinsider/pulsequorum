@@ -80,6 +80,10 @@ message Command {
     // Push monitors (ADR 0045, command level 14).
     SetPushToken set_push_token = 52;
     RecordPushes record_pushes = 53;
+    // Public status pages (ADR 0046, command level 16).
+    PutStatusPage put_status_page = 54;
+    SetStatusPagePublished set_status_page_published = 55;
+    DeleteStatusPage delete_status_page = 56;
   }
 }
 
@@ -621,4 +625,27 @@ message RecordPushes {
     string message = 5;
   }
   repeated Push pushes = 1;
+}
+
+// PutStatusPage creates (expected_revision 0) or replaces a public status page
+// of the command's tenant (ADR 0046). document_json holds the
+// StatusPageDocument, slug included; the FSM validates it.
+message PutStatusPage {
+  string id = 1;
+  // Optimistic concurrency: 0 = create, otherwise the revision being replaced.
+  uint64 expected_revision = 2;
+  bytes document_json = 3;
+}
+
+// SetStatusPagePublished publishes or unpublishes a status page of the
+// command's tenant (ADR 0046). The document is kept.
+message SetStatusPagePublished {
+  string id = 1;
+  uint64 expected_revision = 2;
+  bool published = 3;
+}
+
+// DeleteStatusPage removes a status page of the command's tenant (ADR 0046).
+message DeleteStatusPage {
+  string id = 1;
 }

@@ -41,6 +41,7 @@ var StateTables = map[string]Handling{
 	"push_monitors":          Exported,
 	"monitor_channels":       Exported,
 	"maintenance_windows":    Exported,
+	"status_pages":           Exported,
 	"api_tokens":             Exported,
 	"incidents":              Exported,
 	"monitor_status_history": Exported,

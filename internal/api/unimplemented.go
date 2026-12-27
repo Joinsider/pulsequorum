@@ -355,6 +355,41 @@ func (Unimplemented) RemovePrivateProbe(context.Context, gen.RemovePrivateProbeR
 	return nil, ErrNotImplemented
 }
 
+// GetPublicStatusPage is not implemented yet.
+func (Unimplemented) GetPublicStatusPage(context.Context, gen.GetPublicStatusPageRequestObject) (gen.GetPublicStatusPageResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// ListStatusPages is not implemented yet.
+func (Unimplemented) ListStatusPages(context.Context, gen.ListStatusPagesRequestObject) (gen.ListStatusPagesResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// CreateStatusPage is not implemented yet.
+func (Unimplemented) CreateStatusPage(context.Context, gen.CreateStatusPageRequestObject) (gen.CreateStatusPageResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// DeleteStatusPage is not implemented yet.
+func (Unimplemented) DeleteStatusPage(context.Context, gen.DeleteStatusPageRequestObject) (gen.DeleteStatusPageResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// GetStatusPage is not implemented yet.
+func (Unimplemented) GetStatusPage(context.Context, gen.GetStatusPageRequestObject) (gen.GetStatusPageResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// UpdateStatusPage is not implemented yet.
+func (Unimplemented) UpdateStatusPage(context.Context, gen.UpdateStatusPageRequestObject) (gen.UpdateStatusPageResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// SetStatusPagePublished is not implemented yet.
+func (Unimplemented) SetStatusPagePublished(context.Context, gen.SetStatusPagePublishedRequestObject) (gen.SetStatusPagePublishedResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
 // CreateStreamTicket is not implemented yet.
 func (Unimplemented) CreateStreamTicket(context.Context, gen.CreateStreamTicketRequestObject) (gen.CreateStreamTicketResponseObject, error) {
 	return nil, ErrNotImplemented

@@ -117,6 +117,14 @@
                 })
               }}
             </li>
+            <li>
+              {{
+                t('admin.tenants.usage.statusPages', {
+                  used: row.tenant.usage.statusPages ?? 0,
+                  limit: row.tenant.effectiveLimits.maxStatusPages ?? t('admin.limits.unlimited'),
+                })
+              }}
+            </li>
             @if (
               row.tenant.effectiveLimits.maxPrivateProbes != null ||
               (row.tenant.usage.privateProbes ?? 0) > 0

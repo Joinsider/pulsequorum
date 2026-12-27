@@ -33,7 +33,6 @@ import {
   LIMIT_KEYS,
   LimitKey,
   LimitTexts,
-  NOT_ENFORCED_YET,
   limitLabelKey,
   limitTextsOf,
   limitValidator,
@@ -89,7 +88,6 @@ export class TenantDialog {
   protected readonly limitKeys = LIMIT_KEYS;
   protected readonly bounds = LIMIT_BOUNDS;
   protected readonly labelKey = limitLabelKey;
-  protected readonly notEnforced = NOT_ENFORCED_YET;
   /** The organization of `default` is set by the server configuration. */
   protected readonly orgEditable = this.tenant ? isOrgEditable(this.tenant.id) : true;
   protected readonly maxName = TENANT_NAME_MAX_LENGTH;

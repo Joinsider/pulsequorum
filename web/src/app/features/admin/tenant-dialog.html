@@ -89,13 +89,9 @@
               <input matInput type="text" inputmode="numeric" [formControlName]="key" />
               <mat-hint>
                 {{
-                  notEnforced.includes(key)
-                    ? t('admin.limits.planValueNotEnforced', {
-                        value: planLimit(key) ?? t('admin.limits.unlimited'),
-                      })
-                    : t('admin.limits.planValue', {
-                        value: planLimit(key) ?? t('admin.limits.unlimited'),
-                      })
+                  t('admin.limits.planValue', {
+                    value: planLimit(key) ?? t('admin.limits.unlimited'),
+                  })
                 }}
               </mat-hint>
               @if (limitControl(key).hasError('server')) {

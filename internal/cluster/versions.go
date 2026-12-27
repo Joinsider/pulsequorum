@@ -80,6 +80,10 @@ func minVersion(cmd *pb.Command) uint32 {
 	case *pb.Command_SetPushToken,
 		*pb.Command_RecordPushes:
 		return PushCommandLevel
+	case *pb.Command_PutStatusPage,
+		*pb.Command_SetStatusPagePublished,
+		*pb.Command_DeleteStatusPage:
+		return StatusPageCommandLevel
 	}
 	return 0
 }

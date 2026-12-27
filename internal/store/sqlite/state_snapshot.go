@@ -52,6 +52,10 @@ const caRotationCommandLevel = 13
 // push_monitors is left out of the fingerprint.
 const pushCommandLevel = 14
 
+// statusPageCommandLevel is the command level of ADR 0046. Below it the table
+// status_pages is left out of the fingerprint.
+const statusPageCommandLevel = 16
+
 const orderByTenantID = "tenant_id, id"
 
 // fingerprintTables lists the replicated tables with a total order. fsm_meta
@@ -92,6 +96,7 @@ var fingerprintTables = []struct {
 	{"probe_alerts", "tenant_id, probe_id", probeCommandLevel},
 	{"issued_certs", "serial", caRotationCommandLevel},
 	{"push_monitors", "tenant_id, monitor_id", pushCommandLevel},
+	{"status_pages", orderByTenantID, statusPageCommandLevel},
 }
 
 // AppliedIndex returns the last applied Raft index stored in state.db.

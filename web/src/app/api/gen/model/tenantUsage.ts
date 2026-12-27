@@ -18,6 +18,8 @@ export interface TenantUsage {
   channels: number;
   /** @minimum 0 */
   privateProbes?: number;
+  /** @minimum 0 */
+  statusPages?: number;
   /**
      * Shortest monitor interval; absent without monitors
      * @minimum 1

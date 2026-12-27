@@ -194,7 +194,6 @@
     "unlimitedCheckbox": "Unbegrenzt",
     "emptyUnlimited": "Leer bedeutet unbegrenzt",
     "planValue": "Plan: {{ value }}",
-    "planValueNotEnforced": "Plan: {{ value }}. Wird jetzt gespeichert und greift, sobald das Feature existiert.",
     "rule": "Bitte eine ganze Zahl von {{ min }} bis {{ max }} eingeben.",
     "fields": {
       "maxMonitors": "Monitore",
@@ -226,12 +225,14 @@
       "monitors": "{{ used }} / {{ limit }} Monitore",
       "channels": "{{ used }} / {{ limit }} Kanäle",
       "privateProbes": "{{ used }} / {{ limit }} private Probes",
-      "interval": "Kürzestes Intervall {{ used }} (mindestens {{ limit }})"
+      "interval": "Kürzestes Intervall {{ used }} (mindestens {{ limit }})",
+      "statusPages": "{{ used }} / {{ limit }} Statusseiten"
     },
     "exceededTitle": "Limits überschritten: Bestehendes läuft weiter, Neues wird abgelehnt.",
     "exceeded": {
       "maxMonitors": "{{ actual }} Monitore, erlaubt sind {{ allowed }}",
       "maxChannels": "{{ actual }} Kanäle, erlaubt sind {{ allowed }}",
+      "maxStatusPages": "{{ actual }} Statusseiten, erlaubt sind {{ allowed }}",
       "maxPrivateProbes": "{{ actual }} private Probes, erlaubt sind {{ allowed }}",
       "minIntervalSeconds": "Kürzestes Intervall {{ actual }} s, mindestens {{ allowed }} s"
     },

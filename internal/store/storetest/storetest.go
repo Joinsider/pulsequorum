@@ -80,6 +80,9 @@ func RunState(t *testing.T, newState func(t *testing.T) store.State) {
 		{"ChannelTenantIsolation", testChannelTenantIsolation},
 		{"MaintenanceWindows", testMaintenanceWindows},
 		{"MaintenanceTenantIsolation", testMaintenanceTenantIsolation},
+		{"StatusPages", testStatusPages},
+		{"StatusPageSlugs", testStatusPageSlugs},
+		{"StatusPageTenantIsolation", testStatusPageTenantIsolation},
 		{"Users", testUsers},
 		{"UserTenantIsolation", testUserTenantIsolation},
 		{"EnabledUsersWithRole", testEnabledUsersWithRole},
@@ -1466,6 +1469,200 @@ func testMaintenanceTenantIsolation(t *testing.T, s store.State) {
 	got, err := s.GetMaintenanceWindow(ctx, tenantA, "mw-a")
 	if err != nil || got.Name != "Window mw-a" || got.Revision != 1 {
 		t.Errorf("owner's window changed by other tenant: %+v, %v", got, err)
+	}
+}
+
+// --- Status pages (ADR 0046) -------------------------------------------------
+
+func newStatusPage(tenantID, id, slug string) store.StatusPage {
+	return store.StatusPage{
+		TenantID:    tenantID,
+		ID:          id,
+		Slug:        slug,
+		Title:       "Status " + id,
+		Description: "line one\nline two",
+		Language:    "en",
+		Timezone:    "Europe/Berlin",
+		Groups: []store.StatusPageGroup{
+			{Name: "Web", Entries: []store.StatusPageEntry{{MonitorID: "m2", Name: "Shop"}, {MonitorID: "m1", Name: "Blog"}}},
+			{Name: "Mail", Entries: []store.StatusPageEntry{{MonitorID: "m3", Name: "SMTP"}}},
+		},
+		CreatedMs: 1000,
+		UpdatedMs: 1000,
+	}
+}
+
+func putStatusPage(t *testing.T, s store.State, p store.StatusPage, expectedRevision uint64) error {
+	t.Helper()
+	return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.PutStatusPage(ctx, p, expectedRevision)
+	})
+}
+
+func publishStatusPage(t *testing.T, s store.State, tenantID, id string, published bool, expectedRevision uint64) error {
+	t.Helper()
+	return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.SetStatusPagePublished(ctx, tenantID, id, published, 2000, expectedRevision)
+	})
+}
+
+func deleteStatusPage(t *testing.T, s store.State, tenantID, id string) error {
+	t.Helper()
+	return update(t, s, func(ctx context.Context, tx store.StateTx) error {
+		return tx.DeleteStatusPage(ctx, tenantID, id)
+	})
+}
+
+func testStatusPages(t *testing.T, s store.State) {
+	ctx := context.Background()
+	seedTenants(t, s, tenantA)
+
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-1", "status-one"), 0); err != nil {
+		t.Fatalf(errFmtCreate, err)
+	}
+	got, err := s.GetStatusPage(ctx, tenantA, "sp-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Slug != "status-one" || got.Title != "Status sp-1" || got.Language != "en" || got.Timezone != "Europe/Berlin" ||
+		got.Description != "line one\nline two" || got.Published || got.Revision != 1 || got.CreatedMs != 1000 {
+		t.Fatalf("created page = %+v", got)
+	}
+	// Group and entry order is part of the document and must survive the round trip.
+	if len(got.Groups) != 2 || got.Groups[0].Name != "Web" || got.Groups[1].Name != "Mail" ||
+		len(got.Groups[0].Entries) != 2 || got.Groups[0].Entries[0].MonitorID != "m2" ||
+		got.Groups[0].Entries[1].Name != "Blog" || got.Groups[1].Entries[0].Name != "SMTP" {
+		t.Fatalf("groups = %+v, want the stored order", got.Groups)
+	}
+
+	// A replacement needs the current revision and never changes Published.
+	if err := publishStatusPage(t, s, tenantA, "sp-1", true, 1); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	edit := newStatusPage(tenantA, "sp-1", "status-one")
+	edit.Title = "Renamed"
+	edit.Groups = nil
+	edit.UpdatedMs = 3000
+	if err := putStatusPage(t, s, edit, 2); err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	got, err = s.GetStatusPage(ctx, tenantA, "sp-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Title != "Renamed" || got.Groups == nil || len(got.Groups) != 0 || !got.Published || got.Revision != 3 ||
+		got.CreatedMs != 1000 || got.UpdatedMs != 3000 {
+		t.Errorf("replaced page = %+v, want the new document, published kept, revision 3", got)
+	}
+	if err := putStatusPage(t, s, edit, 1); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("replace at stale revision error = %v, want ErrConflict", err)
+	}
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-missing", "status-missing"), 5); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("replace of a missing page error = %v, want ErrNotFound", err)
+	}
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-1", "status-one"), 0); err == nil {
+		t.Error("create over an existing page ID succeeded")
+	}
+
+	// Publishing keeps the document and advances the revision.
+	if err := publishStatusPage(t, s, tenantA, "sp-1", false, 1); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("unpublish at stale revision error = %v, want ErrConflict", err)
+	}
+	if err := publishStatusPage(t, s, tenantA, "sp-1", false, 3); err != nil {
+		t.Fatalf("unpublish: %v", err)
+	}
+	got, err = s.GetStatusPage(ctx, tenantA, "sp-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Published || got.Revision != 4 || got.Title != "Renamed" || got.UpdatedMs != 2000 {
+		t.Errorf("unpublished page = %+v, want unpublished, revision 4, document kept", got)
+	}
+	if err := publishStatusPage(t, s, tenantA, "sp-missing", true, 0); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("publish of a missing page error = %v, want ErrNotFound", err)
+	}
+
+	if err := deleteStatusPage(t, s, tenantA, "sp-1"); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := s.GetStatusPage(ctx, tenantA, "sp-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetStatusPage after delete error = %v, want ErrNotFound", err)
+	}
+	if err := deleteStatusPage(t, s, tenantA, "sp-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("second delete error = %v, want ErrNotFound", err)
+	}
+}
+
+func testStatusPageSlugs(t *testing.T, s store.State) {
+	ctx := context.Background()
+	seedTenants(t, s, tenantA, tenantB)
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-z", "zeta-status"), 0); err != nil {
+		t.Fatal(err)
+	}
+	alpha := newStatusPage(tenantA, "sp-a", "alpha-status")
+	alpha.Title = "Alpha"
+	if err := putStatusPage(t, s, alpha, 0); err != nil {
+		t.Fatal(err)
+	}
+	// The title orders the list, not the ID.
+	list, err := s.ListStatusPages(ctx, tenantA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 2 || list[0].ID != "sp-a" || list[1].ID != "sp-z" {
+		t.Errorf("ListStatusPages = %+v, want sp-a (title Alpha) before sp-z", list)
+	}
+
+	// The slug lookup finds the page of any tenant, so a public request needs no tenant.
+	got, err := s.GetStatusPageBySlug(ctx, "alpha-status")
+	if err != nil || got.TenantID != tenantA || got.ID != "sp-a" {
+		t.Errorf("GetStatusPageBySlug = %+v, %v", got, err)
+	}
+	if _, err := s.GetStatusPageBySlug(ctx, "unknown-status"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetStatusPageBySlug of an unknown slug error = %v, want ErrNotFound", err)
+	}
+
+	// Slugs are unique across tenants, and a conflict is reported as such.
+	if err := putStatusPage(t, s, newStatusPage(tenantB, "sp-b", "alpha-status"), 0); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("slug of another tenant error = %v, want ErrConflict", err)
+	}
+	// A page keeps its own slug on replacement, but may not take another one.
+	taken := newStatusPage(tenantA, "sp-z", "alpha-status")
+	if err := putStatusPage(t, s, taken, 1); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("replacement with a taken slug error = %v, want ErrConflict", err)
+	}
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-z", "zeta-status"), 1); err != nil {
+		t.Errorf("replacement with its own slug: %v", err)
+	}
+}
+
+func testStatusPageTenantIsolation(t *testing.T, s store.State) {
+	ctx := context.Background()
+	seedTenants(t, s, tenantA, tenantB)
+	if err := putStatusPage(t, s, newStatusPage(tenantA, "sp-a", "tenant-a-status"), 0); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := s.GetStatusPage(ctx, tenantB, "sp-a"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetStatusPage across tenants error = %v, want ErrNotFound", err)
+	}
+	if list, err := s.ListStatusPages(ctx, tenantB); err != nil || len(list) != 0 {
+		t.Errorf("ListStatusPages for other tenant = %d pages, %v", len(list), err)
+	}
+	if err := publishStatusPage(t, s, tenantB, "sp-a", true, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("publish across tenants error = %v, want ErrNotFound", err)
+	}
+	if err := deleteStatusPage(t, s, tenantB, "sp-a"); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf(errFmtDeleteAcrossTenants, err)
+	}
+	hijack := newStatusPage(tenantB, "sp-a", "tenant-b-status")
+	hijack.Title = "hijacked"
+	if err := putStatusPage(t, s, hijack, 1); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf(errFmtUpdateAcrossTenants, err)
+	}
+	got, err := s.GetStatusPage(ctx, tenantA, "sp-a")
+	if err != nil || got.Title != "Status sp-a" || got.Revision != 1 || got.Published {
+		t.Errorf("owner's page changed by other tenant: %+v, %v", got, err)
 	}
 }
 

@@ -106,6 +106,10 @@ func (h *Handlers) apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyRes
 				// (organization bound, ID of a deleted tenant, not suspended).
 				return res, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: ce.Message}
 			}
+			if cmd.GetPutStatusPage() != nil && strings.Contains(ce.Message, "slug") {
+				// The slug may belong to another tenant, which the message does not say.
+				return res, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: "this address is already in use"}
+			}
 			if cmd.GetBatch() != nil {
 				// The FSM names the operation and monitor (ADR 0031, section 3).
 				return res, &Problem{Status: http.StatusConflict, Title: "Conflict",

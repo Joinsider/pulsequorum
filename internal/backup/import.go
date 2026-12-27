@@ -194,6 +194,8 @@ func decodeRecord(rec Record) (any, error) {
 		return Decode[MonitorChannel](rec)
 	case TypeMaintenanceWindow:
 		return Decode[MaintenanceWindow](rec)
+	case TypeStatusPage:
+		return Decode[StatusPage](rec)
 	case TypeAPIToken:
 		return Decode[APIToken](rec)
 	case TypeIncident:

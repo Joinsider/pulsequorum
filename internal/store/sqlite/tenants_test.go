@@ -58,7 +58,7 @@ func countWhere(t *testing.T, db *sql.DB, table, column string, value any) int {
 var stateTenantTables = []string{
 	"alert_outbox", "api_tokens", "audit_log", "incidents", "join_tokens", "maintenance_windows", "monitor_channels",
 	"monitor_states", "monitor_status_history", "monitor_tags", "monitors", "notification_channels",
-	"probe_alerts", "push_monitors", "refresh_sessions", "unconfirmed_alerts", "users",
+	"probe_alerts", "push_monitors", "refresh_sessions", "status_pages", "unconfirmed_alerts", "users",
 }
 
 // populateStateTenant writes one row of every kind of tenant data with the
@@ -102,6 +102,11 @@ func populateStateTenant(t *testing.T, s *StateStore, tid string, auditIndex uin
 		if err := tx.PutMaintenanceWindow(ctx, store.MaintenanceWindow{TenantID: tid, ID: "win" + x, Name: "win" + x,
 			Schedule: store.MaintenanceSchedule{Kind: store.ScheduleOnce, StartsMs: 1, EndsMs: 2}, Active: true,
 			CreatedMs: 1, UpdatedMs: 1}, 0); err != nil {
+			return err
+		}
+		if err := tx.PutStatusPage(ctx, store.StatusPage{TenantID: tid, ID: "sp" + x, Slug: "sp" + x, Title: "sp" + x,
+			Language: "en", Timezone: "UTC", CreatedMs: 1, UpdatedMs: 1,
+			Groups: []store.StatusPageGroup{{Name: "group", Entries: []store.StatusPageEntry{{MonitorID: "mon" + x, Name: "entry"}}}}}, 0); err != nil {
 			return err
 		}
 		if err := tx.PutUser(ctx, store.User{TenantID: tid, ID: "usr" + x, Username: "user" + x, PasswordHash: "hash",

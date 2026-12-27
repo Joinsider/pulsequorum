@@ -85,6 +85,12 @@ export const routes: Routes = [
           import('./features/maintenance/maintenance.routes').then((m) => m.routes),
       },
       {
+        path: 'status-pages',
+        providers: [provideTranslocoScope('statusPages')],
+        loadChildren: () =>
+          import('./features/status-pages/status-pages.routes').then((m) => m.routes),
+      },
+      {
         path: 'account',
         providers: [provideTranslocoScope('account')],
         loadChildren: () => import('./features/account/account.routes').then((m) => m.routes),

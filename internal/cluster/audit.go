@@ -72,6 +72,10 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	// Every certificate the cluster hands out is worth an entry: it is what a
 	// compromised CA or voter would be traced by.
 	reflect.TypeFor[*pb.Command_RecordIssuedCertificate](): auditAlways,
+	// Status pages are public once published, so every change is recorded.
+	reflect.TypeFor[*pb.Command_PutStatusPage]():          auditAlways,
+	reflect.TypeFor[*pb.Command_SetStatusPagePublished](): auditAlways,
+	reflect.TypeFor[*pb.Command_DeleteStatusPage]():       auditAlways,
 
 	// Operational commands: state, alert delivery, sessions, health, history,
 	// system alerts, checkpoints and the pruning itself.
@@ -303,6 +307,21 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return []auditRecord{systemRecord("cluster_ca.remove", "cluster_ca", p.RemoveClusterCa.GetFingerprint())}
 	case *pb.Command_RecordIssuedCertificate:
 		return []auditRecord{systemRecord("certificate.issue", "certificate", p.RecordIssuedCertificate.GetSerial())}
+
+	case *pb.Command_PutStatusPage:
+		action := "status_page.update"
+		if p.PutStatusPage.GetExpectedRevision() == 0 {
+			action = "status_page.create"
+		}
+		return []auditRecord{{tenantID: tenantID, action: action, objectKind: "status_page", objectID: p.PutStatusPage.GetId()}}
+	case *pb.Command_SetStatusPagePublished:
+		action := "status_page.unpublish"
+		if p.SetStatusPagePublished.GetPublished() {
+			action = "status_page.publish"
+		}
+		return []auditRecord{{tenantID: tenantID, action: action, objectKind: "status_page", objectID: p.SetStatusPagePublished.GetId()}}
+	case *pb.Command_DeleteStatusPage:
+		return []auditRecord{{tenantID: tenantID, action: "status_page.delete", objectKind: "status_page", objectID: p.DeleteStatusPage.GetId()}}
 	}
 	return nil
 }

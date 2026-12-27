@@ -132,6 +132,19 @@ type MonitorChannel struct {
 	ChannelID string `json:"channel_id"`
 }
 
+// StatusPage is one record of the status_pages table (ADR 0046). DocumentJSON
+// is the stored document: title, description, language, timezone and groups.
+type StatusPage struct {
+	TenantID     string `json:"tenant_id"`
+	ID           string `json:"id"`
+	Slug         string `json:"slug"`
+	Published    bool   `json:"published"`
+	DocumentJSON string `json:"document_json"`
+	Revision     int64  `json:"revision"`
+	CreatedMs    int64  `json:"created_ms"`
+	UpdatedMs    int64  `json:"updated_ms"`
+}
+
 // MaintenanceWindow is one record of the maintenance_windows table.
 type MaintenanceWindow struct {
 	TenantID       string `json:"tenant_id"`

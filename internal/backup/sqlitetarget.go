@@ -42,6 +42,7 @@ var typeTables = map[string]string{
 	TypePushMonitor:         "push_monitors",
 	TypeMonitorChannel:      "monitor_channels",
 	TypeMaintenanceWindow:   "maintenance_windows",
+	TypeStatusPage:          "status_pages",
 	TypeAPIToken:            "api_tokens",
 	TypeIncident:            "incidents",
 	TypeStatusHistory:       "monitor_status_history",
@@ -59,6 +60,7 @@ var restoreDeleteOrder = []string{
 	"api_tokens",
 	"audit_log",
 	"maintenance_windows",
+	"status_pages",
 	"notification_channels",
 	"monitors",
 	"users",
@@ -89,6 +91,8 @@ var restoreColumns = map[string][]string{
 	"monitor_channels": {"tenant_id", "monitor_id", "channel_id"},
 	"maintenance_windows": {"tenant_id", "id", "name", "description", "monitor_ids_json",
 		"schedule_json", "active", "revision", "created_ms", "updated_ms"},
+	"status_pages": {"tenant_id", "id", "slug", "published", "document_json", "revision",
+		"created_ms", "updated_ms"},
 	"api_tokens": {"id", "tenant_id", "scope", "name", "role", "secret_hash", "created_ms",
 		"expires_ms", "created_by_kind", "created_by_id", "created_by_name"},
 	"incidents": {"tenant_id", "id", "monitor_id", "started_ms", "resolved_ms", "cause",
@@ -227,6 +231,13 @@ func (t *SQLiteTarget) Put(ctx context.Context, typ string, rec any) error {
 		}
 		return t.written(typ, t.insert(ctx, "maintenance_windows", v.TenantID, v.ID, v.Name,
 			v.Description, v.MonitorIDsJSON, v.ScheduleJSON, v.Active, v.Revision, v.CreatedMs, v.UpdatedMs))
+	case TypeStatusPage:
+		v, err := recordAs[StatusPage](typ, rec)
+		if err != nil {
+			return err
+		}
+		return t.written(typ, t.insert(ctx, "status_pages", v.TenantID, v.ID, v.Slug, v.Published,
+			v.DocumentJSON, v.Revision, v.CreatedMs, v.UpdatedMs))
 	case TypeAPIToken:
 		v, err := recordAs[APIToken](typ, rec)
 		if err != nil {

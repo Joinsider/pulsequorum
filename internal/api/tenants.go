@@ -640,6 +640,9 @@ func exceededLimits(eff tenant.Limits, u store.TenantUsage) []gen.LimitExcess {
 	if eff.MaxChannels != nil && u.Channels > *eff.MaxChannels {
 		out = append(out, gen.LimitExcess{Limit: gen.MaxChannels, Allowed: *eff.MaxChannels, Actual: u.Channels})
 	}
+	if eff.MaxStatusPages != nil && u.StatusPages > *eff.MaxStatusPages {
+		out = append(out, gen.LimitExcess{Limit: gen.MaxStatusPages, Allowed: *eff.MaxStatusPages, Actual: u.StatusPages})
+	}
 	if eff.MaxPrivateProbes != nil && u.PrivateProbes > *eff.MaxPrivateProbes {
 		out = append(out, gen.LimitExcess{Limit: gen.MaxPrivateProbes, Allowed: *eff.MaxPrivateProbes, Actual: u.PrivateProbes})
 	}
@@ -705,7 +708,7 @@ func apiLimits(l tenant.Limits) gen.Limits {
 
 func apiUsage(u store.TenantUsage) gen.TenantUsage {
 	pp := u.PrivateProbes
-	out := gen.TenantUsage{Monitors: u.Monitors, Channels: u.Channels, PrivateProbes: &pp}
+	out := gen.TenantUsage{Monitors: u.Monitors, Channels: u.Channels, PrivateProbes: &pp, StatusPages: &u.StatusPages}
 	if u.MinIntervalSeconds > 0 {
 		m := u.MinIntervalSeconds
 		out.MinIntervalSeconds = &m

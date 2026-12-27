@@ -1,0 +1,88 @@
+{
+  "title": "Statusseiten",
+  "new": "Neue Statusseite",
+  "list": {
+    "label": "Statusseiten",
+    "published": "Veröffentlicht",
+    "draft": "Entwurf",
+    "address": "Öffentliche Adresse",
+    "entries": "Einträge",
+    "entryCount": "{{ count }} in den Gruppen",
+    "openNamed": "Öffentliche Seite von {{ name }} öffnen (neuer Tab)",
+    "editNamed": "{{ name }} bearbeiten",
+    "publishNamed": "{{ name }} veröffentlichen",
+    "unpublishNamed": "Veröffentlichung von {{ name }} zurückziehen",
+    "deleteNamed": "{{ name }} löschen"
+  },
+  "empty": {
+    "title": "Noch keine Statusseite",
+    "text": "Eine Statusseite zeigt Besucherinnen und Besuchern ohne Anmeldung, wie es ausgewählten Monitoren geht: Zustand, Uptime, Vorfälle und Verlauf. Du legst Gruppen an, fügst Monitore hinzu und vergibst einen öffentlichen Namen. Veröffentlicht wird die Seite erst, wenn du sie freigibst."
+  },
+  "publish": {
+    "title": "{{ name }} veröffentlichen?",
+    "message": "Jeder mit der Adresse kann die Seite {{ name }} ohne Anmeldung sehen. Dazu gehören die Namen der Einträge, ihr Zustand, die Uptime und die Vorfälle. Editoren können die veröffentlichte Seite danach ändern. Die Änderungen sind innerhalb von 30 Sekunden öffentlich.",
+    "confirm": "Veröffentlichen"
+  },
+  "unpublish": {
+    "title": "{{ name }} zurückziehen?",
+    "message": "Die Seite {{ name }} ist danach nicht mehr öffentlich erreichbar. Sie bleibt als Entwurf erhalten und lässt sich wieder veröffentlichen.",
+    "confirm": "Zurückziehen"
+  },
+  "delete": {
+    "title": "{{ name }} löschen?",
+    "message": "Die Seite {{ name }} wird mit allen Gruppen und Einträgen gelöscht. Die öffentliche Adresse liefert danach nichts mehr aus. Das lässt sich nicht rückgängig machen."
+  },
+  "errors": {
+    "action": "Die Aktion konnte nicht ausgeführt werden. Bitte versuch es erneut.",
+    "load": "Die Statusseiten konnten nicht geladen werden.",
+    "loadOne": "Die Statusseite konnte nicht geladen werden.",
+    "validation": "Bitte prüf die markierten Felder.",
+    "forbidden": "Deine Rolle erlaubt diese Änderung nicht.",
+    "slugTaken": "Diese Adresse ist schon vergeben. Wähl eine andere.",
+    "required": "Pflichtfeld.",
+    "tooLong": "Zu lang.",
+    "slugLength": "Die Adresse muss 3 bis 63 Zeichen lang sein.",
+    "slugPattern": "Nur Kleinbuchstaben, Ziffern und Bindestriche, nicht am Anfang oder Ende.",
+    "timezone": "Wähl eine gültige Zeitzone.",
+    "groups": "Es sind höchstens 20 Gruppen erlaubt.",
+    "entries": "Es sind höchstens 100 Einträge in allen Gruppen zusammen erlaubt."
+  },
+  "editor": {
+    "newTitle": "Neue Statusseite",
+    "editTitle": "Statusseite bearbeiten",
+    "general": "Allgemein",
+    "pageTitle": "Titel",
+    "slug": "Adresse (Slug)",
+    "slugHint": "Letzter Teil der Adresse /status/… Nur a bis z, 0 bis 9 und Bindestriche.",
+    "description": "Beschreibung",
+    "language": "Sprache",
+    "languageDe": "Deutsch",
+    "languageEn": "Englisch",
+    "zone": "Zeitzone",
+    "zoneHint": "Zeiten und Tagesbalken gelten in dieser Zeitzone.",
+    "publishedNote": "Die Seite ist veröffentlicht. Änderungen sind innerhalb von 30 Sekunden öffentlich.",
+    "groups": "Gruppen und Einträge",
+    "counts": "Einträge insgesamt: {{ entries }} von {{ max }}",
+    "noGroups": "Noch keine Gruppe. Gruppen fassen Monitore zusammen, zum Beispiel Web oder Datenbanken.",
+    "groupName": "Gruppenname",
+    "groupNumber": "Gruppe {{ number }}",
+    "moveGroupUp": "Gruppe {{ name }} nach oben verschieben",
+    "moveGroupDown": "Gruppe {{ name }} nach unten verschieben",
+    "removeGroup": "Gruppe {{ name }} entfernen",
+    "addGroup": "Gruppe hinzufügen",
+    "entries": "Einträge",
+    "monitor": "Monitor",
+    "unknownMonitor": "Unbekannter Monitor",
+    "entryName": "Öffentlicher Name",
+    "entryNameHint": "Dieser Name wird öffentlich sichtbar. Ersetze interne Namen.",
+    "moveEntryUp": "Eintrag {{ name }} nach oben verschieben",
+    "moveEntryDown": "Eintrag {{ name }} nach unten verschieben",
+    "removeEntry": "Eintrag {{ name }} entfernen",
+    "noEntries": "Noch kein Eintrag in dieser Gruppe.",
+    "searchMonitors": "Monitor suchen",
+    "searchHint": "Tippe einen Teil des Namens, dann einen Treffer wählen.",
+    "noMonitorMatch": "Kein Monitor passt zur Suche.",
+    "addToGroup": "{{ monitor }} zu {{ group }} hinzufügen",
+    "save": "Speichern"
+  }
+}

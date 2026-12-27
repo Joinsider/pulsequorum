@@ -88,10 +88,13 @@ der ersten Gruppe. Ganz ohne Skripte ist strenger als alle geprüften Seiten. Re
 Skript dazukommen, ohne die Entscheidung umzuwerfen.
 
 1. **Modell.** Eine Statusseite gehört einem Mandanten und hat Slug, Titel, Beschreibung, Sprache (`de`, `en`),
-   Veröffentlicht ja/nein und geordnete Gruppen. Jede Gruppe enthält Einträge mit Monitor-ID und öffentlichem Namen.
-2. **Slug** ist clusterweit eindeutig, 3 bis 63 Zeichen aus `a-z`, `0-9` und `-`. Eine unveröffentlichte, unbekannte oder
+   Zeitzone (IANA-Name, z. B. `Europe/Berlin`), Veröffentlicht ja/nein und geordnete Gruppen. Jede Gruppe enthält
+   Einträge mit Monitor-ID und öffentlichem Namen. Höchstens 20 Gruppen und 100 Einträge je Seite.
+2. **Slug** ist clusterweit eindeutig, 3 bis 63 Zeichen aus `a-z`, `0-9` und `-`, ohne `-` am Anfang
+   oder Ende. Eine unveröffentlichte, unbekannte oder
    zu einem gesperrten Mandanten gehörende Seite liefert dieselbe 404-Antwort.
-3. **Öffentliche Angaben je Eintrag:** Name, Zustand, Uptime für 24 h, 7 und 30 Tage und ein Balken je Tag für 90 Tage.
+3. **Öffentliche Angaben je Eintrag:** Name, Zustand und dessen Beginn, Uptime für 24 h, 7 und 30 Tage und ein Balken je
+   Tag für 90 Tage. Ein Tag ist ein Kalendertag in der Zeitzone der Seite, gebildet aus den Stundenwerten.
    Der Zustand wird auf `betriebsbereit`, `eingeschränkt`, `ausgefallen`, `Wartung` und `unbekannt` abgebildet. PENDING
    erscheint als betriebsbereit, weil der Ausfall noch nicht bestätigt ist. Nie öffentlich sind Ziel, Typ,
    Fehlermeldung, Fehlerklasse, Node-Namen, Monitor-ID und Mandant.
@@ -125,6 +128,21 @@ schlechter aus als eine Seite mit JavaScript. Daraus folgt:
   veröffentlicht.
 - **F4:** Sollen Incidents automatisch erscheinen (Vorschlag) oder erst nach Freigabe durch den Mandanten?
 
+### Freigegebener Entwurf (2026-12-26)
+
+Der Projektinhaber hat den Entwurf der Seite freigegeben. Damit ist der Prüfpunkt erfüllt, und 2B gilt.
+
+- **Aufbau.** Oben steht der Gesamtzustand auf einer Fläche in der Farbe des schlechtesten Zustands, darunter die
+  aktuell betroffenen Einträge mit Beginn und Dauer. Es folgen die Gruppen mit Tagesbalken und Uptime, die Legende und
+  die behobenen Incidents (14 Tage offen, ältere zugeklappt). Gestörte Tage sind höher als ungestörte, damit die Farbe
+  nicht das einzige Merkmal ist.
+- **Zeitzone.** Ohne Skript kennt der Server die Zeitzone des Besuchers nicht. Deshalb hat jede Seite eine eigene; alle
+  Uhrzeiten nennen sie.
+- **Hingenommen.** Beim Neuladen springen auf- und zugeklappte Bereiche in den Ausgangszustand. Der Wert eines einzelnen
+  Tages erscheint nur beim Überfahren mit der Maus. Auf schmalen Bildschirmen sind 45 statt 90 Tage zu sehen.
+- **API-Tokens** dürfen Statusseiten nicht verwalten. Was öffentlich wird, entscheidet ein angemeldeter Mensch.
+- **CSS.** Es steht in der Seite selbst und ist in der CSP über seinen Hash erlaubt. So bleibt es bei einer Antwort.
+
 ## Konsequenzen
 
 - Positiv: Kunden des Mandanten sehen den Zustand ohne Konto. Die Trennung von internen und öffentlichen Daten steht im
@@ -141,3 +159,4 @@ schlechter aus als eine Seite mit JavaScript. Daraus folgt:
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
 | 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen, 2B mit den genannten Bedingungen |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; Entwurf der Seite freigegeben, Feld „Zeitzone“ ergänzt |

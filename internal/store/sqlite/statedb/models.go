@@ -288,6 +288,17 @@ type SigningKey struct {
 	RetiredMs     int64
 }
 
+type StatusPage struct {
+	TenantID     string
+	ID           string
+	Slug         string
+	Published    int64
+	DocumentJson string
+	Revision     int64
+	CreatedMs    int64
+	UpdatedMs    int64
+}
+
 type SystemAlert struct {
 	Kind        string
 	Subject     string

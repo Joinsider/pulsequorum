@@ -130,3 +130,105 @@ test('German labels and the dark theme are applied', async () => {
   await themeToggle.click(); // light -> dark
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 });
+
+const PAGE_TITLE = 'E2E Public Status';
+const PAGE_SLUG = 'e2e-public-status';
+/** The public name must differ from the internal monitor name, which must stay private. */
+const PUBLIC_ENTRY_NAME = 'E2E public API';
+
+/** Pages of the tenant card in the status page list, found by the title. */
+const statusPageCard = (title: string) =>
+  page.locator('li.card').filter({
+    has: page.getByRole('heading', { name: title, exact: true }),
+  });
+
+test('the UI switches back to English for the status page steps', async () => {
+  await page.getByRole('button', { name: /^(Language|Sprache)$/ }).click();
+  await page.getByRole('menuitem', { name: 'English' }).click();
+  await expect(navLink('Status pages')).toBeVisible();
+});
+
+test('a new status page is a draft and its address answers 404', async ({ request }) => {
+  await navLink('Status pages').click();
+  await expect(page).toHaveURL(/\/status-pages$/);
+  await page.getByRole('link', { name: 'New status page', exact: true }).first().click();
+  await expect(page).toHaveURL(/\/status-pages\/new$/);
+
+  await page.getByLabel('Title', { exact: true }).fill(PAGE_TITLE);
+  await page.getByLabel('Address (slug)', { exact: true }).fill(PAGE_SLUG);
+  await page.getByRole('button', { name: 'Add group', exact: true }).click();
+  await page.getByLabel('Group name', { exact: true }).fill('Core');
+  await page.getByLabel('Search monitors', { exact: true }).fill(MONITOR_NAME);
+  await page.getByRole('button', { name: `Add ${MONITOR_NAME} to Core`, exact: true }).click();
+  await page.getByLabel('Public name', { exact: true }).fill(PUBLIC_ENTRY_NAME);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+
+  await expect(page).toHaveURL(/\/status-pages$/);
+  const card = statusPageCard(PAGE_TITLE);
+  await expect(card).toBeVisible();
+  await expect(card.getByText('Draft', { exact: true })).toBeVisible();
+
+  const draft = await request.get(`/status/${PAGE_SLUG}`);
+  expect(draft.status()).toBe(404);
+});
+
+test('publishing through the list with the confirm dialog makes the page public', async () => {
+  const card = statusPageCard(PAGE_TITLE);
+  await card.getByRole('button', { name: `Publish ${PAGE_TITLE}`, exact: true }).click();
+  const dialog = page.getByRole('alertdialog');
+  await expect(dialog).toContainText(`Publish ${PAGE_TITLE}?`);
+  await dialog.getByRole('button', { name: 'Publish', exact: true }).click();
+
+  await expect(card.getByText('Published', { exact: true })).toBeVisible();
+  await expect(
+    card.getByRole('button', { name: `Withdraw publication of ${PAGE_TITLE}`, exact: true }),
+  ).toBeVisible();
+});
+
+test('the public page without a login shows the public name and no internal data', async ({
+  browser,
+  request,
+}) => {
+  const visitor = await browser.newContext();
+  try {
+    const visitorPage = await visitor.newPage();
+    const problems: string[] = [];
+    visitorPage.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        problems.push(msg.text());
+      }
+    });
+    visitorPage.on('pageerror', (err) => problems.push(err.message));
+
+    const response = await visitorPage.goto(`/status/${PAGE_SLUG}`);
+    expect(response?.status()).toBe(200);
+    await expect(visitorPage).toHaveTitle(new RegExp(`\\| ${PAGE_TITLE}$`));
+    await expect(visitorPage.locator('p.site')).toHaveText(PAGE_TITLE);
+    await expect(visitorPage.locator('li.entry h3')).toHaveText(PUBLIC_ENTRY_NAME);
+
+    const rendered = await visitorPage.content();
+    const raw = await (await request.get(`/status/${PAGE_SLUG}`)).text();
+    for (const html of [rendered, raw]) {
+      expect(html).not.toContain(MONITOR_NAME);
+      expect(html).not.toContain(TARGET_URL);
+    }
+    expect(problems).toEqual([]);
+  } finally {
+    await visitor.close();
+  }
+});
+
+test('withdrawing the publication makes the address answer 404 at once', async ({ request }) => {
+  await navLink('Status pages').click();
+  await expect(page).toHaveURL(/\/status-pages$/);
+  const card = statusPageCard(PAGE_TITLE);
+  await card
+    .getByRole('button', { name: `Withdraw publication of ${PAGE_TITLE}`, exact: true })
+    .click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: 'Withdraw', exact: true }).click();
+
+  await expect(card.getByText('Draft', { exact: true })).toBeVisible();
+  const withdrawn = await request.get(`/status/${PAGE_SLUG}`);
+  expect(withdrawn.status()).toBe(404);
+});
