@@ -424,6 +424,47 @@ Trigger: `push: tags: ['v*']` for real releases; `workflow_dispatch` only as a t
 6. After switching to public: enable secret scanning and push protection, private vulnerability reporting, Dependabot
    alerts and security updates; set GHCR packages `pulsequorum` to public.
 
+## Change of 2026-12-27: Release Tags Signed with SSH or GPG (Proposed)
+
+Requested in chat by the project owner. This change **extends** the section "Signed tag: locally by the project owner".
+Everything else applies unchanged.
+
+**Reason**
+
+- The project owner now signs with a GPG key on a hardware security key. `v0.0.7` was signed with it and failed in
+  `verify-tag`, because only SSH keys from `.github/allowed_signers` are trusted there.
+- `make release` did not notice this before the push. `git verify-tag` accepts any OpenPGP key from the local keyring, so
+  the local check was weaker than the one in CI.
+
+**Decision**
+
+- A release tag is valid with an SSH **or** an OpenPGP signature. Both signature types are supported permanently.
+- There are two trust anchors, and a key counts only if it is in one of them:
+  - `.github/allowed_signers`: SSH keys (unchanged)
+  - `.github/release_signers.asc`: ASCII-armored OpenPGP public keys. First entry: primary key fingerprint
+    `E42247A2843876CE13D3D88C9F1E8C58602F404E`
+- Verification uses a fresh, temporary `GNUPGHOME` that contains only the keys from `.github/release_signers.asc`. The
+  user's keyring has no influence. An expired or revoked key fails.
+- The workflow and `make release` use the same script, so that both checks cannot drift apart. The workflow takes the
+  script **and** both trust anchors from `origin/master`, not from the tagged commit.
+- No key is downloaded during verification, neither from a keyserver nor from the GitHub account. Otherwise a compromised
+  account could add a release key without a pull request.
+- A key change still happens only via a signed PR. Old keys stay in the files unless they are compromised.
+
+**Consequences**
+
+- The hardware key requires a physical confirmation for every release tag, and its private key cannot be copied.
+- As long as the SSH key stays trusted, it remains a second, weaker way to sign a release: it is a file on the owner's
+  machine. Removing it later is possible, but then the tags up to `v0.0.6` can only be verified with an older version
+  of the file.
+- The public key contains the owner's name and email address. Both are already public through the GitHub account and the
+  tag metadata.
+- A failed tag may be deleted by the repository administrator and created again only if the workflow stopped before
+  `goreleaser`, so that neither images nor a release exist. In all other cases the next patch version is used.
+
+**Implementation:** by the main agent (security-relevant), with tests for: SSH key trusted, OpenPGP key trusted, unknown SSH
+key, unknown OpenPGP key that is in the user's keyring, unsigned tag. `docs/operations/release.md` is updated.
+
 ## Approval
 
 | Date       | Status   | By     | Note |
@@ -431,3 +472,4 @@ Trigger: `push: tags: ['v*']` for real releases; `workflow_dispatch` only as a t
 | 2026-11-19 | Proposed | Claude |           |
 | 2026-11-20 | Accepted | Project owner | in chat; brought forward before AP-5.1; F1–F6 are clarified during implementation |
 | 2026-11-20 | Accepted | Project owner | change in chat: locally signed tag, public repository (section "Change of 2026-11-20") |
+| 2026-12-27 | Proposed | Claude | change: release tags signed with SSH or GPG (section "Change of 2026-12-27") |
