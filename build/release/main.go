@@ -24,9 +24,11 @@ import (
 var requiredChecks = []string{"go", "golangci", "web", "licenses", "generate", "workflow-lint", "secrets", "build"}
 
 const (
-	releaseBranch  = "master"
-	allowedSigners = ".github/allowed_signers"
-	gitRevParse    = "rev-parse"
+	releaseBranch = "master"
+	gitRevParse   = "rev-parse"
+	// verifyScript is shared with release.yml, so that both checks stay equally strict.
+	verifyScript = ".github/scripts/verify-release-tag.sh"
+	trustDir     = ".github"
 )
 
 func main() {
@@ -89,9 +91,9 @@ func run(bump, explicit, remote string, dryRun, skipCI bool) error {
 	if err := gitRun("tag", "--sign", "--cleanup=verbatim", "--file", msg, next, sha); err != nil {
 		return fmt.Errorf("create signed tag: %w", err)
 	}
-	if err := gitRun("-c", "gpg.ssh.allowedSignersFile="+allowedSigners, "verify-tag", next); err != nil {
+	if err := verifyTag(verifyScript, next, trustDir); err != nil {
 		_ = gitRun("tag", "--delete", next)
-		return fmt.Errorf("tag signature does not match %s (tag deleted): %w", allowedSigners, err)
+		return fmt.Errorf("tag is not signed with a trusted release key (tag deleted): %w", err)
 	}
 	if !confirm(fmt.Sprintf("Push signed tag %s to %s? This starts the release workflow.", next, remote)) {
 		fmt.Printf("Not pushed. Push later with: git push %s refs/tags/%s\n", remote, next)
@@ -250,6 +252,14 @@ func git(args ...string) (string, error) {
 		return "", fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
 	}
 	return strings.TrimSpace(string(out)), nil
+}
+
+// verifyTag checks the tag signature against the trust anchors in dir (ADR 0040,
+// change of 2026-12-27): SSH or OpenPGP, independent of the user's own keyring.
+func verifyTag(script, tag, dir string) error {
+	cmd := exec.Command("bash", script, tag, dir) //nolint:gosec // G204: fixed script, argv without shell expansion
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
 }
 
 func gitRun(args ...string) error {

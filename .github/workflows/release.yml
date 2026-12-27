@@ -2,7 +2,8 @@
 #
 # A release starts when the project owner pushes a tag signed locally with
 # `make release`. This workflow never holds a signing key: it verifies the tag
-# against .github/allowed_signers on master, runs the security gates, builds a
+# against .github/allowed_signers (SSH) and .github/release_signers.asc (OpenPGP)
+# on master, runs the security gates, builds a
 # DRAFT release with GoReleaser (archives, SBOMs, multi-arch images on GHCR),
 # signs checksums and images with cosign keyless and attests build provenance.
 # Before anything is pushed, the web image is scanned with grype (ADR 0036 6B).
@@ -53,9 +54,13 @@ jobs:
           semver='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(rc|alpha|beta)\.(0|[1-9][0-9]*))?$'
           [[ "$TAG" =~ $semver ]] || { echo "::error::tag $TAG is not a release version"; exit 1; }
           [[ "$(git cat-file -t "refs/tags/$TAG")" == tag ]] || { echo "::error::$TAG is not an annotated tag"; exit 1; }
-          # Trust anchor comes from master, not from the tagged commit.
-          git show origin/master:.github/allowed_signers > "$RUNNER_TEMP/allowed_signers"
-          git -c gpg.ssh.allowedSignersFile="$RUNNER_TEMP/allowed_signers" verify-tag "refs/tags/$TAG"
+          # Script and trust anchors (SSH and OpenPGP) come from master, not from the tagged commit.
+          trust="$RUNNER_TEMP/trust"
+          mkdir "$trust"
+          for file in allowed_signers release_signers.asc scripts/verify-release-tag.sh; do
+            git show "origin/master:.github/$file" > "$trust/${file##*/}"
+          done
+          bash "$trust/verify-release-tag.sh" "$TAG" "$trust"
           sha="$(git rev-parse "refs/tags/$TAG^{commit}")"
           git merge-base --is-ancestor "$sha" origin/master || { echo "::error::$TAG does not point to a commit on master"; exit 1; }
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
