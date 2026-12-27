@@ -20,14 +20,14 @@ const (
 )
 
 // latencyWriteLimit bounds one write under latency. It is the expectation of
-// this scenario; the Pflichtenheft only asks for the failover time (NFA-REL-02).
+// this scenario; the requirements specification only asks for the failover time (NFA-REL-02).
 const latencyWriteLimit = 5 * time.Second
 
 func init() {
 	register(Scenario{
 		ID:    "latency",
 		Label: "LATENCY",
-		Title: "100 ms Latenz zwischen den Voter: Failover < 10 s, Schreiben funktioniert (NFA-REL-02)",
+		Title: "100 ms latency between the voters: failover < 10 s, writes work (NFA-REL-02)",
 		Run:   runLatency,
 	})
 }

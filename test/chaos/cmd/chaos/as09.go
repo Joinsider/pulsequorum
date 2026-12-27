@@ -37,13 +37,13 @@ func init() {
 	register(Scenario{
 		ID:    "as09",
 		Label: "AS-09",
-		Title: "Rolling Update aller Voter auf neue Minor-Version",
+		Title: "Rolling update of all voters to a new minor version",
 		Run:   runAS09,
 	})
 }
 
-// runAS09 automates AS-09 (docs/pflichtenheft.md, section 13.2, FA-CLU-12,
-// ADR 0018, docs/betrieb/cluster.md "Cluster aktualisieren"). Three voters on
+// runAS09 automates AS-09 (docs/requirements.md, section 13.2, FA-CLU-12,
+// ADR 0018, docs/operations/cluster.md "Cluster aktualisieren"). Three voters on
 // the old image run monitors; each voter is stopped and restarted from its
 // volume on the new image, followers first, the leader last.
 func runAS09(ctx context.Context, env *Env) error {

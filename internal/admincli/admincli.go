@@ -99,7 +99,7 @@ func usage(w io.Writer) {
 	for _, c := range commands() {
 		fmt.Fprintf(&b, "  %-15s %s\n", c.name, c.summary)
 	}
-	b.WriteString("\nRun \"pulsequorum admin <command> -h\" for the flags of a command.\nSee docs/betrieb/recovery.md before using recover.\n")
+	b.WriteString("\nRun \"pulsequorum admin <command> -h\" for the flags of a command.\nSee docs/operations/recovery.md before using recover.\n")
 	_, _ = io.WriteString(w, b.String())
 }
 

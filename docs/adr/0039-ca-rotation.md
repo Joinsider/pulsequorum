@@ -1,237 +1,225 @@
-# ADR 0039: CA-Rotation mit überlappendem Trust-Bundle
+# ADR 0039: CA Rotation with Overlapping Trust Bundle
 
 |                 |                                                                                                                                                  |
 |-----------------|--------------------------------------------------------------------------------------------------------------------------------------------------|
 | **Status** | Accepted |
-| **Datum**       | 2026-11-19                                                                                                                                       |
-| **Entscheider** | Projektinhaber                                                                                                                                         |
-| **Bezug**       | FA-PKI-01..06, FA-OBS-01/03/04, PF-10, PF-11, NFA-SEC-01, E9, ADR 0006, ADR 0011, ADR 0012, ADR 0018, ADR 0019, ADR 0025, AP-2.1, AP-5.1, AP-5.5 |
+| **Date**       | 2026-11-19                                                                                                                                       |
+| **Decider** | Project owner                                                                                                                                                                 |
+| **References**       | FA-PKI-01..06, FA-OBS-01/03/04, PF-10, PF-11, NFA-SEC-01, E9, ADR 0006, ADR 0011, ADR 0012, ADR 0018, ADR 0019, ADR 0025, AP-2.1, AP-5.1, AP-5.5 |
 
-## Kontext
+## Context
 
-FA-PKI-05 verlangt eine CA-Rotation mit überlappendem Trust-Bundle. Das Verfahren muss dokumentiert sein, und das
-Runbook muss getestet sein (Priorität S, P5). Die Rotation ist aus zwei Gründen nötig:
+FA-PKI-05 requires a CA rotation with an overlapping trust bundle. The procedure must be documented, and the
+runbook must be tested (priority S, P5). Rotation is necessary for two reasons:
 
-- **Regulär:** Die Cluster-CA läuft 10 Jahre (`pki.CAValidity`). Ein Schlüssel soll nicht unbegrenzt leben. Vor dem
-  Ablauf muss eine neue CA bereitstehen, sonst fällt jede mTLS-Verbindung aus.
-- **Kompromittierung:** Der CA-Schlüssel ist abgeflossen, z.B. aus einem Backup oder Export zusammen mit dem KEK. Dann
-  muss die alte CA so schnell wie möglich das Vertrauen verlieren.
+- **Regular:** The cluster CA runs for 10 years (`pki.CAValidity`). A key should not live indefinitely. Before
+  expiry a new CA must be ready, otherwise every mTLS connection fails.
+- **Compromise:** The CA key has leaked, e.g. from a backup or export together with the KEK. Then the old
+  CA must lose trust as quickly as possible.
 
-**Stand im Code (AP-2.1/2.2):**
+**Current state in the code (AP-2.1/2.2):**
 
 - `internal/pki`:
-    - ECDSA-P-256-CA mit `MaxPathLenZero`. Sie signiert Blattzertifikate direkt, ohne Zwischen-CA.
-    - Blätter laufen 90 Tage, `NotBefore` −5 min, Erneuerung bei 2/3 der Laufzeit. `NotAfter` wird auf das `NotAfter`
-      der CA gekappt.
-    - Die Identität steht als URI-SAN im Blatt: `uc://<cluster>/<rolle>/<node>[?tenant=]`.
-- **Fingerprint:** `pki.Fingerprint` ist der SHA-256 über die SPKI. Er überlebt ein Neusignieren mit demselben
-  Schlüssel.
+    - ECDSA P-256 CA with `MaxPathLenZero`. It signs leaf certificates directly, without an intermediate CA.
+    - Leaves run for 90 days, `NotBefore` −5 min, renewal at 2/3 of the lifetime. `NotAfter` is capped at the `NotAfter`
+      of the CA.
+    - The identity is stored as a URI SAN in the leaf: `uc://<cluster>/<role>/<node>[?tenant=]`.
+- **Fingerprint:** `pki.Fingerprint` is the SHA-256 over the SPKI. It survives re-signing with the same
+  key.
 - **`pki.Verifier`:**
-    - Liest `Roots()` bei jedem Handshake neu und baut daraus einen Pool. Zwischenzertifikate gibt es nicht.
-    - Prüft Kette, Verwendung, Sperrliste (Serien und Nodes), Cluster-ID und Rolle in `VerifyConnection`.
-    - TLS 1.3, Session-Tickets aus.
-    - `ServerConfig`/`ClientConfig` liefern das eigene Zertifikat über `GetCertificate`/`GetClientCertificate` aus einem
+    - Reads `Roots()` anew on every handshake and builds a pool from it. Intermediate certificates do not exist.
+    - Checks chain, usage, revocation list (serials and nodes), cluster ID and role in `VerifyConnection`.
+    - TLS 1.3, session tickets off.
+    - `ServerConfig`/`ClientConfig` deliver the own certificate via `GetCertificate`/`GetClientCertificate` from an
       `atomic.Pointer` (`pki.Holder`).
-    - **Hot-Reload ist für Blatt und Trust-Bundle also schon da.** Er wirkt auf neue Handshakes. Bestehende Verbindungen
-      leben bis `MaxConnectionAge` (1 h: Raft über `agedConn`, gRPC über `keepalive.ServerParameters` mit 30 s Grace).
-- **Raft-Zustand:**
-    - `cluster_ca(fingerprint, cluster_id, cert_der, key_enc, created_ms)`. Der Schlüssel ist nach ADR 0011
-      verschlüsselt, AAD `cluster_ca/<fp>/key`.
-    - `applyPutClusterCA` lehnt eine zweite CA mit `conflict` ab („Replacing the CA is rotation, which comes with P5“).
+    - **Hot reload for leaf and trust bundle is therefore already present.** It takes effect on new handshakes. Existing connections
+      live until `MaxConnectionAge` (1 h: Raft via `agedConn`, gRPC via `keepalive.ServerParameters` with 30 s grace).
+- **Raft state:**
+    - `cluster_ca(fingerprint, cluster_id, cert_der, key_enc, created_ms)`. The key is encrypted per ADR 0011,
+      AAD `cluster_ca/<fp>/key`.
+    - `applyPutClusterCA` rejects a second CA with `conflict` ("Replacing the CA is rotation, which comes with P5").
 - **`clusterpki.Authority`:**
-    - `current()` und damit der Signierer ist die **älteste** Zeile (`ORDER BY created_ms`).
-    - `Bundle()` liefert alle Zeilen. Die Cluster-ID kommt aus der ersten.
-    - `CreateJoinToken` und `membership.Service.Join` nehmen den Fingerprint von `bundle[0]`.
-    - `Redeem` akzeptiert jeden Fingerprint aus dem Bundle.
+    - `current()`, and therefore the signer, is the **oldest** row (`ORDER BY created_ms`).
+    - `Bundle()` returns all rows. The cluster ID comes from the first one.
+    - `CreateJoinToken` and `membership.Service.Join` take the fingerprint of `bundle[0]`.
+    - `Redeem` accepts every fingerprint from the bundle.
 - **Join:**
-    - `pki.JoinClientConfig` verlangt, dass der angesprochene Voter neben seinem Blatt die CA mit dem Fingerprint des
-      Tokens schickt.
-    - Das Blatt muss **direkt von dieser CA** signiert sein.
+    - `pki.JoinClientConfig` requires that the addressed voter sends, alongside its leaf, the CA with the fingerprint of the
+      token.
+    - The leaf must be signed **directly by this CA**.
 - **`NodeCert`:**
-    - Speichert `leaf + ausstellende CA` in `DATA_DIR/tls/node-cert.pem`. Das gelieferte `BundleDER` speichert es
-      **nicht**.
-    - Ein Voter nimmt das Bundle aus dem Raft-Zustand. Vor dem ersten Zustand nimmt er nur die eigene ausstellende CA.
-    - Eine Probe hätte heute nur ihre ausstellende CA als Vertrauensanker.
-- **Erneuerung:**
-    - Prüfung stündlich (`renewalCheck`), ausgelöst nur durch die Laufzeit.
-    - Follower erneuern per `RenewCertificate` beim Leader. Der Leader nimmt die Identität aus dem aktuellen, per mTLS
-      geprüften Blatt.
-- **Ablaufwarnung:** `sysalert.caVerdict` bewertet nur `cas[0]` mit 30/7/1 Tagen (FA-PKI-06).
-- **Seriennummern:** Ausgestellte Serien werden nirgends erfasst. Die Roadmap führt das bei AP-2.1 als offen.
+    - Stores `leaf + issuing CA` in `DATA_DIR/tls/node-cert.pem`. It does **not** store the returned `BundleDER`.
+    - A voter takes the bundle from the Raft state. Before the first state it only takes its own issuing CA.
+    - Today a probe would have only its issuing CA as trust anchor.
+- **Renewal:**
+    - Check hourly (`renewalCheck`), triggered only by the lifetime.
+    - Followers renew via `RenewCertificate` at the leader. The leader takes the identity from the current leaf verified via mTLS.
+- **Expiry warning:** `sysalert.caVerdict` evaluates only `cas[0]` with 30/7/1 days (FA-PKI-06).
+- **Serial numbers:** Issued serials are recorded nowhere. The roadmap lists this as open under AP-2.1.
 
-**Randbedingungen:**
+**Boundary conditions:**
 
-- **Rolling Updates (ADR 0018):** Neue FSM-Befehle brauchen eine neue Befehlsstufe. Ein älteres Binary würde eine zweite
-  CA anders behandeln, nämlich mit `conflict`, und der Zustand liefe auseinander. Das Schema wird nach Expand/Contract
-  erweitert.
-- **`Apply` ist deterministisch:** Schlüssel und Zertifikate entstehen außerhalb der FSM auf dem Leader. Uhrzeiten
-  kommen nur aus `issued_at_ms`.
-- **Probes (P5, noch nicht gebaut):** Sie haben keinen Raft-Zustand, stehen hinter NAT und können lange offline sein.
-  Ihr Trust-Bundle müssen sie über den Probe-Vertrag bekommen.
-- **Join-Tokens:** Sie pinnen den CA-Fingerprint (FA-PKI-02, PF-10). Ein Token darf durch die Rotation nicht zur
-  Hintertür werden.
+- **Rolling updates (ADR 0018):** New FSM commands need a new command level. An older binary would handle a second
+  CA differently, namely with `conflict`, and the state would diverge. The schema is extended following expand/contract.
+- **`Apply` is deterministic:** Keys and certificates are created outside the FSM on the leader. Times
+  come only from `issued_at_ms`.
+- **Probes (P5, not yet built):** They have no Raft state, sit behind NAT and can be offline for long periods.
+  They must receive their trust bundle via the probe contract.
+- **Join tokens:** They pin the CA fingerprint (FA-PKI-02, PF-10). A token must not become a backdoor through the rotation.
 
-**Vergleich mit anderen Systemen (Recherche):**
+**Comparison with other systems (research):**
 
-| System               | Verfahren                                                                                                                                                                                                                                                       | Bemerkung                                                                                                                  |
+| System               | Procedure                                                                                                                                                                                                                                                       | Remark                                                                                                                  |
 |----------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------|
-| Kubernetes (manuell) | `ca.crt` als Bundle alt+neu an alle Komponenten, dann Blätter neu ausstellen, dann alte CA entfernen. Mehrere Neustarts.                                                                                                                                        | Klassisches Drei-Phasen-Bundle. Talos nennt die Phasen „accepted → issuing → remove accepted“, StarlingX `trust-both-cas`. |
-| Linkerd              | Trust-Anchor-Bundle alt+neu ausrollen, Issuer von der neuen Wurzel ausstellen, Data Plane neu starten, alte Wurzel entfernen, erneut neu starten.                                                                                                               | Bundle, kein Cross-Signing. Buoyant warnt vor zu frühem Entfernen der alten Wurzel.                                        |
-| CockroachDB          | Kombinierte `ca.crt` (neu, dann alt) an alle Nodes und Clients, danach Node- und Client-Zertifikate rotieren, dann alte CA entfernen.                                                                                                                           | Bundle. Reload per SIGHUP.                                                                                                 |
-| Consul Connect       | Neue Wurzel wird **vom alten Schlüssel cross-signiert**. Blätter der neuen Wurzel werden mit dem Cross-Zertifikat ausgeliefert, damit Proxys mit altem Bundle sie noch prüfen können. Ohne Cross-Signing nur mit `ForceWithoutCrossSigning` und kurzer Störung. | Cross-Signing lohnt, weil Proxys ihr Bundle nicht synchron bekommen.                                                       |
-| Nomad                | Alle Zertifikate müssen von derselben CA stammen. TLS-Reload per SIGHUP, neue Verbindungen nehmen die neue Konfiguration, alte behalten die bisherige.                                                                                                          | Kein eingebautes Rotationsverfahren.                                                                                       |
-| etcd                 | Trust-Datei mit alt+neu, Reload nur für neue Verbindungen sicher, sonst rollierender Neustart je Member.                                                                                                                                                        | Bundle, Phasen je Member.                                                                                                  |
+| Kubernetes (manual) | `ca.crt` as bundle old+new to all components, then reissue leaves, then remove old CA. Multiple restarts.                                                                                                                                                                                       | Classic three-phase bundle. Talos calls the phases "accepted → issuing → remove accepted", StarlingX `trust-both-cas`. |
+| Linkerd              | Roll out trust anchor bundle old+new, issue issuer from new root, restart data plane, remove old root, restart again.                                                                                                                                               | Bundle, no cross-signing. Buoyant warns against removing the old root too early.                                        |
+| CockroachDB          | Combined `ca.crt` (new, then old) to all nodes and clients, then rotate node and client certificates, then remove old CA.                                                                                                                                                           | Bundle. Reload via SIGHUP.                                                                                                 |
+| Consul Connect       | New root is **cross-signed by the old key**. Leaves of the new root are delivered with the cross certificate so that proxies with the old bundle can still verify them. Without cross-signing only with `ForceWithoutCrossSigning` and a brief disruption. | Cross-signing pays off because proxies do not get their bundle synchronously.                                                       |
+| Nomad                | All certificates must come from the same CA. TLS reload via SIGHUP; new connections take the new configuration, old ones keep the previous one.                                                                                                          | No built-in rotation procedure.                                                                                       |
+| etcd                 | Trust file with old+new; reload is safe only for new connections, otherwise rolling restart per member.                                                                                                                                                                                        | Bundle, phases per member.                                                                                                  |
 
-Gemeinsames Muster: **erst vertrauen, dann signieren, dann entfernen**. Jede Phase beginnt erst, wenn alle Teilnehmer
-die vorige übernommen haben. Cross-Signing setzen nur Systeme ein, deren Clients das Bundle nicht zuverlässig bekommen.
+Common pattern: **first trust, then sign, then remove**. Each phase begins only when all participants
+have adopted the previous one. Only systems whose clients do not reliably receive the bundle use cross-signing.
 
-**Go-Details:**
+**Go details:**
 
-- Mit `GetCertificate`, `GetClientCertificate` und `VerifyConnection` mit dynamischem Pool ist ein Neustart unnötig. Ein
-  `GetConfigForClient` ist nicht nötig.
-- `x509.Verify` erzwingt `MaxPathLen` auch für den Anker. Ein vom alten CA-Zertifikat (`MaxPathLenZero`)
-  cross-signiertes neues CA-Zertifikat wäre als Zwischenzertifikat ungültig (`TooManyIntermediates`). Cross-Signing
-  setzt also voraus, die alte CA mit Pfadlänge 1 neu zu signieren und dieses Zertifikat zuerst überall zu verteilen. Das
-  ist selbst eine Bundle-Verteilung.
+- With `GetCertificate`, `GetClientCertificate` and `VerifyConnection` with a dynamic pool, a restart is unnecessary. A
+  `GetConfigForClient` is not needed.
+- `x509.Verify` enforces `MaxPathLen` also for the anchor. A new CA certificate cross-signed by the old CA certificate (`MaxPathLenZero`)
+  would be invalid as an intermediate certificate (`TooManyIntermediates`). Cross-signing therefore presupposes re-signing the old CA with path length 1 and distributing this certificate everywhere first. That
+  is itself a bundle distribution.
 
-## Optionen
+## Options
 
-### Option A: Drei-Phasen-Bundle über Raft (trust → issue → retire), ohne Cross-Signing
+### Option A: Three-phase bundle via Raft (trust → issue → retire), without cross-signing
 
-- Eine neue CA wird als `next` in den Raft-Zustand geschrieben. Alle vertrauen ihr, sie signiert aber noch nicht. Danach
-  wird sie `active` und signiert, die alte wird `previous`. Alle Blätter werden neu ausgestellt. Zuletzt wird `previous`
-  entfernt.
-- Vorteile:
-    - Entspricht Kubernetes, Linkerd, CockroachDB und Talos.
-    - Voter bekommen das Bundle ohnehin synchron und deterministisch über Raft. Die Lücke, die Cross-Signing schließt,
-      haben wir für Voter nicht.
-    - Der Verifier bleibt ohne Zwischenzertifikate. Die Join-Pinning-Logik bleibt unverändert.
-    - Ein Rollback ist bis zum Entfernen von `previous` ein einfacher Rollentausch.
-- Nachteile:
-    - Probes brauchen einen eigenen Weg für das Bundle (Probe-Vertrag).
-    - Zwischen „aktiv“ und „alle erneuert“ gibt es ein kurzes Fenster, in dem ein Voter noch ein altes Blatt zeigt.
-      Join-Tokens zur neuen CA scheitern an diesem Voter, also muss die Token-Ausgabe kurz warten.
+- A new CA is written as `next` into the Raft state. Everyone trusts it, but it does not sign yet. Afterwards
+  it becomes `active` and signs, the old one becomes `previous`. All leaves are reissued. Finally
+  `previous` is removed.
+- Pros:
+    - Corresponds to Kubernetes, Linkerd, CockroachDB and Talos.
+    - Voters receive the bundle synchronously and deterministically via Raft in any case. The gap that cross-signing closes
+      does not exist for voters.
+    - The verifier remains without intermediate certificates. The join pinning logic remains unchanged.
+    - A rollback until `previous` is removed is a simple role swap.
+- Cons:
+    - Probes need their own path for the bundle (probe contract).
+    - Between "active" and "all renewed" there is a short window in which a voter still presents an old leaf.
+      Join tokens for the new CA fail at this voter, so token issuance must wait briefly.
 
-### Option B: Cross-Signing (Consul-Stil)
+### Option B: Cross-signing (Consul style)
 
-- Die neue CA wird zusätzlich vom alten Schlüssel signiert. Blätter der neuen CA werden mit diesem Zwischenzertifikat
-  ausgeliefert, damit Teilnehmer mit altem Bundle sie prüfen können.
-- Vorteile:
-    - Teilnehmer mit veraltetem Bundle, etwa lange offline Probes, prüfen neue Blätter trotzdem, solange die alte CA
-      gilt.
-    - Join-Tokens zur alten CA bleiben während der Rotation brauchbar.
-- Nachteile:
-    - Die alte CA hat `MaxPathLenZero`. Sie müsste zuerst mit Pfadlänge 1 neu signiert und verteilt werden, was eine
-      Bundle-Rotation vor der Rotation bedeutet.
-    - Der Verifier und `JoinClientConfig` müssen Zwischenzertifikate zulassen. Das bringt mehr Angriffsfläche in den
-      sicherheitskritischen Pfad, etwa Pfadaufbau und mehrere Ketten.
-    - Im Kompromittierungsfall ist Cross-Signing schädlich: Der kompromittierte alte Schlüssel bürgt dann für die neue
-      Kette.
-    - Nach dem Entfernen der alten CA hilft es nicht mehr. Lange offline Probes müssen trotzdem neu beitreten.
+- The new CA is additionally signed by the old key. Leaves of the new CA are delivered with this intermediate certificate
+  so that participants with the old bundle can verify them.
+- Pros:
+    - Participants with a stale bundle, such as probes that have been offline for a long time, still verify new leaves as long as the old CA
+      is valid.
+    - Join tokens for the old CA remain usable during the rotation.
+- Cons:
+    - The old CA has `MaxPathLenZero`. It would first have to be re-signed with path length 1 and distributed, which means a bundle rotation before the rotation.
+    - The verifier and `JoinClientConfig` must allow intermediate certificates. This brings more attack surface into the
+      security-critical path, e.g. path building and multiple chains.
+    - In a compromise scenario cross-signing is harmful: the compromised old key then vouches for the new chain.
+    - After removing the old CA it no longer helps. Probes that have been offline for a long time must still rejoin.
 
-### Option C: Nur Verlängerung (gleicher Schlüssel, neues CA-Zertifikat)
+### Option C: Renewal only (same key, new CA certificate)
 
-- Das CA-Zertifikat wird mit demselben Schlüssel und späterem `NotAfter` neu signiert. Fingerprint und Tokens bleiben
-  gleich.
-- Vorteile: Trivial, keine Phasen, kein Neuausstellen nötig.
-- Nachteile:
-    - Der Schlüssel wird nicht gewechselt. Gegen Kompromittierung hilft das nicht, und es erfüllt FA-PKI-05 nicht.
-    - Der Schlüssel lebt unbegrenzt.
+- The CA certificate is re-signed with the same key and a later `NotAfter`. Fingerprint and tokens remain
+  the same.
+- Pros: Trivial, no phases, no reissuing needed.
+- Cons:
+    - The key is not changed. This does not help against compromise, and it does not fulfill FA-PKI-05.
+    - The key lives indefinitely.
 
-### Option D: Re-Bootstrap (neuer Cluster, alle Nodes treten neu bei)
+### Option D: Re-bootstrap (new cluster, all nodes rejoin)
 
-- Vorteile: Kein neuer Code, sauberer Schnitt.
-- Nachteile: Ausfall, Verlust lokaler Daten auf den neu beitretenden Nodes (wie bei ADR 0019) und viel Handarbeit. Kein
-  „überlappendes Trust-Bundle“.
+- Pros: No new code, clean cut.
+- Cons: Outage, loss of local data on the newly joining nodes (as with ADR 0019) and a lot of manual work. No
+  "overlapping trust bundle".
 
-### Option E: Zweistufige Hierarchie (Offline-Root, Online-Zwischen-CA)
+### Option E: Two-level hierarchy (offline root, online intermediate CA)
 
-- Vorteile: Die Rotation der Zwischen-CA ändert keine Vertrauensanker. Der Root-Schlüssel liegt nicht im Raft-Zustand.
-- Nachteile:
-    - Der Betreiber muss einen Offline-Root verwalten, was dem Ziel des Selbsthostens ohne PKI-Wissen widerspricht.
-    - Das Modell aus ADR 0006 ändert sich: Pfadlänge, Zwischenzertifikate im Verifier, Pinning im Join-Token.
-    - Die Root-Rotation bleibt trotzdem nötig.
+- Pros: Rotating the intermediate CA changes no trust anchors. The root key is not in the Raft state.
+- Cons:
+    - The operator must manage an offline root, which contradicts the goal of self-hosting without PKI knowledge.
+    - The model from ADR 0006 changes: path length, intermediate certificates in the verifier, pinning in the join token.
+    - Root rotation remains necessary nonetheless.
 
-## Entscheidung
+## Decision
 
-**Option A.** Option D bleibt der dokumentierte letzte Ausweg, wenn ein Voter selbst kompromittiert ist (siehe 7).
-Option B wird nicht umgesetzt. Option E ist eine offene Frage für später.
+**Option A.** Option D remains the documented last resort if a voter itself is compromised (see 7).
+Option B is not implemented. Option E is an open question for later.
 
-**1. Datenmodell (Expand nach ADR 0018)**
+**1. Data model (expand per ADR 0018)**
 
-- `cluster_ca` bekommt die Spalte `state TEXT NOT NULL DEFAULT 'active'` mit den Werten `next`, `active` und `previous`.
-  Dazu kommt `activated_ms INTEGER`, nullable.
-    - Bestehende Zeilen bleiben `active`.
-    - Höchstens zwei Zeilen: genau eine `active` und höchstens eine `next` oder `previous`.
-- **Invarianten in `Apply`:**
-    - Alle Zeilen haben dieselbe `cluster_id`.
-    - Jede CA ist `IsCA`, hat `MaxPathLenZero`, P-256 und einen verschlüsselten Schlüssel.
-    - Der Fingerprint passt zum Zertifikat.
-- **Neue Tabelle `issued_certs(serial, node_id, ca_fingerprint, not_after_ms, issued_ms)`.**
-    - Der Leader erfasst damit jedes ausgestellte Blatt per Raft-Befehl, bevor er es herausgibt.
-    - Einträge werden nach `not_after_ms` bereinigt, wie die Sperrliste.
-    - Das schließt die offene AP-2.1-Folgearbeit „Serien beim Ausstellen erfassen“ und ist die Grundlage für den
-      Notfallmodus (siehe 7).
-    - Die Tabelle kommt in den FSM-Fingerprint, die Spalten von `cluster_ca` ebenfalls.
-- **Lesepfade:**
-    - `Authority.signer`, `CreateJoinToken`, `Join` und `sysalert.caVerdict` nehmen die Zeile mit `state='active'`,
-      nicht mehr `cas[0]`.
-    - `Bundle()` liefert `active` zuerst, dann die übrigen.
+- `cluster_ca` gets the column `state TEXT NOT NULL DEFAULT 'active'` with the values `next`, `active` and `previous`.
+  In addition `activated_ms INTEGER`, nullable.
+    - Existing rows remain `active`.
+    - At most two rows: exactly one `active` and at most one `next` or `previous`.
+- **Invariants in `Apply`:**
+    - All rows have the same `cluster_id`.
+    - Every CA is `IsCA`, has `MaxPathLenZero`, P-256 and an encrypted key.
+    - The fingerprint matches the certificate.
+- **New table `issued_certs(serial, node_id, ca_fingerprint, not_after_ms, issued_ms)`.**
+    - The leader thereby records every issued leaf via a Raft command before handing it out.
+    - Entries are cleaned up after `not_after_ms`, like the revocation list.
+    - This closes the open AP-2.1 follow-up work "record serials at issuance" and is the basis for the emergency mode (see 7).
+    - The table enters the FSM fingerprint, as do the columns of `cluster_ca`.
+- **Read paths:**
+    - `Authority.signer`, `CreateJoinToken`, `Join` and `sysalert.caVerdict` take the row with `state='active'`,
+      no longer `cas[0]`.
+    - `Bundle()` returns `active` first, then the others.
 
-**2. Raft-Befehle** (neue `oneof`-Payloads mit Befehlsstufe **13**; Vergabe der P5-Stufen siehe Roadmap P5)
+**2. Raft commands** (new `oneof` payloads with command level **13**; assignment of the P5 levels see roadmap P5)
 
-| Befehl                                                                   | Phase                   | Wirkung in `Apply`                                                                                                                                                                   | Ablehnung                                                                                                   |
+| Command                                                                   | Phase                   | Effect in `Apply`                                                                                                                                                                   | Rejection                                                                                                   |
 |--------------------------------------------------------------------------|-------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------|
-| `AddClusterCA{fingerprint, doc, emergency}`                              | 1 „trust“               | Legt die CA als `next` an. Ab dem Anwenden vertraut ihr jeder Voter beim nächsten Handshake.                                                                                         | Es gibt schon `next` oder `previous`; andere Cluster-ID; ungültiges Zertifikat; unverschlüsselter Schlüssel |
-| `ActivateClusterCA{fingerprint}`                                         | 2 „issue“               | Ziel `next` → `active`, bisher `active` → `previous`, `activated_ms = issued_at_ms`. **Löscht alle unbenutzten Join-Tokens.** Auch für den Rollback: Ziel `previous` tauscht zurück. | Ziel ist weder `next` noch `previous`                                                                       |
-| `RemoveClusterCA{fingerprint}`                                           | 3 „retire“ oder Abbruch | Löscht die Zeile `next` (Abbruch vor der Aktivierung) oder `previous` (Abschluss) mitsamt Schlüssel-Chiffrat. Löscht die zugehörigen `issued_certs`.                                 | Ziel ist `active`                                                                                           |
-| `RecordIssuedCertificate{serial, node_id, ca_fingerprint, not_after_ms}` | jede Ausstellung        | Erfasst die Serie                                                                                                                                                                    | unbekannte CA                                                                                               |
+| `AddClusterCA{fingerprint, doc, emergency}`                              | 1 "trust"               | Creates the CA as `next`. From the moment of application, every voter trusts it at the next handshake.                                                                                         | `next` or `previous` already exists; other cluster ID; invalid certificate; unencrypted key |
+| `ActivateClusterCA{fingerprint}`                                         | 2 "issue"               | Target `next` → `active`, previously `active` → `previous`, `activated_ms = issued_at_ms`. **Deletes all unused join tokens.** Also for rollback: target `previous` swaps back. | Target is neither `next` nor `previous`                                                                       |
+| `RemoveClusterCA{fingerprint}`                                           | 3 "retire" or abort | Deletes the row `next` (abort before activation) or `previous` (completion) along with the key ciphertext. Deletes the associated `issued_certs`.                                 | Target is `active`                                                                                           |
+| `RecordIssuedCertificate{serial, node_id, ca_fingerprint, not_after_ms}` | every issuance        | Records the serial                                                                                                                                                                    | unknown CA                                                                                               |
 
-- Die Bootstrap-CA entsteht weiter mit `PutClusterCA` (Version 1). Es entsteht eine Zeile `active`.
-- **Rolling Updates:** Die Befehle sind erst erlaubt, wenn das Level angehoben ist. Während eines Rolling Updates
-  antwortet `admin ca …` mit 503 „Update läuft“ (ADR 0018, Abschnitt 4). Nach dem Anheben startet kein Binary ohne diese
-  Befehle mehr. Ein Downgrade mitten in der Rotation ist damit ausgeschlossen.
-- Ein Rolling Update auf n+1 *während* einer Rotation ist erlaubt. Ein neu gestarteter Node lädt sein Blatt von der
-  Platte und das Bundle aus dem Zustand und erneuert bei Bedarf sofort (siehe 3).
-- **Schlüsselerzeugung:** Nur der Leader erzeugt Schlüssel und Zertifikat (`pki.NewCA` mit derselben Cluster-ID,
-  `crypto/rand`). Er verschlüsselt sie mit dem Keyring (ADR 0011, AAD `cluster_ca/<fp>/key`) und schlägt erst dann vor.
-  `Apply` sieht nur das Chiffrat.
+- The bootstrap CA is still created with `PutClusterCA` (version 1). This creates a row `active`.
+- **Rolling updates:** The commands are only permitted once the level has been raised. During a rolling update
+  `admin ca …` responds with 503 "update in progress" (ADR 0018, section 4). After the raise, no binary without these
+  commands starts any more. A downgrade in the middle of the rotation is thereby ruled out.
+- A rolling update to n+1 *during* a rotation is permitted. A newly started node loads its leaf from disk and the bundle from the state, and renews immediately if needed (see 3).
+- **Key generation:** Only the leader creates keys and certificates (`pki.NewCA` with the same cluster ID,
+  `crypto/rand`). It encrypts them with the keyring (ADR 0011, AAD `cluster_ca/<fp>/key`) and only then proposes.
+  `Apply` sees only the ciphertext.
 
-**3. Verhalten außerhalb der FSM**
+**3. Behavior outside the FSM**
 
-- **Erneuerungsauslöser:**
-    - `NodeCert.NeedsRenewal` gilt zusätzlich, wenn das eigene Blatt nicht von der `active`-CA stammt (Vergleich
-      `AuthorityKeyId`/Signatur mit der aktiven CA).
-    - Voter prüfen das im 10-s-Takt zusammen mit dem Neuladen der Sperrliste, mit Jitter 0–30 s. Der Leader erneuert
-      sich sofort nach dem Anwenden von `ActivateClusterCA`.
-- **Erneuerung über die CA-Grenze:**
-    - `RenewCertificate` mit einem Blatt der `previous`-CA ist erlaubt, wenn die Serie in `issued_certs` steht.
-    - Ein mit dem alten Schlüssel selbst geprägtes Blatt bekommt so kein Zertifikat der neuen CA.
-    - Für Blätter von vor dieser Änderung (keine Serie erfasst) gilt eine Übergangsregel: Im regulären Modus reichen
-      Node-ID im Raft-Register und gültige Kette. Im Notfallmodus wird abgelehnt.
-- **Join-Tokens:**
-    - Sie pinnen immer die `active`-CA.
-    - Zwischen `ActivateClusterCA` und dem Zeitpunkt, an dem alle Voter der Raft-Konfiguration ein Blatt der aktiven CA
-      melden, lehnt `CreateJoinToken` mit `409 rotation in progress` ab. Sonst würde ein Join an einem noch nicht
-      erneuerten Voter am Pinning scheitern.
-    - Alte Tokens löscht `ActivateClusterCA` (siehe 2). Ein Token zur alten CA ist so nie mehr einlösbar, auch nicht im
-      Kompromittierungsfall, in dem ein Angreifer mit dem alten Schlüssel einen Voter vortäuschen könnte.
-- **Trust-Bundle auf der Platte:** `NodeCert.Install` speichert `BundleDER` zusätzlich als `DATA_DIR/tls/ca-bundle.pem`.
-  Bei Probes ist diese Datei die Quelle von `roots()`. Bei Votern ist sie die Rückfallquelle vor dem ersten
-  Raft-Zustand.
-- **Bestehende Verbindungen:**
-    - Beim Anwenden von `RemoveClusterCA` schließt jeder Node aktiv alle Verbindungen, deren Peer-Blatt von der
-      entfernten CA stammt. Dafür führt `clusternet` ein Verbindungsregister mit Peer-Blatt.
-    - Ohne das würde eine Verbindung bis zu 1 h (`MaxConnectionAge`) mit altem Vertrauen weiterlaufen.
-    - Raft und gRPC wählen danach neu und handshaken mit aktuellem Bundle.
-- **Ablauf von Blättern:** Das `NotAfter` eines Blatts bleibt auf das `NotAfter` seiner ausstellenden CA gekappt. Eine
-  neue CA wird mit voller Laufzeit erzeugt.
+- **Renewal trigger:**
+    - `NodeCert.NeedsRenewal` additionally applies if the own leaf does not originate from the `active` CA (comparison
+      of `AuthorityKeyId`/signature with the active CA).
+    - Voters check this every 10 s together with reloading the revocation list, with jitter 0–30 s. The leader renews
+      itself immediately after applying `ActivateClusterCA`.
+- **Renewal across the CA boundary:**
+    - `RenewCertificate` with a leaf of the `previous` CA is permitted if the serial is recorded in `issued_certs`.
+    - A leaf self-issued with the old key thus receives no certificate from the new CA.
+    - For leaves issued before this change (no serial recorded) a transitional rule applies: in regular mode, node ID in the Raft register and a valid chain suffice. In emergency mode it is rejected.
+- **Join tokens:**
+    - They always pin the `active` CA.
+    - Between `ActivateClusterCA` and the point at which all voters of the Raft configuration report a leaf of the active CA, `CreateJoinToken`
+      rejects with `409 rotation in progress`. Otherwise a join at a voter not yet renewed would fail at pinning.
+    - `ActivateClusterCA` deletes old tokens (see 2). A token for the old CA is thus never redeemable again, not even in the compromise case in which an attacker with the old key could impersonate a voter.
+- **Trust bundle on disk:** `NodeCert.Install` additionally stores `BundleDER` as `DATA_DIR/tls/ca-bundle.pem`.
+  For probes this file is the source of `roots()`. For voters it is the fallback source before the first
+  Raft state.
+- **Existing connections:**
+    - When applying `RemoveClusterCA`, every node actively closes all connections whose peer leaf originates from the removed
+      CA. For this, `clusternet` maintains a connection register with the peer leaf.
+    - Without this, a connection would continue with old trust for up to 1 h (`MaxConnectionAge`).
+    - Raft and gRPC then reconnect and handshake with the current bundle.
+- **Expiry of leaves:** The `NotAfter` of a leaf remains capped at the `NotAfter` of its issuing CA. A
+  new CA is created with the full lifetime.
 
-**4. Phasenmodell und Vorbedingungen**
+**4. Phase model and preconditions**
 
-Die Rotation steuert der Leader. Zwischen den Phasen prüft er Vorbedingungen. Diese prüft der Leader selbst, nicht die
-FSM, denn sie hängen von Live-Zustand ab. Die Prüfung läuft nach jedem Leaderwechsel weiter, weil die Phase im
-Raft-Zustand steht (`next` vorhanden bzw. `previous` vorhanden).
+The leader controls the rotation. Between the phases it checks preconditions. The leader itself checks these, not the
+FSM, because they depend on live state. The check continues after every leader change, because the phase is stored in the
+Raft state (`next` present or `previous` present).
 
 ```
             AddClusterCA            ActivateClusterCA             RemoveClusterCA(previous)
@@ -242,184 +230,174 @@ Raft-Zustand steht (`next` vorhanden bzw. `previous` vorhanden).
             [CA1 active]                 [CA1 active, CA2 next]
 ```
 
-| Übergang    | Vorbedingung (Leader prüft, `--force` übergeht)                                                                                                                                                                                                                                                                                             |
+| Transition    | Precondition (leader checks, `--force` overrides)                                                                                                                                                                                                                                                                                             |
 |-------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Phase 1 → 2 | Jeder Voter der Raft-Konfiguration meldet in `GetStatus` ein `applied_index ≥` Index von `AddClusterCA` und die neue CA in `trust_bundle_fingerprints`. Jede bekannte, verbundene Probe meldet die neue CA im Bundle. Mindestverweildauer 2 min.                                                                                            |
-| Phase 2 → 3 | Jeder Voter meldet `cert_issuer_fingerprint = active`. Jede bekannte Probe ebenfalls, oder sie ist als offline markiert und wird im Status ausdrücklich genannt. Danach mindestens `MaxConnectionAge + Grace` gewartet **oder** das aktive Schließen der Verbindungen (3) ist vorhanden. Im Standard wird gewartet, als doppelte Sicherung. |
+| Phase 1 → 2 | Every voter of the Raft configuration reports in `GetStatus` an `applied_index ≥` the index of `AddClusterCA` and the new CA in `trust_bundle_fingerprints`. Every known, connected probe reports the new CA in the bundle. Minimum dwell time 2 min.                                                                                            |
+| Phase 2 → 3 | Every voter reports `cert_issuer_fingerprint = active`. Every known probe likewise, or it is marked as offline and explicitly named in the status. Afterwards at least `MaxConnectionAge + Grace` has been waited **or** the active closing of connections (3) is present. By default it waits, as a double safeguard. |
 
-- **Warum 1 → 2 auf den angewendeten Index wartet:** Ein Follower, der `AddClusterCA` noch nicht angewendet hat, würde
-  das neue Blatt des Leaders ablehnen. Er bekäme dann keine `AppendEntries` mehr und könnte nie aufholen.
-- **Fortschaltung:**
-    - Im Standard schaltet die Leader-Schleife (wie `SetCommandLevel`, alle 30 s und bei Änderungen) die Phasen
-      automatisch weiter, sobald die Vorbedingungen gelten.
-    - Mit `--manual` wartet sie in jeder Phase auf `admin ca activate` bzw. `admin ca finish`.
-    - Der Modus steht im Dokument von `AddClusterCA`, damit ein neuer Leader ihn kennt.
-- **Dauer regulär:** etwa 1–2 h. Den größten Teil macht das Warten auf `MaxConnectionAge` aus.
+- **Why 1 → 2 waits for the applied index:** A follower that has not yet applied `AddClusterCA` would reject the
+  leader's new leaf. It would then no longer receive `AppendEntries` and could never catch up.
+- **Advancement:**
+    - By default the leader loop (like `SetCommandLevel`, every 30 s and on changes) advances the phases
+      automatically as soon as the preconditions hold.
+    - With `--manual` it waits in each phase for `admin ca activate` or `admin ca finish`.
+    - The mode is stored in the document of `AddClusterCA`, so that a new leader knows it.
+- **Regular duration:** about 1–2 h. Most of it is waiting for `MaxConnectionAge`.
 
-**5. Bedienung (Erweiterung der Admin-CLI nach ADR 0019)**
+**5. Operation (extension of the admin CLI per ADR 0019)**
 
-- **Online-Befehle über den Cluster-Port** mit dem Node-Zertifikat (Rolle Voter), wie `reset-password`, über ein neues
-  RPC `ClusterService.RotateCA{action, fingerprint, force, emergency, manual}`. Ein Follower leitet an den Leader
-  weiter. Nur Voter-Zertifikate dürfen es aufrufen.
-    - `pulsequorum admin ca status [--json]`: Phase, CAs mit Fingerprint, Zustand und `NotAfter`, je Node Aussteller
-      des Blatts und Bundle, offene Vorbedingungen.
-    - `pulsequorum admin ca rotate [--manual] [--emergency]`: Phase 1. Ohne `--yes` nur Vorschau.
-    - `pulsequorum admin ca activate [--force]`, `pulsequorum admin ca finish [--force]`: manuelle Schritte.
-    - `pulsequorum admin ca abort`: Abbruch vor `finish`. Vor der Aktivierung entfernt er `next`. Nach der Aktivierung
-      tauscht er zurück (`ActivateClusterCA(previous)`), danach `RemoveClusterCA(next)`.
-- **Admin-API:** nur lesend, `GET /api/v1/admin/cluster/ca` für `platform-admin`, mit Anzeige in der Cluster-Ansicht.
-  Schreibende Aktionen gibt es nur über die CLI. Begründung: selten, folgenreich, setzt Zugriff auf einen Voter voraus.
-- **Audit:** Akteur `KIND_SYSTEM`, ID `cli:<node-id>`, im Audit-Log (ADR 0031).
+- **Online commands via the cluster port** with the node certificate (role voter), like `reset-password`, via a new
+  RPC `ClusterService.RotateCA{action, fingerprint, force, emergency, manual}`. A follower forwards to the leader.
+  Only voter certificates may call it.
+    - `pulsequorum admin ca status [--json]`: phase, CAs with fingerprint, state and `NotAfter`, per node the issuer
+      of the leaf and bundle, open preconditions.
+    - `pulsequorum admin ca rotate [--manual] [--emergency]`: phase 1. Without `--yes` only a preview.
+    - `pulsequorum admin ca activate [--force]`, `pulsequorum admin ca finish [--force]`: manual steps.
+    - `pulsequorum admin ca abort`: abort before `finish`. Before activation it removes `next`. After activation it
+      swaps back (`ActivateClusterCA(previous)`), then `RemoveClusterCA(next)`.
+- **Admin API:** read-only, `GET /api/v1/admin/cluster/ca` for `platform-admin`, displayed in the cluster view.
+  Write actions exist only via the CLI. Reason: rare, consequential, requires access to a voter.
+- **Audit:** Actor `KIND_SYSTEM`, ID `cli:<node-id>`, in the audit log (ADR 0031).
 
-**6. Probes (Vorgabe für AP-5.1)**
+**6. Probes (specification for AP-5.1)**
 
-- Die Probe speichert das Bundle aus `JoinResponse`/`RenewCertificateResponse` (`ca_bundle_der`) in `ca-bundle.pem` und
-  vertraut nur diesem.
-- **Abgleich des Bundles:**
-    - Der Voter schickt im Subscribe-Stream (Zuweisungen bzw. Keepalive) `active_ca_fingerprint` und
-      `trust_bundle_fingerprints` mit.
-    - Weicht das von der Probe ab, ruft sie `RenewCertificate` auf. Die Antwort enthält das neue Bundle und, ab Phase 2,
-      ein Blatt der neuen CA.
-    - Die Probe meldet ihren Aussteller und ihr Bundle im Hello bzw. Heartbeat. Der Leader nutzt das für die
-      Vorbedingungen.
-- **Eine Probe, die über die ganze Rotation offline war,** vertraut dem neuen Voter-Blatt nicht, und ihr altes Blatt
-  wird abgelehnt. Sie muss mit neuem Token neu beitreten. Der Status nennt sie, und der Probe-Offline-Alert (P5) meldet
-  sie.
-- **Kein Cross-Signing für Probes:** Bewusst in Kauf genommen. Probes sind zustandsarm, ein Neubeitritt kostet nur einen
-  Token.
+- The probe stores the bundle from `JoinResponse`/`RenewCertificateResponse` (`ca_bundle_der`) in `ca-bundle.pem` and
+  trusts only this.
+- **Comparison of the bundle:**
+    - The voter sends `active_ca_fingerprint` and `trust_bundle_fingerprints` in the subscribe stream (assignments or keepalive).
+    - If this deviates from the probe's, it calls `RenewCertificate`. The response contains the new bundle and, from phase 2 on,
+      a leaf of the new CA.
+    - The probe reports its issuer and its bundle in the hello or heartbeat. The leader uses this for the
+      preconditions.
+- **A probe that was offline for the whole rotation** does not trust the new voter leaf, and its old leaf
+  is rejected. It must rejoin with a new token. The status names it, and the probe-offline alert (P5) reports
+  it.
+- **No cross-signing for probes:** Accepted deliberately. Probes are stateless, a rejoin costs only a
+  token.
 
-**7. Sicherheit: reguläre Rotation vs. Kompromittierung**
+**7. Security: regular rotation vs. compromise**
 
-- **Reguläre Rotation:** Überlappung so lange wie nötig, automatische Phasen, Rollback bis `finish`. Der alte Schlüssel
-  wird mit `RemoveClusterCA` aus dem Zustand gelöscht.
-    - Das Chiffrat bleibt in älteren Raft-Snapshots, im Log bis zur Kompaktierung und in Backups. Das ist dokumentiert.
-      Bei regulärer Rotation ist es unkritisch, weil der alte Schlüssel kein Vertrauen mehr hat.
-- **Notfallmodus (`--emergency`)** bei abgeflossenem CA-Schlüssel ohne Hinweis auf einen kompromittierten Voter:
-    - Phase 1 und 2 folgen unmittelbar aufeinander: `ActivateClusterCA` direkt nach Anwenden von `AddClusterCA` auf
-      allen Votern, ohne Wartezeit für Probes.
-    - Ab `AddClusterCA{emergency}` vertraut der Verifier der `previous`-CA **nur noch für Serien aus `issued_certs`**
-      (Allowlist). Ein Angreifer mit dem alten Schlüssel kann sich damit schon in der Überlappung nicht mehr verbinden.
-    - Erneuerung über die CA-Grenze gibt es nur für erfasste Serien. Ohne Serie wird nicht erneuert, auch nicht mit
-      Übergangsregel.
-    - `finish` ist erlaubt, sobald alle Voter erneuert sind, ohne Wartezeit auf `MaxConnectionAge`. Das aktive Schließen
-      der Verbindungen ist dafür Pflicht. Nicht erneuerte Probes müssen neu beitreten.
-    - Kein Rollback auf die kompromittierte CA (`abort` ist im Notfallmodus gesperrt).
-    - Alle unbenutzten Join-Tokens sind gelöscht. Neue Tokens pinnen die neue CA.
-- **Was CA-Rotation nicht löst:**
-    - Ist ein Voter kompromittiert (Zugriff auf `DATA_DIR`), hat der Angreifer KEK, Node-Schlüssel und eine echte,
-      erfasste Serie. Die Rotation schließt ihn dann nicht aus.
-    - Runbook dafür: betroffenen Node mit `RemoveNode` entfernen und sperren (FA-PKI-04), dann Notfallrotation,
-      KEK-Rotation (ADR 0011), Rotation aller Geheimnisse (Kanal-URLs, OIDC-Client-Secret, JWT-Schlüssel). Bei
-      Unklarheit, welcher Node betroffen ist: Re-Bootstrap (Option D).
-    - Das sagt das Runbook ausdrücklich, damit die Rotation keine falsche Sicherheit erzeugt.
-- **Sperrliste:** Die Sperrliste (FA-PKI-04) hilft gegen einen kompromittierten CA-Schlüssel nicht, denn der Angreifer
-  wählt Serien und Node-IDs frei. Dafür ist die Allowlist da.
-- **Backups (AP-5.5):** Ein vor der Rotation erstelltes Backup enthält die alte CA mit Schlüssel-Chiffrat.
-    - Ein Restore setzt das Vertrauen auf die alte CA zurück. Alle Nodes mit neuen Blättern sind dann fremd und müssen
-      neu beitreten.
-    - Im Kompromittierungsfall sind alte Backups als kompromittiert zu behandeln.
-    - Der Export (FA-OBS-03) nimmt den Rotationszustand und `issued_certs` auf.
+- **Regular rotation:** Overlap as long as necessary, automatic phases, rollback until `finish`. The old key
+  is deleted from the state with `RemoveClusterCA`.
+    - The ciphertext remains in older Raft snapshots, in the log until compaction, and in backups. This is documented.
+      With a regular rotation it is uncritical, because the old key no longer has trust.
+- **Emergency mode (`--emergency`)** when the CA key has leaked with no indication of a compromised voter:
+    - Phases 1 and 2 follow each other immediately: `ActivateClusterCA` directly after applying `AddClusterCA` on
+      all voters, without waiting time for probes.
+    - From `AddClusterCA{emergency}` the verifier trusts the `previous` CA **only for serials from `issued_certs`**
+      (allowlist). An attacker with the old key can thereby no longer connect even during the overlap.
+    - Renewal across the CA boundary is only available for recorded serials. Without a serial, nothing is renewed, not even with the transitional rule.
+    - `finish` is permitted as soon as all voters are renewed, without waiting for `MaxConnectionAge`. Active closing
+      of connections is mandatory for this. Probes not renewed must rejoin.
+    - No rollback to the compromised CA (`abort` is blocked in emergency mode).
+    - All unused join tokens are deleted. New tokens pin the new CA.
+- **What CA rotation does not solve:**
+    - If a voter is compromised (access to `DATA_DIR`), the attacker has the KEK, the node key and a real,
+      recorded serial. The rotation then does not exclude it.
+    - Runbook for this: remove and block the affected node with `RemoveNode` (FA-PKI-04), then emergency rotation,
+      KEK rotation (ADR 0011), rotation of all secrets (channel URLs, OIDC client secret, JWT keys). If it is unclear
+      which node is affected: re-bootstrap (option D).
+    - The runbook states this explicitly, so that the rotation does not create false security.
+- **Revocation list:** The revocation list (FA-PKI-04) does not help against a compromised CA key, because the attacker
+  chooses serials and node IDs freely. The allowlist exists for this purpose.
+- **Backups (AP-5.5):** A backup created before the rotation contains the old CA with key ciphertext.
+    - A restore resets trust to the old CA. All nodes with new leaves are then foreign and must
+      rejoin.
+    - In a compromise case, old backups are to be treated as compromised.
+    - The export (FA-OBS-03) includes the rotation state and `issued_certs`.
 
-**8. Ablaufüberwachung (Ergänzung zu ADR 0025)**
+**8. Expiry monitoring (supplement to ADR 0025)**
 
-- `cert_expiry` für die CA bewertet die `active`-CA, nicht `cas[0]`. Die Stufen 30/7/1 Tage bleiben (FA-PKI-06). Der
-  Alert verweist auf das Runbook.
-- **Neuer Systemalert `ca_rotation_stalled`:** Eine Rotation steht länger als 24 h in Phase 1 oder 2. Details sind die
-  offenen Vorbedingungen und die Nodes, die sie blockieren. Lange Überlappung verlängert das Zeitfenster für die alte
+- `cert_expiry` for the CA evaluates the `active` CA, not `cas[0]`. The levels 30/7/1 days remain (FA-PKI-06). The alert
+  refers to the runbook.
+- **New system alert `ca_rotation_stalled`:** A rotation remains in phase 1 or 2 for longer than 24 h. Details are the
+  open preconditions and the nodes that block them. A long overlap extends the time window for the old
   CA.
-- **Prometheus:** `pulsequorum_ca_not_after_seconds{state}` und `pulsequorum_ca_rotation_phase` (0 = keine, 1 =
-  trust, 2 = issue), ohne Mandanten-Labels.
+- **Prometheus:** `pulsequorum_ca_not_after_seconds{state}` and `pulsequorum_ca_rotation_phase` (0 = none, 1 =
+  trust, 2 = issue), without tenant labels.
 
-**9. Tests und Runbook (Akzeptanz FA-PKI-05)**
+**9. Tests and runbook (acceptance FA-PKI-05)**
 
-- **Tabellentests je Befehl in `internal/cluster`:** Übergänge, Ablehnungen, Löschen der Tokens, Fingerprint,
-  Determinismus.
-- **Integrationstest in `internal/clusterhost`** mit 3 Votern unter Schreiblast:
-    - Vollständige Rotation ohne Leaderverlust und ohne fehlgeschlagene Schreibbefehle (PF-11).
-    - Nach `finish` wird ein Client mit altem Blatt abgewiesen. Ein alter Token ist ungültig, ein neuer Token
-      funktioniert.
-    - Rollback in Phase 2, Abbruch in Phase 1.
-    - Neustart eines Voters in jeder Phase. Leaderwechsel in jeder Phase.
-    - Ein Voter, der über die ganze Rotation gestoppt war, wird abgewiesen und tritt mit Recovery-Verfahren neu bei.
-    - Notfallmodus: ein mit dem alten Schlüssel selbst geprägtes Voter-Blatt wird schon in der Überlappung abgewiesen
-      und bekommt keine Erneuerung.
-- Runbook `docs/betrieb/ca-rotation.md` mit Testprotokoll gegen einen Compose-Cluster (wie `docs/betrieb/recovery.md`).
+- **Table tests per command in `internal/cluster`:** transitions, rejections, deletion of the tokens, fingerprint,
+  determinism.
+- **Integration test in `internal/clusterhost`** with 3 voters under write load:
+    - Complete rotation without leader loss and without failed write commands (PF-11).
+    - After `finish` a client with the old leaf is rejected. An old token is invalid, a new token
+      works.
+    - Rollback in phase 2, abort in phase 1.
+    - Restart of a voter in every phase. Leader change in every phase.
+    - A voter that was stopped during the entire rotation is rejected and rejoins using the recovery procedure.
+    - Emergency mode: a voter leaf self-issued with the old key is rejected already during the overlap
+      and receives no renewal.
+- Runbook `docs/operations/ca-rotation.md` with a test log against a Compose cluster (like `docs/operations/recovery.md`).
 
-## Konsequenzen
+## Consequences
 
-- **Positiv:**
-    - FA-PKI-05 ist ohne Ausfall und ohne Neustart erfüllt. Hot-Reload nutzt die vorhandenen Callbacks.
-    - Das Verfahren entspricht dem bewährten Muster von Kubernetes, Linkerd und CockroachDB. Es läuft über Raft
-      deterministisch, Leaderwechsel und Rolling Updates übersteht es.
-    - Der Verifier bleibt einfach: keine Zwischenzertifikate, Join-Pinning unverändert.
-    - `issued_certs` schließt die offene AP-2.1-Folgearbeit und macht den Notfallmodus erst wirksam.
-    - Ein klarer Unterschied zwischen regulärer Rotation und Kompromittierung, mit ehrlicher Grenze (kompromittierter
-      Voter).
-- **Negativ / Risiken:**
-    - Neue Befehlsstufe. Rotation erst, wenn alle Voter aktualisiert sind.
-    - Kurzes Fenster nach der Aktivierung ohne Ausgabe von Join-Tokens (409).
-    - Lange offline Probes müssen nach einer Rotation neu beitreten.
-    - Das alte Schlüssel-Chiffrat bleibt in alten Snapshots und Backups.
-    - Zusätzlicher Raft-Eintrag je Zertifikatsausstellung. Bei 90-Tage-Blättern unerheblich.
-    - Vorbedingungen hängen am Live-Status der Nodes. Ein nicht erreichbarer Voter blockiert die Rotation, bis `--force`
-      sie übergeht. Mit `--force` riskiert der Betreiber, dass dieser Voter neu beitreten muss.
-    - Mehr sicherheitskritischer Code: Allowlist, Erneuerung über die CA-Grenze, Verbindungsregister. Alles davon
-      schreibt der Hauptagent.
-- **Folgearbeiten:**
-    - Proto: Befehle, RPC `RotateCA`, `GetStatus` um `cert_issuer_fingerprint` und `trust_bundle_fingerprints`.
-    - Migration und FSM, `clusterpki`, Verbindungsregister in `clusternet`.
-    - Admin-CLI und API-Status, Systemalert und Metriken.
-    - Vorgaben für den Probe-Vertrag (AP-5.1).
-    - Runbook und Integrationstests.
-    - Hinweis in der Backup-Doku (AP-5.5).
+- **Positive:**
+    - FA-PKI-05 is fulfilled without outage and without restart. Hot reload uses the existing callbacks.
+    - The procedure corresponds to the proven pattern of Kubernetes, Linkerd and CockroachDB. It runs deterministically via Raft and survives leader changes and rolling updates.
+    - The verifier stays simple: no intermediate certificates, join pinning unchanged.
+    - `issued_certs` closes the open AP-2.1 follow-up work and makes the emergency mode effective in the first place.
+    - A clear distinction between regular rotation and compromise, with an honest boundary (compromised voter).
+- **Negative / risks:**
+    - New command level. Rotation only once all voters are updated.
+    - Short window after activation without issuance of join tokens (409).
+    - Probes that have been offline for a long time must rejoin after a rotation.
+    - The old key ciphertext remains in old snapshots and backups.
+    - Additional Raft entry per certificate issuance. Negligible with 90-day leaves.
+    - Preconditions depend on the live status of the nodes. An unreachable voter blocks the rotation until `--force`
+      overrides it. With `--force` the operator risks that this voter must rejoin.
+    - More security-critical code: allowlist, renewal across the CA boundary, connection register. The main agent writes all of it.
+- **Follow-up work:**
+    - Proto: commands, RPC `RotateCA`, `GetStatus` extended with `cert_issuer_fingerprint` and `trust_bundle_fingerprints`.
+    - Migration and FSM, `clusterpki`, connection register in `clusternet`.
+    - Admin CLI and API status, system alert and metrics.
+    - Specifications for the probe contract (AP-5.1).
+    - Runbook and integration tests.
+    - Note in the backup documentation (AP-5.5).
 
-## Nachtrag (2026-12-25, Umsetzung AP-5.5b)
+## Addendum (2026-12-25, implementation of AP-5.5b)
 
-Präzisierungen aus der Umsetzung, die Entscheidung bleibt gleich:
+Clarifications from the implementation; the decision remains the same:
 
-- **Einmalige Neuausstellung zu Frage 4:** Die Übergangsregel gilt wie vorgeschlagen. Zusätzlich erneuert jeder Voter ab
-  Befehlsstufe 13 sein Zertifikat einmal, wenn dessen Serie nicht in `issued_certs` steht. Sonst würde eine
-  Notfallrotation in den ersten Wochen nach dem Update alle Voter aussperren.
-- **Vorprüfung im Notfallmodus:** `rotate --emergency` wird abgelehnt, solange ein Voter nicht erreichbar ist oder seine
-  Serie nicht erfasst ist. Einen ausgefallenen Voter entfernt der Betreiber vorher mit `RemoveNode`.
-- **Abbruch nach der Aktivierung:** Die Leader-Schleife entfernt die neue CA, sobald alle Voter und verbundenen Probes
-  zurückgekehrt sind, auch bei `--manual`. Auf `MaxConnectionAge` wartet sie dabei nicht, weil jeder Node die
-  Verbindungen selbst schließt.
-- **Wartezeit vor `finish`:** Seit wann alle Nodes erneuert sind, steht nicht im Raft-Zustand. Nach einem Leaderwechsel
-  beginnt die Wartezeit neu. Das verlängert nur die Überlappung.
-- **Dauer der Wartezeit:** gRPC streut `MaxConnectionAge` um bis zu 10 % und lässt laufende Aufrufe danach 30 s
-  auslaufen. Die Wartezeit beträgt deshalb 66 min + 30 s statt 1 h + 30 s.
-- **Backups:** Anders als in Abschnitt 7 angenommen, exportiert das Backup nach ADR 0038 die Cluster-Identität nicht, also
-  auch nicht CA, Rotationszustand und `issued_certs`. Ein Restore ändert das Vertrauen nicht. Die Warnung gilt für Kopien
-  von `DATA_DIR`.
-- **Probes:** Eine Probe meldet Aussteller und Bundle beim Verbindungsaufbau. Nach einem Wechsel verbindet sie sich
-  deshalb neu. Auch eine private Probe eines Tenants kann eine reguläre Rotation aufhalten, bis sie offline ist oder der
-  Betreiber `--force` nutzt.
-- **Beitritt während eines Leaderwechsels:** Seit der Erfassung schreibt ein Beitritt zweimal über Raft. Das Zertifikat
-  wird deshalb erfasst, bevor das Join-Token eingelöst wird, und erst danach ausgeliefert. Scheitert das Erfassen, bleibt
-  das Token gültig und der Node versucht es erneut. Aktiviert jemand dazwischen die neue CA, ist das Token gelöscht und
-  der Node bekommt kein Zertifikat der alten CA. Ein übrig gebliebener Eintrag passt nur auf das verworfene Zertifikat.
+- **One-time reissue for question 4:** The transitional rule applies as proposed. In addition, from command level 13 onward every voter renews its certificate once if its serial is not in `issued_certs`. Otherwise an
+  emergency rotation in the first weeks after the update would lock out all voters.
+- **Pre-check in emergency mode:** `rotate --emergency` is rejected as long as a voter is unreachable or its
+  serial is not recorded. The operator removes a failed voter beforehand with `RemoveNode`.
+- **Abort after activation:** The leader loop removes the new CA as soon as all voters and connected probes
+  have returned, also with `--manual`. It does not wait for `MaxConnectionAge` in the process, because every node
+  closes the connections itself.
+- **Waiting time before `finish`:** Since when all nodes have been renewed is not stored in the Raft state. After a leader change
+  the waiting time starts again. This only extends the overlap.
+- **Duration of the waiting time:** gRPC spreads `MaxConnectionAge` by up to 10 % and lets running calls expire 30 s
+  afterwards. The waiting time is therefore 66 min + 30 s instead of 1 h + 30 s.
+- **Backups:** Contrary to what was assumed in section 7, the backup per ADR 0038 does not export the cluster identity, so
+  not the CA, rotation state or `issued_certs` either. A restore does not change trust. The warning applies to copies of
+  `DATA_DIR`.
+- **Probes:** A probe reports issuer and bundle when establishing the connection. After a change it therefore reconnects. A private probe of a tenant can also hold up a regular rotation until it is offline or the
+  operator uses `--force`.
+- **Join during a leader change:** Since the recording, a join writes twice via Raft. The certificate is therefore recorded before the join token is redeemed, and only delivered afterwards. If recording fails, the
+  token remains valid and the node tries again. If someone activates the new CA in between, the token is deleted and
+  the node receives no certificate from the old CA. A leftover entry only matches the discarded certificate.
 
-## Offene Fragen an Projektinhaber
+## Open questions for the project owner
 
-1. **Automatische Fortschaltung als Standard** (Vorschlag) oder jede Phase manuell bestätigen (`--manual` als Standard)?
-2. **Laufzeit der CA:** 10 Jahre belassen oder auf z.B. 5 Jahre senken? Und eine empfohlene oder automatische reguläre
-   Rotation, etwa jährlich, analog zur DEK-Rotation aus ADR 0011?
-3. **Ablaufwarnung für die CA:** Reichen 30/7/1 Tage (FA-PKI-06), oder soll die CA zusätzlich 180/90 Tage vorher warnen?
-   Eine Rotation dauert zwar nur Stunden, muss aber geplant werden.
-4. **Übergangsregel für Blätter ohne erfasste Serie** (vor dieser Änderung ausgestellt): im regulären Modus erlauben,
-   wie vorgeschlagen? Alternative: Die Einführung von `issued_certs` erneuert sofort alle Blätter einmal, dann entfällt
-   die Regel.
-5. **Schreibende Aktionen nur über die CLI** (Vorschlag) oder auch über Admin-API und UI für `platform-admin`?
-6. **Option E (Offline-Root mit Zwischen-CA)** als spätere Härtung für den kommerziellen Betrieb vormerken, oder
-   dauerhaft verwerfen?
-7. **Algorithmuswechsel:** Soll die Rotation einen Wechsel auf Ed25519 erlauben? FA-PKI-01 lässt beides zu. Vorschlag:
-   nein, P-256 beibehalten.
+1. **Automatic advancement as default** (proposal) or confirm each phase manually (`--manual` as default)?
+2. **Lifetime of the CA:** Leave at 10 years or reduce to e.g. 5 years? And a recommended or automatic regular
+   rotation, e.g. annually, analogous to the DEK rotation from ADR 0011?
+3. **Expiry warning for the CA:** Are 30/7/1 days (FA-PKI-06) sufficient, or should the CA additionally warn 180/90 days in advance?
+   A rotation takes only hours, but it must be planned.
+4. **Transitional rule for leaves without a recorded serial** (issued before this change): allow in regular mode,
+   as proposed? Alternative: introducing `issued_certs` immediately renews all leaves once, after which the rule is no longer needed.
+5. **Write actions only via the CLI** (proposal) or also via admin API and UI for `platform-admin`?
+6. **Option E (offline root with intermediate CA)** to be noted as a later hardening for commercial operation, or discarded permanently?
+7. **Algorithm change:** Should the rotation allow a change to Ed25519? FA-PKI-01 permits both. Proposal:
+   no, keep P-256.
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date      | Status   | By  | Note |
 |------------|----------|--------|-----------|
 | 2026-11-19 | Proposed | Claude |           |
-| 2026-11-20 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |
-| 2026-12-26 | Präzisiert | Projektinhaber | im Chat: Nachtrag bestätigt; Option E ist als optionale Enterprise-Funktion für später vorgemerkt (Roadmap AP-6.7). Frage zu ML-KEM/ML-DSA: ADR 0048 |
+| 2026-11-20 | Accepted | Project owner | in chat; open questions adopted as proposed |
+| 2026-12-26 | Clarified | Project owner | in chat: addendum confirmed; option E is noted for later as an optional enterprise feature (roadmap AP-6.7). Question on ML-KEM/ML-DSA: ADR 0048 |

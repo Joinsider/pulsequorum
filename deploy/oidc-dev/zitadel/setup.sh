@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Startet den lokalen Zitadel und provisioniert ihn für Pulsequorum (OIDC, Profil zitadel, Tenancy multi).
-# NUR ENTWICKLUNG. Idempotent: vorhandene Ressourcen werden wiederverwendet. Passwörter und Bot-Secrets
-# werden bei jedem Lauf neu erzeugt und in .generated/ geschrieben (chmod 600).
+# Starts the local Zitadel and provisions it for Pulsequorum (OIDC, profile zitadel, tenancy multi).
+# DEVELOPMENT ONLY. Idempotent: existing resources are reused. Passwords and bot secrets
+# are regenerated on every run and written to .generated/ (chmod 600).
 #
-# Voraussetzungen: podman-compose, curl, jq, openssl.
+# Prerequisites: podman-compose, curl, jq, openssl.
 set -euo pipefail
 
 cd "$(dirname "$0")"
@@ -26,23 +26,23 @@ readonly GRANT_ROLES_JSON='["tenant-admin","tenant-editor","tenant-viewer"]'
 COMPOSE=(podman-compose -f compose.yaml --env-file "$COMPOSE_ENV")
 
 log() { printf '==> %s\n' "$*"; }
-die() { printf 'FEHLER: %s\n' "$*" >&2; exit 1; }
+die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 gen_password() { printf 'Aa1!%s' "$(openssl rand -hex 12)"; }
 
-wait_for() { # URL TIMEOUT_SEKUNDEN NAME
+wait_for() { # URL TIMEOUT_SECONDS NAME
   local url="$1" timeout="$2" name="$3" i
   for ((i = 0; i < timeout; i += 2)); do
     if curl -fsS -m 5 -o /dev/null "$url" 2>/dev/null; then return 0; fi
     sleep 2
   done
-  die "$name antwortet nach ${timeout}s nicht ($url). Logs: podman-compose -f compose.yaml logs"
+  die "$name did not respond after ${timeout}s ($url). Logs: podman-compose -f compose.yaml logs"
 }
 
-# --- Geheimnisse (nur beim ersten Lauf erzeugt; der Masterkey muss zur Datenbank passen) ---
+# --- Secrets (only created on the first run; the master key must match the database) ---
 mkdir -p "$BOOT"
 chmod 700 "$GEN" "$BOOT"
 if [[ ! -f "$COMPOSE_ENV" ]]; then
-  log "erzeuge Masterkey und Dev-Geheimnisse in $COMPOSE_ENV"
+  log "creating master key and dev secrets in $COMPOSE_ENV"
   (
     echo "ZITADEL_MASTERKEY=$(openssl rand -hex 16)"
     echo "PG_PASSWORD=$(openssl rand -hex 24)"
@@ -52,8 +52,8 @@ if [[ ! -f "$COMPOSE_ENV" ]]; then
   chmod 600 "$COMPOSE_ENV"
 fi
 
-# --- Container ---
-log "starte Container (podman-compose up -d)"
+# --- Containers ---
+log "starting containers (podman-compose up -d)"
 "${COMPOSE[@]}" up -d
 wait_for "$BASE/debug/ready" 240 "Zitadel"
 wait_for "$LOGIN_HEALTH" 120 "Login V2"
@@ -61,14 +61,14 @@ for _ in $(seq 1 30); do
   [[ -s "$PAT_FILE" ]] && break
   sleep 1
 done
-[[ -s "$PAT_FILE" ]] || die "PAT fehlt: $PAT_FILE"
+[[ -s "$PAT_FILE" ]] || die "PAT missing: $PAT_FILE"
 PAT_VALUE="$(cat "$PAT_FILE")"
 
-# --- API-Helfer: RESP und HTTP_CODE sind globale Variablen (kein Subshell) ---
+# --- API helpers: RESP and HTTP_CODE are global variables (no subshell) ---
 RESP=""
 HTTP_CODE=""
-ORG_HDR=() # optional: ORG_HDR=(-H "x-zitadel-orgid: ID") für v1-Aufrufe im Kontext einer Organisation
-api_call() { # METHOD PATH [JSON]; Rückgabe 0 bei 2xx
+ORG_HDR=() # optional: ORG_HDR=(-H "x-zitadel-orgid: ID") for v1 calls in the context of an organization
+api_call() { # METHOD PATH [JSON]; returns 0 on 2xx
   local method="$1" path="$2" data="${3:-}" out code
   out="$(mktemp)"
   local -a args=(-sS -m 30 -o "$out" -w '%{http_code}' -X "$method"
@@ -82,13 +82,13 @@ api_call() { # METHOD PATH [JSON]; Rückgabe 0 bei 2xx
   HTTP_CODE="$code"
   [[ "$code" =~ ^2 ]]
 }
-must() { # METHOD PATH [JSON]; bricht bei Fehler ab
+must() { # METHOD PATH [JSON]; aborts on error
   local method="$1" path="$2"
   if ! api_call "$@"; then
     die "API $method $path -> HTTP $HTTP_CODE: $RESP"
   fi
 }
-must_upd() { # wie must, aber "No changes" (Zitadel: failed_precondition) gilt als Erfolg
+must_upd() { # like must, but "No changes" (Zitadel: failed_precondition) counts as success
   local method="$1" path="$2"
   if ! api_call "$@"; then
     if grep -q "No changes" <<<"$RESP"; then return 0; fi
@@ -98,13 +98,13 @@ must_upd() { # wie must, aber "No changes" (Zitadel: failed_precondition) gilt a
 jqr() {
   local filter="$1"
   jq -r "$filter" <<<"$RESP"
-} # Filter auf RESP; für Filter mit Argumenten jq direkt aufrufen
+} # filter on RESP; for filters with arguments call jq directly
 
-# --- Instanz und Plattform-Organisation ---
+# --- Instance and platform organization ---
 must GET /auth/v1/users/me
 PLATFORM_ORG_ID="$(jqr '.user.details.resourceOwner')"
-[[ -n "$PLATFORM_ORG_ID" && "$PLATFORM_ORG_ID" != null ]] || die "Plattform-Organisation nicht ermittelbar"
-log "Plattform-Organisation: $PLATFORM_ORG_ID"
+[[ -n "$PLATFORM_ORG_ID" && "$PLATFORM_ORG_ID" != null ]] || die "platform organization could not be determined"
+log "platform organization: $PLATFORM_ORG_ID"
 
 ensure_org() { # NAME -> ORG_ID
   local name="$1"
@@ -114,7 +114,7 @@ ensure_org() { # NAME -> ORG_ID
   if [[ -z "$ORG_ID" ]]; then
     must POST /v2/organizations "$(jq -nc --arg n "$name" '{name:$n}')"
     ORG_ID="$(jqr '.organizationId')"
-    log "Organisation $name angelegt"
+    log "organization $name created"
   fi
 }
 ensure_org acme
@@ -124,7 +124,7 @@ GLOBEX_ORG_ID="$ORG_ID"
 ensure_org initech
 INITECH_ORG_ID="$ORG_ID"
 
-# --- Projekt, Rollen, Assert Roles on Authentication ---
+# --- Project, roles, Assert Roles on Authentication ---
 must POST /zitadel.project.v2.ProjectService/ListProjects "$(jq -nc --arg n "$PROJECT_NAME" \
   '{filters:[{projectNameFilter:{projectName:$n,method:"TEXT_FILTER_METHOD_EQUALS"}}]}')"
 PROJECT_ID="$(jqr '.projects[0].projectId // empty')"
@@ -132,7 +132,7 @@ if [[ -z "$PROJECT_ID" ]]; then
   must POST /zitadel.project.v2.ProjectService/CreateProject "$(jq -nc --arg o "$PLATFORM_ORG_ID" --arg n "$PROJECT_NAME" \
     '{organizationId:$o,name:$n,projectRoleAssertion:true}')"
   PROJECT_ID="$(jqr '.projectId')"
-  log "Projekt $PROJECT_NAME angelegt"
+  log "project $PROJECT_NAME created"
 fi
 must_upd POST /zitadel.project.v2.ProjectService/UpdateProject \
   "$(jq -nc --arg p "$PROJECT_ID" '{projectId:$p,projectRoleAssertion:true}')"
@@ -143,10 +143,10 @@ for role in "${ROLES[@]}"; do
   if grep -qx "$role" <<<"$EXISTING_ROLES"; then continue; fi
   must POST /zitadel.project.v2.ProjectService/AddProjectRole \
     "$(jq -nc --arg p "$PROJECT_ID" --arg r "$role" '{projectId:$p,roleKey:$r,displayName:$r}')"
-  log "Rolle $role angelegt"
+  log "role $role created"
 done
 
-# --- OIDC-Anwendung (SPA, PKCE, kein Client-Secret) ---
+# --- OIDC application (SPA, PKCE, no client secret) ---
 SPA_CFG="$(jq -nc --arg r "$SPA_REDIRECT" --arg l "$SPA_POST_LOGOUT" --arg o "$SPA_ORIGIN" '{
   redirectUris:[$r], postLogoutRedirectUris:[$l], additionalOrigins:[$o],
   responseTypes:["OIDC_RESPONSE_TYPE_CODE"],
@@ -161,18 +161,18 @@ SPA_APP_ID="$(jq -r --arg n "$SPA_NAME" '[.applications[]? | select(.name==$n) |
 if [[ -z "$SPA_APP_ID" ]]; then
   must POST /zitadel.application.v2.ApplicationService/CreateApplication "$(jq -nc --arg p "$PROJECT_ID" \
     --arg n "$SPA_NAME" --argjson c "$SPA_CFG" '{projectId:$p,name:$n,oidcConfiguration:$c}')"
-  log "Anwendung $SPA_NAME angelegt"
+  log "application $SPA_NAME created"
 else
   must_upd POST /zitadel.application.v2.ApplicationService/UpdateApplication "$(jq -nc --arg p "$PROJECT_ID" \
     --arg a "$SPA_APP_ID" --argjson c "$SPA_CFG" '{projectId:$p,applicationId:$a,oidcConfiguration:$c}')"
-  log "Anwendung $SPA_NAME aktualisiert"
+  log "application $SPA_NAME updated"
 fi
 must POST /zitadel.application.v2.ApplicationService/ListApplications \
   "$(jq -nc --arg p "$PROJECT_ID" '{filters:[{projectIdFilter:{projectId:$p}}]}')"
 SPA_CLIENT_ID="$(jq -r --arg n "$SPA_NAME" '[.applications[]? | select(.name==$n) | .oidcConfiguration.clientId][0] // empty' <<<"$RESP")"
-[[ -n "$SPA_CLIENT_ID" ]] || die "Client-ID der SPA nicht gefunden"
+[[ -n "$SPA_CLIENT_ID" ]] || die "client ID of the SPA not found"
 
-# --- Instanz-Standard: Access-Token-Laufzeit 15 min ---
+# --- Instance default: access token lifetime 15 min ---
 must GET /admin/v1/settings/oidc
 CUR_OIDC="$RESP"
 must_upd PUT /admin/v1/settings/oidc "$(jq -nc --argjson c "$CUR_OIDC" '{
@@ -180,28 +180,28 @@ must_upd PUT /admin/v1/settings/oidc "$(jq -nc --argjson c "$CUR_OIDC" '{
   idTokenLifetime:$c.settings.idTokenLifetime,
   refreshTokenIdleExpiration:$c.settings.refreshTokenIdleExpiration,
   refreshTokenExpiration:$c.settings.refreshTokenExpiration }')"
-log "Instanz: accessTokenLifetime = 900s"
+log "instance: accessTokenLifetime = 900s"
 
-# --- Projekt-Grants an Organisationen (ohne platform-admin) ---
-# ensure_project_grant ORG_ID: legt den Grant an oder aktualisiert ihn (409 = bereits vorhanden)
+# --- Project grants to organizations (without platform-admin) ---
+# ensure_project_grant ORG_ID: creates the grant or updates it (409 = already exists)
 ensure_project_grant() {
   local org="$1" body
   body="$(jq -nc --arg p "$PROJECT_ID" --arg o "$org" --argjson r "$GRANT_ROLES_JSON" \
     '{projectId:$p,grantedOrganizationId:$o,roleKeys:$r}')"
   if api_call POST /zitadel.project.v2.ProjectService/CreateProjectGrant "$body"; then
-    log "Projekt-Grant an $org angelegt"
+    log "project grant to $org created"
   elif [[ "$HTTP_CODE" == "409" ]]; then
     must_upd POST /zitadel.project.v2.ProjectService/UpdateProjectGrant "$body"
-    log "Projekt-Grant an $org aktualisiert"
+    log "project grant to $org updated"
   else
     die "CreateProjectGrant -> HTTP $HTTP_CODE: $RESP"
   fi
 }
 ensure_project_grant "$ACME_ORG_ID"
 ensure_project_grant "$GLOBEX_ORG_ID"
-# initech bekommt bewusst KEINEN Grant (Negativtest: Token ohne Projektrolle)
+# initech deliberately gets NO grant (negative test: token without project role)
 
-# --- Menschen: ensure_human BENUTZERNAME ORG_ID VORNAME NACHNAME E-MAIL -> USER_ID, USER_PASSWORD ---
+# --- Humans: ensure_human USERNAME ORG_ID FIRSTNAME LASTNAME EMAIL -> USER_ID, USER_PASSWORD ---
 ensure_human() {
   local username="$1" org="$2" given="$3" family="$4" email="$5"
   USER_PASSWORD="$(gen_password)"
@@ -216,11 +216,11 @@ ensure_human() {
         email:{email:$e, isVerified:true},
         password:{password:$pw, changeRequired:false} }')"
     USER_ID="$(jqr '.userId')"
-    log "Mensch $username angelegt"
+    log "human $username created"
   else
     must POST "/v2/users/$USER_ID/password" "$(jq -nc --arg pw "$USER_PASSWORD" \
       '{newPassword:{password:$pw, changeRequired:false}}')"
-    log "Passwort für $username neu gesetzt"
+    log "password for $username reset"
   fi
 }
 
@@ -233,7 +233,7 @@ ensure_human "$EDITOR_EMAIL" "$ACME_ORG_ID" Acme Editor "$EDITOR_EMAIL"
 EDITOR_ID="$USER_ID"
 EDITOR_PW="$USER_PASSWORD"
 
-# --- Maschinenbenutzer: ensure_machine BENUTZERNAME ORG_ID -> MACHINE_ID (Token-Typ JWT) ---
+# --- Machine users: ensure_machine USERNAME ORG_ID -> MACHINE_ID (token type JWT) ---
 ensure_machine() {
   local username="$1" org="$2"
   must POST /v2/users "$(jq -nc --arg u "$username" \
@@ -243,11 +243,11 @@ ensure_machine() {
     must POST /v2/users/new "$(jq -nc --arg u "$username" --arg o "$org" '{
       username:$u, organizationId:$o,
       machine:{name:$u, accessTokenType:"ACCESS_TOKEN_TYPE_JWT"} }')"
-    MACHINE_ID="$(jqr '.id')" # CreateUserResponse liefert "id", AddHumanUser liefert "userId"
-    log "Maschinenbenutzer $username angelegt"
+    MACHINE_ID="$(jqr '.id')" # CreateUserResponse returns "id", AddHumanUser returns "userId"
+    log "machine user $username created"
   else
     must_upd PATCH "/v2/users/$MACHINE_ID" '{"machine":{"accessTokenType":"ACCESS_TOKEN_TYPE_JWT"}}'
-    log "Maschinenbenutzer $username vorhanden, Token-Typ JWT gesetzt"
+    log "machine user $username exists, token type JWT set"
   fi
 }
 
@@ -264,10 +264,10 @@ GLOBEX_ADMIN_BOT_ID="$MACHINE_ID"
 ensure_machine initech-bot "$INITECH_ORG_ID"
 INITECH_BOT_ID="$MACHINE_ID"
 
-# bot_secret MASCHINEN_ID [ORG_ID] -> BOT_CLIENT_ID, BOT_SECRET (Client Credentials, neu bei jedem Lauf).
-# Die v2-API liefert keine Client-ID; v1 PUT /management/v1/users/{id}/secret liefert clientId
-# (bei Maschinenbenutzern der Benutzername, nicht die Benutzer-ID) und clientSecret.
-# Liegt der Maschinenbenutzer nicht in der Standard-Organisation, wird x-zitadel-orgid gesetzt.
+# bot_secret MACHINE_ID [ORG_ID] -> BOT_CLIENT_ID, BOT_SECRET (client credentials, new on every run).
+# The v2 API does not return a client ID; v1 PUT /management/v1/users/{id}/secret returns clientId
+# (for machine users the user name, not the user ID) and clientSecret.
+# If the machine user is not in the default organization, x-zitadel-orgid is set.
 bot_secret() {
   local machine_id="$1" org_id="${2:-}"
   if [[ -n "$org_id" ]]; then ORG_HDR=(-H "x-zitadel-orgid: $org_id"); fi
@@ -275,7 +275,7 @@ bot_secret() {
   ORG_HDR=()
   BOT_CLIENT_ID="$(jqr '.clientId')"
   BOT_SECRET="$(jqr '.clientSecret')"
-  [[ -n "$BOT_CLIENT_ID" ]] || die "Client-ID des Bots fehlt"
+  [[ -n "$BOT_CLIENT_ID" ]] || die "client ID of the bot is missing"
 }
 bot_secret "$PLATFORM_BOT_ID"
 PLATFORM_BOT_CLIENT_ID="$BOT_CLIENT_ID"; PLATFORM_BOT_SECRET="$BOT_SECRET"
@@ -290,16 +290,16 @@ GLOBEX_ADMIN_BOT_CLIENT_ID="$BOT_CLIENT_ID"; GLOBEX_ADMIN_BOT_SECRET="$BOT_SECRE
 bot_secret "$INITECH_BOT_ID" "$INITECH_ORG_ID"
 INITECH_BOT_CLIENT_ID="$BOT_CLIENT_ID"; INITECH_BOT_SECRET="$BOT_SECRET"
 
-# --- Berechtigungen (Authorizations) ---
-# grant NUTZER_ID ORG_ID ROLLEN_JSON
+# --- Authorizations ---
+# grant USER_ID ORG_ID ROLES_JSON
 grant() {
   local user_id="$1" org_id="$2" roles_json="$3" body
   body="$(jq -nc --arg u "$user_id" --arg p "$PROJECT_ID" --arg o "$org_id" --argjson r "$roles_json" \
     '{userId:$u, projectId:$p, organizationId:$o, roleKeys:$r}')"
   if api_call POST /zitadel.authorization.v2.AuthorizationService/CreateAuthorization "$body"; then
-    log "Berechtigung $roles_json für Nutzer $user_id angelegt"
+    log "authorization $roles_json for user $user_id created"
   elif [[ "$HTTP_CODE" == "409" ]]; then
-    log "Berechtigung $roles_json für Nutzer $user_id besteht bereits"
+    log "authorization $roles_json for user $user_id already exists"
   else
     die "CreateAuthorization -> HTTP $HTTP_CODE: $RESP"
   fi
@@ -311,10 +311,10 @@ grant "$ACME_BOT_ID" "$ACME_ORG_ID" '["tenant-viewer"]'
 grant "$PLATFORM_ADMIN_BOT_ID" "$PLATFORM_ORG_ID" '["platform-admin"]'
 grant "$ACME_ADMIN_BOT_ID" "$ACME_ORG_ID" '["tenant-admin"]'
 grant "$GLOBEX_ADMIN_BOT_ID" "$GLOBEX_ORG_ID" '["tenant-admin"]'
-# initech-bot: bewusst ohne Berechtigung (Negativtest)
+# initech-bot: deliberately without authorization (negative test)
 
-# --- Ausgabe-Dateien (Geheimnisse nur hier, chmod 600) ---
-# write_env DATEI: liest KEY=VALUE-Zeilen von stdin
+# --- Output files (secrets only here, chmod 600) ---
+# write_env FILE: reads KEY=VALUE lines from stdin
 write_env() {
   local file="$1" tmp
   tmp="$(mktemp "$GEN/.tmp.XXXXXX")"
@@ -324,7 +324,7 @@ write_env() {
 }
 
 ISSUER="$(curl -fsS -m 10 "$BASE/.well-known/openid-configuration" | jq -r '.issuer')"
-[[ -n "$ISSUER" && "$ISSUER" != null ]] || die "issuer nicht in der Discovery gefunden"
+[[ -n "$ISSUER" && "$ISSUER" != null ]] || die "issuer not found in the discovery document"
 
 write_env "$GEN/ids.env" <<IDS
 ACME_ORG_ID=$ACME_ORG_ID
@@ -369,7 +369,7 @@ OIDC_INSECURE_HTTP=true
 OIDC_MAX_TOKEN_TTL=1h
 APP
 
-log "fertig. Issuer: $ISSUER"
-log "Konsole: $BASE/ui/console (Benutzer zitadel-admin, Passwort: DEV_ADMIN_PASSWORD in $COMPOSE_ENV)"
-log "Umgebung für Pulsequorum: $GEN/pulsequorum.env"
-log "Bot-Tokens: ./token.sh platform-bot|acme-bot|platform-admin-bot|acme-admin-bot|globex-admin-bot|initech-bot"
+log "done. Issuer: $ISSUER"
+log "Console: $BASE/ui/console (user zitadel-admin, password: DEV_ADMIN_PASSWORD in $COMPOSE_ENV)"
+log "environment for Pulsequorum: $GEN/pulsequorum.env"
+log "Bot tokens: ./token.sh platform-bot|acme-bot|platform-admin-bot|acme-admin-bot|globex-admin-bot|initech-bot"

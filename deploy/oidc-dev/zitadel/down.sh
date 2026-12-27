@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Entfernt die Container und Volumes des lokalen Zitadel (Datenbank wird gelöscht).
-# .generated/ bleibt erhalten; ein neuer ./setup.sh legt die Instanz neu an und überschreibt
-# die Bootstrap-Dateien und Zugangsdaten. Nur für die Entwicklung.
+# Removes the containers and volumes of the local Zitadel (the database is deleted).
+# .generated/ is kept; a new ./setup.sh creates the instance anew and overwrites
+# the bootstrap files and credentials. Development only.
 set -euo pipefail
 
 cd "$(dirname "$0")"

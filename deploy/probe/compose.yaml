@@ -1,6 +1,6 @@
-# Pulsequorum Probe (Pflichtenheft FA-PRB-01 bis FA-PRB-07, ADR 0034, hardening ADR 0044).
+# Pulsequorum Probe (requirements specification FA-PRB-01 to FA-PRB-07, ADR 0034, hardening ADR 0044).
 # Start from the repository root:  docker compose -f deploy/probe/compose.yaml up -d
-# Guide: docs/betrieb/probe.md
+# Guide: docs/operations/probe.md
 #
 # All variables below are read by internal/config/config.go. Unset variables
 # use the defaults documented there; the commented ones are optional.
@@ -33,7 +33,7 @@ services:
       PROBE_ACK_RETAIN: 10m
       # Session idle timeout after missing voter ticks (keepalive = 30s, tick = 5s):
       PROBE_SESSION_TIMEOUT: 15s
-      # Local policy of the probe (ADR 0044, docs/betrieb/probe.md, section "Lokale Richtlinie der Probe").
+      # Local policy of the probe (ADR 0044, docs/operations/probe.md, section "Local probe policy").
       # REQUIRED for private probes (probe joined with a tenant certificate): without this
       # variable the probe exits with an error after joining and keeps its certificate.
       # Comma-separated IP/CIDR entries, optional :port or :from-to, IPv6 with port in brackets.
@@ -50,7 +50,7 @@ services:
       # METRICS_TOKEN_FILE: /run/secrets/metrics_token
       # LOG_LEVEL: info          # debug | info | warn | error
       LOG_FORMAT: json           # json | text
-      # ICMP_MODE: auto          # auto | privileged | unprivileged | off (docs/betrieb/icmp.md)
+      # ICMP_MODE: auto          # auto | privileged | unprivileged | off (docs/operations/icmp.md)
       # SSRF_PROTECTION: auto    # auto | on | off
     # Read-only root filesystem (ADR 0044). Writable paths: /data (volume below) and /tmp (tmpfs).
     read_only: true

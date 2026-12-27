@@ -40,7 +40,7 @@ func init() {
 	register(Scenario{
 		ID:    "as05",
 		Label: "AS-05",
-		Title: "Knoten mit gesperrtem Egress: kein DOWN für Ziele, Systemalert node_impaired, Ausschluss und Rückkehr",
+		Title: "Node with blocked egress: no DOWN for targets, system alert node_impaired, exclusion and return",
 		Run:   runAS05,
 	})
 }
@@ -290,7 +290,7 @@ func as05RunBlockPhase(ctx context.Context, env *Env, cl *harness.Cluster, l as0
 	rep.Check("No DOWN for the majority monitors while the egress is blocked", "0 DOWN (target healthy)", fmt.Sprint(majDown), majDown == 0)
 	anyDown, anyAt := countWhere(env.Ntfy, t0, downOf([]string{anyName}))
 	rep.Info("DOWN for the 'any' monitor during the block",
-		"ADR 0022 Konsequenzen: bei any kann bis zum Ausschluss ein falsches DOWN entstehen; reported, not judged",
+		"ADR 0022 consequences: with any, a false DOWN can arise until exclusion; reported, not judged",
 		fmt.Sprintf("%d DOWN, first +%s, impaired at +%s", anyDown, firstSince(anyAt, t0), sinceOrNone(impairedAt, t0)))
 	return t0, nil
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 The Pulsequorum Authors
 
-// Package checker defines the monitor type plugins (Konzept 11.2, FA-CHK-01).
+// Package checker defines the monitor type plugins (concept 11.2, FA-CHK-01).
 // Voters and probes run the same plugins. All network access goes through the
 // Dialer in Env, so the SSRF policy applies to every check (FA-CHK-04).
 package checker
@@ -55,7 +55,7 @@ const (
 	ClassInternal    ErrorClass = "internal"
 )
 
-// maxMessageLen limits stored messages (Pflichtenheft 11.2: max. 1 KB).
+// maxMessageLen limits stored messages (requirements 11.2: max. 1 KB).
 const maxMessageLen = 1024
 
 // Result is the outcome of one check.
@@ -105,7 +105,7 @@ type Checker interface {
 	// Name is the display name, e.g. "HTTP(S)".
 	Name() string
 	// ConfigSchema is the JSON Schema (draft 2020-12) of the configuration; the
-	// UI renders its form from it (Konzept 11.2).
+	// UI renders its form from it (concept 11.2).
 	ConfigSchema() json.RawMessage
 	// Validate checks semantic rules the schema cannot express. It runs after
 	// schema validation.

@@ -1,19 +1,19 @@
-# Lokaler Zitadel für manuelle End-to-End-Tests des OIDC-Modus (Profil zitadel, OIDC_TENANCY=multi).
-# NUR ENTWICKLUNG: HTTP statt TLS, Geheimnisse liegen in .generated/ (chmod 600), keine Backups.
+# Local Zitadel for manual end-to-end tests of the OIDC mode (profile zitadel, OIDC_TENANCY=multi).
+# DEVELOPMENT ONLY: HTTP instead of TLS, secrets are kept in .generated/ (chmod 600), no backups.
 #
-# Start über setup.sh (erzeugt .generated/compose.env mit Masterkey und Passwörtern).
+# Start via setup.sh (creates .generated/compose.env with master key and passwords).
 # Manuell: podman-compose -f compose.yaml --env-file .generated/compose.env up -d
 #
-# Ports (nur Loopback):
-#   Zitadel API und Konsole  http://localhost:8082   (ExternalDomain localhost, ExternalPort 8082, kein TLS)
-#   Login V2 (eigene UI)     http://localhost:3000/ui/v2/login/
+# Ports (loopback only):
+#   Zitadel API and console  http://localhost:8082   (ExternalDomain localhost, ExternalPort 8082, no TLS)
+#   Login V2 (own UI)        http://localhost:3000/ui/v2/login/
 #
-# Versionen: Zitadel v4.20.3 (letztes stabiles v4-Release), Postgres 17.12.
-# Login V2 ist in v4 Pflicht und läuft als eigener Container (zitadel-login).
-# Der Zitadel-Core liefert die UI nicht selbst aus; deshalb liegt Login V2 auf Port 3000 statt
-# unter /ui/v2/login auf Port 8082 (kein Reverse-Proxy nötig). Siehe Abschnitt Zitadel in deploy/oidc-dev/README.md.
+# Versions: Zitadel v4.20.3 (latest stable v4 release), Postgres 17.12.
+# Login V2 is mandatory in v4 and runs as its own container (zitadel-login).
+# The Zitadel core does not serve the UI itself; therefore Login V2 is on port 3000 instead of
+# under /ui/v2/login on port 8082 (no reverse proxy needed). See the Zitadel section in deploy/oidc-dev/README.md.
 #
-# Bootstrap-Dateien (PAT des IAM-Admins, Login-Client-PAT) landen per Bind-Mount in .generated/bootstrap.
+# Bootstrap files (PAT of the IAM admin, login client PAT) end up in .generated/bootstrap via a bind mount.
 
 name: pulsequorum-zitadel
 
@@ -52,7 +52,7 @@ services:
       ZITADEL_TLS_ENABLED: "false"
       ZITADEL_DATABASE_POSTGRES_DSN: "postgres://zitadel:${PG_PASSWORD}@postgres:5432/zitadel?sslmode=disable"
 
-      # Erster Start: Organisation der Plattform, Maschinenbenutzer für die Verwaltung per PAT.
+      # First start: organization of the platform, machine user for administration via PAT.
       ZITADEL_FIRSTINSTANCE_INSTANCENAME: pulsequorum-dev
       ZITADEL_FIRSTINSTANCE_ORG_NAME: platform
       ZITADEL_FIRSTINSTANCE_PATPATH: /zitadel/bootstrap/iam-admin.pat
@@ -71,7 +71,7 @@ services:
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORD: ${DEV_ADMIN_PASSWORD}
       ZITADEL_FIRSTINSTANCE_ORG_HUMAN_PASSWORDCHANGEREQUIRED: "false"
 
-      # Login V2 ist Pflicht und liegt auf Port 3000 (siehe Kopf der Datei).
+      # Login V2 is mandatory and on port 3000 (see the header of the file).
       ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_REQUIRED: "true"
       ZITADEL_DEFAULTINSTANCE_FEATURES_LOGINV2_BASEURI: "http://localhost:3000/ui/v2/login/"
       ZITADEL_OIDC_DEFAULTLOGINURLV2: "http://localhost:3000/ui/v2/login/login?authRequest="

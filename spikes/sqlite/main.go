@@ -1,9 +1,9 @@
 // Spike AP-0.15 (O-07): Benchmark modernc.org/sqlite vs. github.com/ncruces/go-sqlite3
-// mit Heartbeat-Last nach ADR 0004. Wegwerf-Code unter spikes/, nicht fuer Produktion.
+// with heartbeat load per ADR 0004. Throwaway code under spikes/, not for production.
 //
 //	go run . -driver=modernc -variant=rowid -rows=1080000
 //	go run . -driver=ncruces -variant=without-rowid -rows=6480000
-//	go run . -summarize            # schreibt RESULTS.md aus results/*.json
+//	go run . -summarize            # writes RESULTS.md from results/*.json
 package main
 
 import (
@@ -71,14 +71,14 @@ type result struct {
 func main() {
 	driver := flag.String("driver", "modernc", "modernc | ncruces")
 	variant := flag.String("variant", "rowid", "rowid | without-rowid")
-	rows := flag.Int64("rows", 1_080_000, "Zeilen laden (aufgerundet auf volle 20-s-Intervalle a 3000 Zeilen)")
-	concSec := flag.Int("conc-seconds", 30, "Dauer der Last-Phase (1 Schreiber + 8 Leser)")
-	thinkMs := flag.Int("think-ms", 0, "Pause zwischen Leser-Queries in ms (0 = Leser laufen am Anschlag)")
-	dir := flag.String("dir", "", "Verzeichnis fuer DB-Dateien (Default: Temp-Verzeichnis, danach geloescht)")
-	keep := flag.Bool("keep", false, "DB-Dateien nach dem Lauf behalten")
-	resultsDir := flag.String("results", "results", "Verzeichnis fuer JSON-Ergebnisse")
-	summarize := flag.Bool("summarize", false, "nur RESULTS.md aus dem Ergebnisverzeichnis schreiben")
-	resultsMD := flag.String("results-md", "RESULTS.md", "Ziel fuer -summarize")
+	rows := flag.Int64("rows", 1_080_000, "rows to load (rounded up to full 20-s intervals of 3000 rows)")
+	concSec := flag.Int("conc-seconds", 30, "duration of the load phase (1 writer + 8 readers)")
+	thinkMs := flag.Int("think-ms", 0, "pause between reader queries in ms (0 = readers run at full speed)")
+	dir := flag.String("dir", "", "directory for DB files (default: temp directory, deleted afterwards)")
+	keep := flag.Bool("keep", false, "keep DB files after the run")
+	resultsDir := flag.String("results", "results", "directory for JSON results")
+	summarize := flag.Bool("summarize", false, "only write RESULTS.md from the results directory")
+	resultsMD := flag.String("results-md", "RESULTS.md", "target for -summarize")
 	flag.Parse()
 
 	if *summarize {
@@ -153,7 +153,7 @@ func run(opts runOptions) error {
 	fmt.Printf("== driver=%s variant=%s rows=%d (%d Intervalle, %.2f h simuliert) db=%s\n",
 		driver, variant, loadRows, intervals, simHours, dbPath)
 
-	// ---- Setup: Schreib-Handle (1 Verbindung) ----
+	// ---- Setup: write handle (1 connection) ----
 	w, err := sql.Open(cfg.sqlName, cfg.writerDSN(dbPath))
 	if err != nil {
 		return err
@@ -183,7 +183,7 @@ func run(opts runOptions) error {
 	res.Pragmas = got
 	fmt.Printf("writer pragmas OK: %v\n", got)
 
-	// ---- Setup: Lese-Pool (max 8), mode=ro ----
+	// ---- Setup: read pool (max 8), mode=ro ----
 	r, err := sql.Open(cfg.sqlName, cfg.readerDSN(dbPath))
 	if err != nil {
 		return err
@@ -192,7 +192,7 @@ func run(opts runOptions) error {
 	r.SetMaxOpenConns(numReaders)
 	r.SetMaxIdleConns(numReaders)
 
-	// Alle 8 Leser-Verbindungen gleichzeitig halten, damit jede einzeln geprueft wird.
+	// Hold all 8 reader connections at the same time so that each one is checked individually.
 	conns := make([]*sql.Conn, 0, numReaders)
 	for i := 0; i < numReaders; i++ {
 		c, err := r.Conn(ctx)
@@ -216,7 +216,7 @@ func run(opts runOptions) error {
 	res.Verified = len(conns)
 	fmt.Printf("reader pragmas OK on %d/%d conns\n", res.Verified, numReaders)
 
-	// ---- 1. Batch-Insert ----
+	// ---- 1. Batch insert ----
 	g := newGenerator(42)
 	ls, err := loadPhase(ctx, w, g, intervals)
 	if err != nil {
@@ -229,16 +229,16 @@ func run(opts runOptions) error {
 	res.LoadTxMaxMs = ms(maxDur(ls.txDur))
 	fmt.Printf("load: %d rows in %.1f s = %.0f rows/s\n", ls.rows, ls.sec, res.LoadRowsPerSec)
 
-	// ---- 4. DB-Groesse nach Load (nach Checkpoint) ----
+	// ---- 4. DB size after load (after checkpoint) ----
 	if err := checkpointTruncate(ctx, w); err != nil {
 		return err
 	}
 	dbPathMB := fileMB(dbPath)
 	res.DBMBAfterLoad = dbPathMB
 	res.MBPerMillionRows = dbPathMB / (float64(loadRows) / 1e6)
-	fmt.Printf("db after load: %.1f MB (%.1f MB per 1 Mio. Zeilen)\n", dbPathMB, res.MBPerMillionRows)
+	fmt.Printf("db after load: %.1f MB (%.1f MB per 1 million rows)\n", dbPathMB, res.MBPerMillionRows)
 
-	// ---- 2. Gleichzeitige Last ----
+	// ---- 2. Concurrent load ----
 	monitors := g.monitors[:]
 	var lastTs atomic.Int64
 	lastTs.Store(epochMs + intervals*intervalMs)
@@ -269,8 +269,8 @@ func run(opts runOptions) error {
 		cs.sec, res.ConcWriterRowsPerSec, res.ConcReaderQueries, res.ConcReaderP50Ms, res.ConcReaderP95Ms,
 		cs.busy, cs.other, cs.maxWALMB)
 
-	// WAL nach der Lastphase zuruecksetzen, damit die Retention nicht fuer das
-	// aufgelaufene WAL bezahlt (Dauer separat gemessen, nicht in Retention-Zeit).
+	// Reset the WAL after the load phase, so that retention does not pay for the
+	// accumulated WAL (duration measured separately, not counted in retention time).
 	ckT := time.Now()
 	if err := checkpointTruncate(ctx, w); err != nil {
 		return err
@@ -278,7 +278,7 @@ func run(opts runOptions) error {
 	res.CkptAfterConcSec = time.Since(ckT).Seconds()
 	fmt.Printf("checkpoint(TRUNCATE) after concurrent phase: %.2f s\n", res.CkptAfterConcSec)
 
-	// ---- 3. Retention: Hälfte der geladenen Daten ----
+	// ---- 3. Retention: half of the loaded data ----
 	cutoff := epochMs + (intervals/2)*intervalMs
 	rs, err := retention(ctx, w, variant, cutoff)
 	if err != nil {
@@ -331,7 +331,7 @@ func run(opts runOptions) error {
 	return nil
 }
 
-// ---------- Zusammenfassung ----------
+// ---------- Summary ----------
 
 func summarizeResults(resultsDir, target string) error {
 	files, err := filepath.Glob(filepath.Join(resultsDir, "*.json"))
@@ -366,10 +366,10 @@ func summarizeResults(resultsDir, target string) error {
 	defer f.Close()
 	p := func(format string, a ...any) { fmt.Fprintf(f, format, a...) }
 
-	p("# Ergebnisse: SQLite-Spike (AP-0.15, O-07)\n\n")
-	p("Generiert von `go run . -summarize` aus `results/*.json`. Setup, Maschine und Interpretation: siehe `README.md`.\n\n")
-	p("## Insert, Lese-/Schreiblast\n\n")
-	p("| Treiber | Tabelle | Zeilen (Std. simuliert) | Insert Zeilen/s | Tx p50 / p95 / max (ms) | Last: Schreiben Zeilen/s | Last: Schreib-Tx p95 (ms) | Last: Leser-Queries | Leser p50 / p95 / max (ms) | SQLITE_BUSY | Sonstige Fehler | Max. WAL unter Last (MB) |\n")
+	p("# Results: SQLite spike (AP-0.15, O-07)\n\n")
+	p("Generated by `go run . -summarize` from `results/*.json`. For setup, machine and interpretation see `README.md`.\n\n")
+	p("## Insert, read/write load\n\n")
+	p("| Driver | Table | Rows (hours simulated) | Insert rows/s | Tx p50 / p95 / max (ms) | Load: writing rows/s | Load: write tx p95 (ms) | Load: reader queries | Readers p50 / p95 / max (ms) | SQLITE_BUSY | Other errors | Max. WAL under load (MB) |\n")
 	p("|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range all {
 		p("| %s | %s | %d (%.2f h) | %.0f | %.2f / %.2f / %.1f | %.0f | %.2f | %d | %.2f / %.2f / %.1f | %d | %d | %.1f |\n",
@@ -379,8 +379,8 @@ func summarizeResults(resultsDir, target string) error {
 			r.ConcReaderP50Ms, r.ConcReaderP95Ms, r.ConcReaderMaxMs,
 			r.ConcBusyErrors, r.ConcOtherErrors, r.ConcMaxWALMB)
 	}
-	p("\n## Retention, Speichergroesse\n\n")
-	p("| Treiber | Tabelle | Zeilen | Geloescht | Batches (5k) | Retention gesamt (s) | Batch p95 / max (ms) | DB nach Load (MB) | MB je 1 Mio. Zeilen | WAL vor Checkpoint (MB) | DB nach Delete (MB) | incremental_vacuum (s) | DB nach VACUUM (MB) | Freelist vor / nach (Seiten) | WAL nach VACUUM (MB) |\n")
+	p("\n## Retention, storage size\n\n")
+	p("| Driver | Table | Rows | Deleted | Batches (5k) | Retention total (s) | Batch p95 / max (ms) | DB after load (MB) | MB per 1 million rows | WAL before checkpoint (MB) | DB after delete (MB) | incremental_vacuum (s) | DB after VACUUM (MB) | Freelist before / after (pages) | WAL after VACUUM (MB) |\n")
 	p("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	for _, r := range all {
 		p("| %s | %s | %d | %d | %d | %.1f | %.1f / %.1f | %.1f | %.1f | %.1f | %.1f | %.2f | %.1f | %d / %d | %.1f |\n",
@@ -394,7 +394,7 @@ func summarizeResults(resultsDir, target string) error {
 
 func variantLabel(r result) string {
 	if r.ThinkMs > 0 {
-		return fmt.Sprintf("%s (Leser-Pause %d ms)", r.Variant, r.ThinkMs)
+		return fmt.Sprintf("%s (reader pause %d ms)", r.Variant, r.ThinkMs)
 	}
 	return r.Variant
 }

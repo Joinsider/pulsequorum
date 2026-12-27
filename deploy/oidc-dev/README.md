@@ -1,122 +1,122 @@
-# Lokale OIDC-Testumgebungen
+# Local OIDC test environments
 
-Lokale Identity-Provider für die manuelle Ende-zu-Ende-Prüfung der OIDC-Anmeldung von Pulsequorum (siehe [docs/betrieb/oidc.md](../../docs/betrieb/oidc.md)).
+Local identity providers for the manual end-to-end check of Pulsequorum's OIDC sign-in (see [docs/operations/oidc.md](../../docs/operations/oidc.md)).
 
-> **Nur Entwicklung.** Die Instanzen laufen ohne TLS im `start-dev`-Modus, binden nur an `127.0.0.1` und enthalten feste Testrollen. Sie sind nicht für den Produktivbetrieb gedacht.
+> **Development only.** The instances run without TLS in `start-dev` mode, bind only to `127.0.0.1` and contain fixed test roles. They are not intended for production operation.
 
 ## Keycloak
 
-Verzeichnis: `keycloak/`. Image: `quay.io/keycloak/keycloak:26.8.2`. Die Instanz lauscht auf `http://localhost:8081`, Realm `uptime`.
+Directory: `keycloak/`. Image: `quay.io/keycloak/keycloak:26.8.2`. The instance listens on `http://localhost:8081`, realm `uptime`.
 
-### Voraussetzungen
+### Prerequisites
 
-- Podman (rootless, unter macOS mit `podman machine`), `podman compose` (delegiert an `podman-compose`), `curl`, `openssl`, `python3`.
+- Podman (rootless, on macOS with `podman machine`), `podman compose` (delegates to `podman-compose`), `curl`, `openssl`, `python3`.
 
-### Verwendung
+### Usage
 
 ```bash
 cd deploy/oidc-dev/keycloak
-./setup.sh                     # starten, Testnutzer anlegen, Cluster-Umgebung schreiben (idempotent)
-./token.sh admin@example.test  # Access-Token auf stdout (Passwort aus .generated/credentials.env)
-./down.sh                      # Container und Volumes entfernen
+./setup.sh                     # start, create test users, write cluster environment (idempotent)
+./token.sh admin@example.test  # access token to stdout (password from .generated/credentials.env)
+./down.sh                      # remove containers and volumes
 ```
 
-Die Skripte erzeugen `.generated/` (Verzeichnis `chmod 700`) mit:
+The scripts create `.generated/` (directory `chmod 700`) with:
 
-- `credentials.env` (`chmod 600`): Admin-Zugang Keycloak und Passwörter der Testnutzer. Wird nur beim ersten Lauf erzeugt und danach nicht überschrieben. Die Datei ist per `.gitignore` ausgeschlossen.
-- `pulsequorum.env`: Umgebungsvariablen für den Cluster im OIDC-Modus. `OIDC_ISSUER` entspricht exakt dem `issuer` aus der Discovery-Datei.
+- `credentials.env` (`chmod 600`): Keycloak admin access and passwords of the test users. Created only on the first run and not overwritten afterwards. The file is excluded via `.gitignore`.
+- `pulsequorum.env`: environment variables for the cluster in OIDC mode. `OIDC_ISSUER` matches the `issuer` from the discovery document exactly.
 
-Die Passwörter werden nie ausgegeben.
+Passwords are never printed.
 
-### Testnutzer
+### Test users
 
-| Nutzer | Realm-Rolle | Erwartung im Cluster |
+| User | Realm role | Expectation in the cluster |
 | --- | --- | --- |
-| `admin@example.test` | `platform-admin` | Vollzugriff |
-| `editor@example.test` | `tenant-editor` | Bearbeitung im Mandanten |
-| `nobody@example.test` | `staff` | Token wird ausgestellt, der Cluster lehnt die Anfrage mit `403` ab (keine gültige Rolle) |
+| `admin@example.test` | `platform-admin` | Full access |
+| `editor@example.test` | `tenant-editor` | Editing within the tenant |
+| `nobody@example.test` | `staff` | Token is issued, the cluster rejects the request with `403` (no valid role) |
 
 ### Clients
 
-- `pulsequorum-spa`: öffentlicher Client, nur Authorization Code mit PKCE (`S256`). Redirect `http://localhost:8080/auth/callback`, Post-Logout `http://localhost:8080/login`, Web Origin `http://localhost:8080`. `offline_access` ist als optionaler Scope freigegeben.
-- `pulsequorum-cli`: öffentlicher Client mit Direct Access Grants (Password Grant). Er dient nur dem Abruf von Tokens in Entwicklungsskripten (`token.sh`).
-- Beide Clients enthalten einen Audience-Mapper, der `aud` = `pulsequorum-api` setzt.
-- Access-Token-Laufzeit im Realm: 900 s.
+- `pulsequorum-spa`: public client, only Authorization Code with PKCE (`S256`). Redirect `http://localhost:8080/auth/callback`, post-logout `http://localhost:8080/login`, web origin `http://localhost:8080`. `offline_access` is allowed as an optional scope.
+- `pulsequorum-cli`: public client with direct access grants (password grant). It is used only to fetch tokens in development scripts (`token.sh`).
+- Both clients contain an audience mapper that sets `aud` = `pulsequorum-api`.
+- Access token lifetime in the realm: 900 s.
 
-Nutzer sind nicht in `realm.json` enthalten; `setup.sh` legt sie über die Admin-REST-API an.
+Users are not contained in `realm.json`; `setup.sh` creates them via the admin REST API.
 
-### Hinweise
+### Notes
 
-- `realm.json` wird nur beim ersten Start eines leeren Containers importiert. Änderungen daran wirken erst nach `./down.sh` und `./setup.sh`.
-- Die Issuer-URL ist `http://localhost:8081/realms/uptime`. Der Cluster braucht `OIDC_INSECURE_HTTP=true`, dafür setzt `setup.sh` die Variable in `pulsequorum.env`.
-- Im Cluster lädt man die Variablen mit `set -a; source deploy/oidc-dev/keycloak/.generated/pulsequorum.env; set +a`.
+- `realm.json` is imported only when an empty container starts for the first time. Changes to it take effect only after `./down.sh` and `./setup.sh`.
+- The issuer URL is `http://localhost:8081/realms/uptime`. The cluster requires `OIDC_INSECURE_HTTP=true`; `setup.sh` sets this variable in `pulsequorum.env`.
+- To load the variables into the cluster, use `set -a; source deploy/oidc-dev/keycloak/.generated/pulsequorum.env; set +a`.
 
 ## Zitadel
 
-Verzeichnis: `zitadel/`. Images (gepinnt): `ghcr.io/zitadel/zitadel:v4.20.3` (letztes stabiles v4-Release), `ghcr.io/zitadel/zitadel-login:v4.20.3` (Login V2) und `postgres:17.12-bookworm`. Zitadel läuft unter `http://localhost:8082` (`ExternalDomain` `localhost`, `ExternalPort` 8082, kein TLS), die Konsole unter `http://localhost:8082/ui/console`.
+Directory: `zitadel/`. Images (pinned): `ghcr.io/zitadel/zitadel:v4.20.3` (latest stable v4 release), `ghcr.io/zitadel/zitadel-login:v4.20.3` (Login V2) and `postgres:17.12-bookworm`. Zitadel runs at `http://localhost:8082` (`ExternalDomain` `localhost`, `ExternalPort` 8082, no TLS), the console at `http://localhost:8082/ui/console`.
 
-Login V2 ist in Zitadel v4 Pflicht und liefert die Anmeldeseite nicht selbst aus. Deshalb läuft es als eigener Container auf `http://localhost:3000/ui/v2/login/`. Es gibt keinen Reverse-Proxy, daher liegt die Anmeldung auf Port 3000 und nicht unter `/ui/v2/login` auf Port 8082. Die Basis-URL ist in `compose.yaml` gesetzt.
+Login V2 is mandatory in Zitadel v4 and does not serve the sign-in page itself. Therefore it runs as a separate container at `http://localhost:3000/ui/v2/login/`. There is no reverse proxy, so the sign-in is on port 3000 and not under `/ui/v2/login` on port 8082. The base URL is set in `compose.yaml`.
 
-### Voraussetzungen
+### Prerequisites
 
-- Podman (rootless, unter macOS mit `podman machine`), `podman-compose`, `curl`, `jq`, `openssl`.
+- Podman (rootless, on macOS with `podman machine`), `podman-compose`, `curl`, `jq`, `openssl`.
 
-### Verwendung
+### Usage
 
 ```bash
 cd deploy/oidc-dev/zitadel
-./setup.sh                 # starten, provisionieren, Umgebung schreiben (idempotent)
-./token.sh platform-bot    # Access-Token des Bots (Client Credentials) auf stdout
+./setup.sh                 # start, provision, write environment (idempotent)
+./token.sh platform-bot    # access token of the bot (client credentials) to stdout
 ./token.sh acme-bot
 ./token.sh platform-admin-bot
 ./token.sh acme-admin-bot
 ./token.sh globex-admin-bot
-./token.sh initech-bot     # ohne Projektrolle (Negativtest)
-./down.sh                  # Container und Volumes entfernen; .generated/ bleibt
+./token.sh initech-bot     # without project role (negative test)
+./down.sh                  # remove containers and volumes; .generated/ remains
 ```
 
-`setup.sh` legt in `.generated/` (Verzeichnis `chmod 700`, Dateien `chmod 600`) an:
+`setup.sh` creates the following in `.generated/` (directory `chmod 700`, files `chmod 600`):
 
-- `compose.env`: Masterkey, Datenbank-, Admin- und Cookie-Geheimnis. Wird nur beim ersten Lauf erzeugt. Der Masterkey muss zur Datenbank passen, deshalb nicht von Hand ändern.
-- `bootstrap/`: PAT des IAM-Admins (`iam-admin.pat`) und Login-Client-PAT (`login-client.pat`), geschrieben vom Zitadel-Start.
+- `compose.env`: master key, database, admin and cookie secrets. Created only on the first run. The master key must match the database, so do not change it by hand.
+- `bootstrap/`: PAT of the IAM admin (`iam-admin.pat`) and login client PAT (`login-client.pat`), written by the Zitadel start.
 - `ids.env`: `PROJECT_ID`, `SPA_CLIENT_ID`, `PLATFORM_ORG_ID`, `ACME_ORG_ID`, `GLOBEX_ORG_ID`, `INITECH_ORG_ID`.
-- `bots.env`: Client-IDs und Client-Secrets der Bots. Bei jedem Lauf neu erzeugt.
-- `users.env`: Passwörter der Testnutzer. Bei jedem Lauf neu gesetzt.
-- `pulsequorum.env`: Umgebung für den Cluster (`AUTH_MODE=oidc`, `OIDC_PROFILE=zitadel`, `OIDC_TENANCY=multi`, Issuer, Audience, Client-IDs, Plattform-Organisation).
+- `bots.env`: client IDs and client secrets of the bots. Regenerated on every run.
+- `users.env`: passwords of the test users. Reset on every run.
+- `pulsequorum.env`: environment for the cluster (`AUTH_MODE=oidc`, `OIDC_PROFILE=zitadel`, `OIDC_TENANCY=multi`, issuer, audience, client IDs, platform organization).
 
-Passwörter und Secrets werden nie ausgegeben. Im Cluster lädt man die Variablen mit `set -a; source deploy/oidc-dev/zitadel/.generated/pulsequorum.env; set +a`.
+Passwords and secrets are never printed. To load the variables into the cluster, use `set -a; source deploy/oidc-dev/zitadel/.generated/pulsequorum.env; set +a`.
 
-### Aufbau
+### Structure
 
-| Objekt | Wert |
+| Object | Value |
 | --- | --- |
-| Plattform-Organisation | `platform` (Standard-Organisation der Instanz) |
-| Weitere Organisationen | `acme` (Kunde), `globex` (Kunde, mit Grant), `initech` (ohne Grant, Negativtest) |
-| Projekt | `pulsequorum`, „Assert Roles on Authentication“ aktiv |
-| Projektrollen | `platform-admin`, `tenant-admin`, `tenant-editor`, `tenant-viewer` |
-| Projekt-Grant an `acme` und `globex` | `tenant-admin`, `tenant-editor`, `tenant-viewer` (ohne `platform-admin`) |
-| Kein Projekt-Grant an `initech` | Tokens der Organisation tragen keine Projektrollen |
-| Anwendung `pulsequorum-spa` | öffentlich (`USER_AGENT`), `AUTH_METHOD_NONE` (PKCE), Code-Flow mit Refresh-Token, JWT-Access-Token mit Rollen-Assertion, Dev-Modus. Redirect `http://localhost:8080/auth/callback`, Post-Logout `http://localhost:8080/login` |
-| Instanz | Access-Token-Laufzeit 900 s (15 min) |
+| Platform organization | `platform` (default organization of the instance) |
+| Further organizations | `acme` (customer), `globex` (customer, with grant), `initech` (without grant, negative test) |
+| Project | `pulsequorum`, "Assert Roles on Authentication" enabled |
+| Project roles | `platform-admin`, `tenant-admin`, `tenant-editor`, `tenant-viewer` |
+| Project grant to `acme` and `globex` | `tenant-admin`, `tenant-editor`, `tenant-viewer` (without `platform-admin`) |
+| No project grant to `initech` | Tokens of the organization carry no project roles |
+| Application `pulsequorum-spa` | public (`USER_AGENT`), `AUTH_METHOD_NONE` (PKCE), code flow with refresh token, JWT access token with role assertion, dev mode. Redirect `http://localhost:8080/auth/callback`, post-logout `http://localhost:8080/login` |
+| Instance | Access token lifetime 900 s (15 min) |
 
-Testnutzer und Bots:
+Test users and bots:
 
-| Name | Organisation | Berechtigung |
+| Name | Organization | Permission |
 | --- | --- | --- |
 | `admin@platform.example.test` | `platform` | `platform-admin` |
 | `editor@acme.example.test` | `acme` | `tenant-editor` |
-| `platform-bot` (Maschinenbenutzer) | `platform` | `tenant-admin` |
-| `acme-bot` (Maschinenbenutzer) | `acme` | `tenant-viewer` |
-| `platform-admin-bot` (Maschinenbenutzer) | `platform` | `platform-admin` |
-| `acme-admin-bot` (Maschinenbenutzer) | `acme` | `tenant-admin` |
-| `globex-admin-bot` (Maschinenbenutzer) | `globex` | `tenant-admin` |
-| `initech-bot` (Maschinenbenutzer) | `initech` | keine (Token ohne Projektrolle, Negativtest) |
+| `platform-bot` (machine user) | `platform` | `tenant-admin` |
+| `acme-bot` (machine user) | `acme` | `tenant-viewer` |
+| `platform-admin-bot` (machine user) | `platform` | `platform-admin` |
+| `acme-admin-bot` (machine user) | `acme` | `tenant-admin` |
+| `globex-admin-bot` (machine user) | `globex` | `tenant-admin` |
+| `initech-bot` (machine user) | `initech` | none (token without project role, negative test) |
 
-Zusätzlich gibt es den Admin `zitadel-admin` in `platform` (Passwort: `DEV_ADMIN_PASSWORD` in `compose.env`). Er dient nur der Konsole.
+In addition, there is the admin `zitadel-admin` in `platform` (password: `DEV_ADMIN_PASSWORD` in `compose.env`). It is used only for the console.
 
-### Hinweise
+### Notes
 
-- Zitadel verwendet für Maschinenbenutzer als Client-ID den Benutzernamen (`platform-bot`, `acme-bot`), nicht die Benutzer-ID. Ihre Tokens enthalten **kein** `azp`, sondern nur `client_id` (RFC 9068). Seit ADR 0028 zählt `client_id` wie `azp`, der Standard `OIDC_REQUIRE_AZP=true` bleibt also richtig. Die Client-IDs der Bots stehen in `OIDC_CLIENT_IDS`.
-- `setup.sh` ist idempotent und lässt Ressourcen bestehen. Die Passwörter und Bot-Secrets werden jedes Mal neu erzeugt.
-- Nach `./down.sh` ist die Datenbank leer. Ein neues `./setup.sh` legt die Instanz neu an und überschreibt die Bootstrap-Dateien.
-- Nur Entwicklung: HTTP, Loopback-Ports, Passwörter in Dateien unter `.generated/`.
+- For machine users, Zitadel uses the user name as client ID (`platform-bot`, `acme-bot`), not the user ID. Their tokens contain **no** `azp`, only `client_id` (RFC 9068). Since ADR 0028, `client_id` counts as `azp`, so the default `OIDC_REQUIRE_AZP=true` remains correct. The client IDs of the bots are listed in `OIDC_CLIENT_IDS`.
+- `setup.sh` is idempotent and leaves resources in place. Passwords and bot secrets are regenerated every time.
+- After `./down.sh` the database is empty. A new `./setup.sh` creates the instance anew and overwrites the bootstrap files.
+- Development only: HTTP, loopback ports, passwords in files under `.generated/`.

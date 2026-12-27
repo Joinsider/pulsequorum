@@ -1,64 +1,62 @@
-# ADR 0002: Go-HTTP-Stack, Konfiguration und Logging
+# ADR 0002: Go HTTP stack, configuration and logging
 
 |                 |                                                                                              |
 |-----------------|----------------------------------------------------------------------------------------------|
 | **Status**      | Accepted                                                                                     |
-| **Datum**       | 2026-10-19                                                                                   |
-| **Entscheider** | Projektinhaber                                                                                     |
-| **Bezug**       | FA-NODE-02, FA-NODE-05, FA-NODE-07, FA-API-01..05, Konzept 18.1 (chi, coder/websocket, slog) |
+| **Date**        | 2026-10-19                                                                                   |
+| **Decider**     | Project owner                                                                                     |
+| **References**  | FA-NODE-02, FA-NODE-05, FA-NODE-07, FA-API-01..05, Concept 18.1 (chi, coder/websocket, slog) |
 
-## Kontext
+## Context
 
-Das Konzept sieht `net/http` + `chi` als Router vor. Seit Go 1.22 unterstützt `http.ServeMux` Methoden und Pfadparameter
-(`GET /api/v1/monitors/{id}`). Jede zusätzliche Abhängigkeit muss lizenzrechtlich (Dual Licensing) und
-sicherheitstechnisch gepflegt werden. Die REST-Schicht wird aus der OpenAPI-Spezifikation generiert (ADR 0003); der
-Generator muss den Router unterstützen.
+The concept foresees `net/http` + `chi` as the router. Since Go 1.22, `http.ServeMux` supports methods and path
+parameters (`GET /api/v1/monitors/{id}`). Every additional dependency must be maintained with regard to licensing (dual
+licensing) and security. The REST layer is generated from the OpenAPI specification (ADR 0003); the generator must
+support the router.
 
-## Optionen
+## Options
 
-### Option A: Standardbibliothek `net/http.ServeMux` + eigene Middleware
+### Option A: Standard library `net/http.ServeMux` + own middleware
 
-- Vorteile: Keine Abhängigkeit; Pfadparameter und Methoden-Routing nativ; von `oapi-codegen` als `std-http-server`
-  unterstützt.
-- Nachteile: Middleware-Gruppen/Sub-Router muss man selbst zusammenstecken (wenige Zeilen).
+- Pros: No dependency; path parameters and method routing are native; supported by `oapi-codegen` as `std-http-server`.
+- Cons: Middleware groups/sub-routers have to be assembled manually (a few lines).
 
-### Option B: `go-chi/chi/v5` (wie im Konzept)
+### Option B: `go-chi/chi/v5` (as in the concept)
 
-- Vorteile: Bewährt, komfortable Middleware-Gruppen, viele Beispiele.
-- Nachteile: Zusätzliche Abhängigkeit ohne funktionalen Mehrwert gegenüber Go ≥ 1.22.
+- Pros: Proven, convenient middleware groups, many examples.
+- Cons: Additional dependency without functional benefit over Go ≥ 1.22.
 
 ### Option C: Framework (Echo, Gin, Fiber)
 
-- Nachteile: Eigene Handler-Signaturen, schlechtere Kompatibilität mit `net/http`-Ökosystem; Fiber nicht `net/http`
-  -kompatibel.
+- Cons: Own handler signatures, poorer compatibility with the `net/http` ecosystem; Fiber is not `net/http`-compatible.
 
-## Entscheidung
+## Decision
 
-**Option A (Abweichung vom Konzept: kein chi).** Wechsel zu chi bleibt jederzeit mit geringem Aufwand möglich, da beide
-`http.Handler` nutzen.
+**Option A (deviation from the concept: no chi).** A switch to chi remains possible at any time with little effort, since
+both use `http.Handler`.
 
-Weitere Festlegungen:
+Further decisions:
 
-- **Konfiguration:** Umgebungsvariablen, eingelesen in ein typisiertes `config.Config` mit eigener, kleiner
-  Parser-Funktion (Standardbibliothek), Validierung beim Start, dokumentierte Defaults. Keine Konfigurationsbibliothek.
-- **Logging:** `log/slog`, Format `json` (Standard) oder `text`, Level per `LOG_LEVEL`. Geheimnisse werden über einen
-  `slog.LogValuer`-Typ maskiert.
-- **WebSocket:** `github.com/coder/websocket` (ISC), wie im Konzept.
-- **Fehlerformat:** RFC 9457 Problem Details (`application/problem+json`).
-- **Server:** getrennte Timeouts (`ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout` – außer für Streams,
-  `IdleTimeout`), Graceful Shutdown über `signal.NotifyContext` mit 10 s Frist.
-- **Endpunkte ohne Auth:** `/healthz` (Liveness), `/readyz` (Readiness), `/api/v1/health` (öffentliche Kurzinfo),
+- **Configuration:** environment variables, read into a typed `config.Config` with its own small parser function
+  (standard library), validated at startup, documented defaults. No configuration library.
+- **Logging:** `log/slog`, format `json` (default) or `text`, level via `LOG_LEVEL`. Secrets are masked via a
+  `slog.LogValuer` type.
+- **WebSocket:** `github.com/coder/websocket` (ISC), as in the concept.
+- **Error format:** RFC 9457 Problem Details (`application/problem+json`).
+- **Server:** separate timeouts (`ReadHeaderTimeout`, `ReadTimeout`, `WriteTimeout` – except for streams,
+  `IdleTimeout`), graceful shutdown via `signal.NotifyContext` with a 10 s deadline.
+- **Endpoints without auth:** `/healthz` (liveness), `/readyz` (readiness), `/api/v1/health` (public short info),
   `/config.json`.
 
-## Konsequenzen
+## Consequences
 
-- Positiv: Minimale Abhängigkeiten, idiomatisches Go, leichtes Erlernen (Konzept 18.3).
-- Negativ: Etwas eigener Code für Middleware-Ketten.
-- Folgearbeiten: Middleware für Request-ID, Recovery, Logging, CORS, Security-Header, Rate-Limit (P1).
+- Positive: Minimal dependencies, idiomatic Go, easy to learn (Concept 18.3).
+- Negative: Some custom code for middleware chains.
+- Follow-up work: Middleware for request ID, recovery, logging, CORS, security headers, rate limiting (P1).
 
 ## Approval
 
-| Datum      | Status   | Durch    | Anmerkung                                 |
+| Date       | Status   | By       | Note                                      |
 |------------|----------|----------|-------------------------------------------|
 | 2026-10-19 | Proposed | Claude   |                                           |
-| 2026-10-19 | Accepted | Projektinhaber | im Chat für alle ADRs 0001–0011 bestätigt |
+| 2026-10-19 | Accepted | Project owner | confirmed in chat for all ADRs 0001–0011 |

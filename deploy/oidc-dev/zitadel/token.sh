@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Gibt ein Access-Token eines Maschinenbenutzers (Client Credentials) auf stdout aus.
-# Verwendung: ./token.sh <bot>, bot = platform-bot|acme-bot|platform-admin-bot|acme-admin-bot|globex-admin-bot|initech-bot
-# Geheimnisse werden nie ausgegeben. Fehler gehen nach stderr ohne Antwortkörper mit Geheimnissen.
+# Prints an access token of a machine user (client credentials) to stdout.
+# Usage: ./token.sh <bot>, bot = platform-bot|acme-bot|platform-admin-bot|acme-admin-bot|globex-admin-bot|initech-bot
+# Secrets are never printed. Errors go to stderr, without a response body that contains secrets.
 set -euo pipefail
 
 cd "$(dirname "$0")"
 
 usage() {
-  echo "Verwendung: $0 platform-bot|acme-bot|platform-admin-bot|acme-admin-bot|globex-admin-bot|initech-bot" >&2
+  echo "Usage: $0 platform-bot|acme-bot|platform-admin-bot|acme-admin-bot|globex-admin-bot|initech-bot" >&2
   exit 2
 }
 [[ $# -eq 1 ]] || usage
@@ -22,7 +22,7 @@ case "$1" in
 esac
 
 [[ -f .generated/ids.env && -f .generated/bots.env ]] || {
-  echo "FEHLER: .generated/ fehlt. Zuerst ./setup.sh ausführen." >&2
+  echo "ERROR: .generated/ is missing. Run ./setup.sh first." >&2
   exit 1
 }
 # shellcheck disable=SC1091
@@ -37,7 +37,7 @@ client_secret="${!client_secret_var}"
 
 scope="openid urn:zitadel:iam:user:resourceowner urn:zitadel:iam:org:project:id:${PROJECT_ID}:aud urn:zitadel:iam:org:projects:roles"
 
-# Die Zugangsdaten gehen über eine curl-Konfiguration (-K), damit sie nicht in der Prozessliste stehen.
+# The credentials are passed via a curl configuration (-K), so that they do not appear in the process list.
 tmp_body="$(mktemp)"
 trap 'rm -f "$tmp_body"' EXIT
 code="$(curl -sS -m 30 -o "$tmp_body" -w '%{http_code}' -K <(printf 'user = "%s:%s"\n' "$client_id" "$client_secret") \
@@ -46,8 +46,8 @@ code="$(curl -sS -m 30 -o "$tmp_body" -w '%{http_code}' -K <(printf 'user = "%s:
   "http://localhost:8082/oauth/v2/token")"
 
 if [[ "$code" != "200" ]]; then
-  echo "FEHLER: Token-Endpunkt antwortete mit HTTP $code" >&2
-  jq -r '.error // .message // "keine Fehlerdetails"' "$tmp_body" >&2 || true
+  echo "ERROR: token endpoint responded with HTTP $code" >&2
+  jq -r '.error // .message // "no error details"' "$tmp_body" >&2 || true
   exit 1
 fi
 

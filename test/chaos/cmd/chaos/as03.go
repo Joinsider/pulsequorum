@@ -23,12 +23,12 @@ func init() {
 	register(Scenario{
 		ID:    "as03",
 		Label: "AS-03",
-		Title: "Leader beenden: Failover, genau ein DOWN und ein UP je Monitor",
+		Title: "Terminate leader: failover, exactly one DOWN and one UP per monitor",
 		Run:   runAS03,
 	})
 }
 
-// runAS03 automates AS-03 (docs/pflichtenheft.md): the target of two monitors
+// runAS03 automates AS-03 (docs/requirements.md): the target of two monitors
 // fails, the leader is killed around the time the DOWN alert is due, the
 // survivors elect a new leader within 10 s and every monitor sends exactly
 // one DOWN and, after recovery, exactly one UP. The killed voter rejoins with

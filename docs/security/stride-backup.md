@@ -1,46 +1,46 @@
-# STRIDE: Backup, Export und Restore (AP-5.5a)
+# STRIDE: Backup, Export, and Restore (AP-5.5a)
 
 | | |
 |---|---|
-| **Bezug** | NFA-SEC-08, FA-OBS-03, [ADR 0038](../adr/0038-backup-export-und-restore.md), Runbook [backup.md](../betrieb/backup.md) |
-| **Stand** | 2026-12-04, Branch `feat/AP5.5a-backup-format` |
-| **Umfang** | Export über API und CLI, Backup-Datei, Restore-RPC, Messdaten-Import |
+| **References** | NFA-SEC-08, FA-OBS-03, [ADR 0038](../adr/0038-backup-export-and-restore.md), runbook [backup.md](../operations/backup.md) |
+| **As of** | 2026-12-04, branch `feat/AP5.5a-backup-format` |
+| **Scope** | Export via API and CLI, backup file, restore RPC, measurement data import |
 
-## Werte und Vertrauensgrenzen
+## Assets and Trust Boundaries
 
-**Werte:** Fachdaten aller Mandanten, Passwort- und Token-Hashes, verschlüsselte Geheimnisse (Webhook-URLs, Monitor-Geheimnisse) samt Datenschlüsseln (DEKs), Audit-Log, Messdaten.
+**Assets:** Business data of all tenants, password and token hashes, encrypted secrets (webhook URLs, monitor secrets) including data encryption keys (DEKs), audit log, measurement data.
 
-**Vertrauensgrenzen:**
+**Trust boundaries:**
 
-1. Browser bzw. API-Client → REST-API (`POST /api/v1/admin/backups`).
-2. Node → Backup-Datei außerhalb des Clusters (Ablage des Betreibers).
-3. CLI → lokaler Node über den Cluster-Port (`RestoreBackup`, mTLS).
-4. Backup-Datei → Restore (Inhalt ist bis zur Prüfung nicht vertrauenswürdig).
+1. Browser or API client → REST API (`POST /api/v1/admin/backups`).
+2. Node → backup file outside the cluster (operator's storage).
+3. CLI → local node via the cluster port (`RestoreBackup`, mTLS).
+4. Backup file → restore (content is not trusted until verified).
 
-## Bedrohungen und Maßnahmen
+## Threats and Measures
 
-| # | STRIDE | Bedrohung | Maßnahme | Rest |
+| # | STRIDE | Threat | Measure | Residual risk |
 |---|--------|-----------|----------|------|
-| S1 | Spoofing | Ein Mandanten-Admin oder ein gestohlenes API-Token löst einen Export aus. | Nur Plattform-Admin mit Sitzung; API-Tokens (`ViaToken`) erhalten 403 (`internal/api/backups.go`). | Eine gestohlene Admin-Sitzung kann exportieren, nur an einen Empfänger, den der Angreifer kennt; das Audit-Log zeigt es. |
-| S2 | Spoofing | Ein anderer Node oder eine Probe ruft `RestoreBackup` auf. | Zugriffsstufe `VoterOnly` und zusätzlich: Zertifikats-Node-ID muss die eigene sein (`internal/membership/restore.go`). Die CLI läuft auf dem Node selbst. | Wer das Voter-Zertifikat des Nodes hat, hat ohnehin den Node. |
-| T1 | Tampering | Backup-Datei wird verändert oder abgeschnitten. | age authentifiziert jeden Block; Abschluss mit Mengen und SHA-256; ohne Abschluss kein Import (`internal/backup/format.go`). Der neue Zustand entsteht in einer Kopie und wird erst nach `quick_check` und Mengenprüfung installiert. | Keine. |
-| T2 | Tampering | Eine gültig verschlüsselte, aber bösartig erzeugte Datei (Angreifer kennt einen Public-Key des Betreibers) schleust Daten ein. | age-Empfänger-Backups kann jeder mit dem Public-Key erzeugen. Restore braucht aber die Identität des Betreibers zum Entschlüsseln **und** läuft nur auf dem Node mit Operator-Zugang in einen frischen Cluster. Jeder Datensatz wird typisiert dekodiert; unbekannte Typen und Versionen brechen ab. | Der Betreiber muss nur eigene Dateien restoren (Runbook: Prüfsumme, Herkunft). |
-| T3 | Tampering | Restore überschreibt einen produktiven Cluster. | `checkFresh` vor und nach dem Aufbau: Leader, einziger Member, keine Fachdaten, kein Marker `restored_from` (`CheckRestorable`). | Keine. |
-| R1 | Repudiation | Export oder Restore bleibt unbemerkt. | `RecordBackup` (Befehlsstufe 12) mit Akteur, Empfänger-Fingerprints und Umfang; beim API-Export **vor** dem ersten Byte. CLI-Export: Eintrag nach dem Schreiben, sonst Warnung `complete but unaudited`. | Unter Stufe 12 nur Log-Eintrag; CLI-Export mit fehlgeschlagenem Audit ist möglich (bewusst, Datei bleibt). Restore mit fehlgeschlagenem Audit bleibt angewandt (Runbook). |
-| I1 | Information disclosure | Backup-Datei gelangt an Dritte. | Verschlüsselung ist Pflicht, kein Klartextmodus. age X25519 oder hybrid; Passphrase nur in der CLI, mindestens 16 Zeichen, scrypt. Der Cluster kann Empfänger-Backups nicht selbst lesen. | Hashes und Metadaten sind nach Verlust der Identität für den Finder lesbar. |
-| I2 | Information disclosure | DEKs oder Geheimnisse geraten in Logs oder Fehlermeldungen. | `SecretKey` verbirgt den DEK in `String`, `GoString`, `LogValue`; DEKs werden nach Gebrauch gelöscht (`Wipe`). Fehler beim Entschlüsseln und Parsen nennen weder Eingabe noch Schlüssel (`ErrDecrypt`, nur Eintragsnummer bei Empfängern). Passphrase und Identität werden nie als Argument übergeben. | Go-Speicher kann Kopien halten (GC); kein `mlock`. |
-| I3 | Information disclosure | Temporäre Dateien (VACUUM-Kopie, Spool, Restore-Zustand) bleiben liegen. | Modus 0600 im `DATA_DIR`; Entfernen per `defer` und beim Start (`RemoveStaleBackupCopies`, `RemoveStaleSpools`). | Nach einem Absturz bis zum nächsten Start im `DATA_DIR`, das ohnehin `state.db` enthält. |
-| I4 | Information disclosure | Der Master-Key des Quellclusters wird für den Zielcluster gebraucht und dabei verteilt. | DEKs werden ins Backup umverpackt und im Ziel mit dessen eigenem KEK gewrappt; der alte KEK verlässt den Quellcluster nie. | Keine. |
-| I5 | Information disclosure | Der Download wird von Caches oder Browsern gespeichert. | `Cache-Control: no-store`, `Content-Disposition: attachment`. | Der Browser legt die Datei im Download-Ordner ab (verschlüsselt). |
-| D1 | Denial of service | Viele parallele Exporte belasten Node und Platte. | Höchstens ein API-Export je Node (429, `Retry-After`); Read-Index-Wartezeit begrenzt (30 s, sonst 503). | Die CLI hat keine Sperre (nur mit Node-Zugang nutzbar). |
-| D2 | Denial of service | Riesige oder endlose Restore-Streams füllen die Platte. | Spool-Grenze 8 GiB (`ResourceExhausted`), Identität höchstens 64 KiB, nur ein Restore gleichzeitig (`ErrRestoreBusy`). | Ein 8-GiB-Spool braucht freien Platz im `DATA_DIR`. |
-| D3 | Denial of service | Eine Passphrase-Datei mit extremem scrypt-Faktor blockiert den Node beim Öffnen. | Work-Factor beim Entschlüsseln auf 20 begrenzt. | Keine. |
-| D4 | Denial of service | Ein langer Download hält eine Lesesperre auf `metrics.db` und lässt das WAL wachsen. | Export liest eine `VACUUM INTO`-Kopie für den Zustand; Messdaten über eine eigene schreibgeschützte Verbindung. Die verlängerte Schreibfrist gilt nur für Plattform-Admins mit Sitzung. | Messdaten-Export hält die Lesesperre bis zum Ende (ADR 0013 C4, beobachten). |
-| E1 | Elevation of privilege | Ein Restore hebt Rechte an (fremde Admins, Org-Bindungen) im Zielcluster. | Restore nur in einen frischen Cluster, den der Betreiber selbst aufsetzt; die Cluster-Identität (CA, Nodes, Join-Tokens) wird nicht übernommen. CLI warnt bei abweichendem `AUTH_MODE`. | Nutzer und API-Tokens des Backups sind danach gültig (beabsichtigt, ADR 0038). |
-| E2 | Elevation of privilege | Über den Restore-Pfad wird ein Mandant einem anderen zugeordnet. | Datensätze werden mit ihren Mandanten-IDs unverändert übernommen; es gibt keinen Mandanten-Import in bestehende Mandanten (ADR 0038, 6B offen). | Keine. |
+| S1 | Spoofing | A tenant admin or a stolen API token triggers an export. | Only platform admin with session; API tokens (`ViaToken`) receive 403 (`internal/api/backups.go`). | A stolen admin session can export, only to a recipient the attacker knows; the audit log shows it. |
+| S2 | Spoofing | Another node or a probe calls `RestoreBackup`. | Access level `VoterOnly` and additionally: certificate node ID must be the node's own (`internal/membership/restore.go`). The CLI runs on the node itself. | Whoever has the voter certificate of the node already has the node. |
+| T1 | Tampering | Backup file is modified or truncated. | age authenticates every block; completion with counts and SHA-256; without completion no import (`internal/backup/format.go`). The new state is created in a copy and installed only after `quick_check` and count verification. | None. |
+| T2 | Tampering | A validly encrypted but maliciously created file (attacker knows an operator public key) injects data. | age recipient backups can be created by anyone with the public key. However, restore requires the operator's identity to decrypt **and** runs only on the node with operator access into a fresh cluster. Every record is decoded with its type; unknown types and versions abort. | The operator must restore only their own files (runbook: checksum, origin). |
+| T3 | Tampering | Restore overwrites a production cluster. | `checkFresh` before and after the build: leader, sole member, no business data, no `restored_from` marker (`CheckRestorable`). | None. |
+| R1 | Repudiation | Export or restore goes unnoticed. | `RecordBackup` (command level 12) with actor, recipient fingerprints, and scope; for the API export **before** the first byte. CLI export: entry after writing, otherwise warning `complete but unaudited`. | At command level 12 only a log entry; CLI export with a failed audit is possible (deliberate, file remains). Restore with a failed audit remains applied (runbook). |
+| I1 | Information disclosure | Backup file reaches third parties. | Encryption is mandatory; no plaintext mode. age X25519 or hybrid; passphrase only in the CLI, at least 16 characters, scrypt. The cluster cannot read recipient backups itself. | Hashes and metadata are readable to the finder after loss of the identity. |
+| I2 | Information disclosure | DEKs or secrets end up in logs or error messages. | `SecretKey` hides the DEK in `String`, `GoString`, `LogValue`; DEKs are wiped after use (`Wipe`). Errors when decrypting and parsing name neither input nor key (`ErrDecrypt`, only record number for recipients). Passphrase and identity are never passed as arguments. | Go memory may hold copies (GC); no `mlock`. |
+| I3 | Information disclosure | Temporary files (VACUUM copy, spool, restore state) remain. | Mode 0600 in `DATA_DIR`; removal via `defer` and at startup (`RemoveStaleBackupCopies`, `RemoveStaleSpools`). | After a crash until the next start, in `DATA_DIR`, which contains `state.db` anyway. |
+| I4 | Information disclosure | The master key of the source cluster is needed for the target cluster and is distributed in the process. | DEKs are repacked into the backup and wrapped in the target with its own KEK; the old KEK never leaves the source cluster. | None. |
+| I5 | Information disclosure | The download is stored by caches or browsers. | `Cache-Control: no-store`, `Content-Disposition: attachment`. | The browser saves the file to the download folder (encrypted). |
+| D1 | Denial of service | Many parallel exports strain the node and disk. | At most one API export per node (429, `Retry-After`); read-index wait time limited (30 s, otherwise 503). | The CLI has no lock (usable only with node access). |
+| D2 | Denial of service | Huge or endless restore streams fill the disk. | Spool limit 8 GiB (`ResourceExhausted`), identity at most 64 KiB, only one restore at a time (`ErrRestoreBusy`). | An 8 GiB spool needs free space in `DATA_DIR`. |
+| D3 | Denial of service | A passphrase file with an extreme scrypt factor blocks the node when opened. | Work factor when decrypting capped at 20. | None. |
+| D4 | Denial of service | A long download holds a read lock on `metrics.db` and lets the WAL grow. | Export reads a `VACUUM INTO` copy for the state; measurement data via its own read-only connection. The extended write deadline applies only to platform admins with session. | Measurement data export holds the read lock until the end (ADR 0013 C4, to be monitored). |
+| E1 | Elevation of privilege | A restore elevates privileges (foreign admins, org bindings) in the target cluster. | Restore only into a fresh cluster that the operator sets up themselves; the cluster identity (CA, nodes, join tokens) is not taken over. CLI warns on differing `AUTH_MODE`. | The users and API tokens of the backup are valid afterward (intended, ADR 0038). |
+| E2 | Elevation of privilege | Through the restore path, a tenant is assigned to another one. | Records are adopted unchanged with their tenant IDs; there is no tenant import into existing tenants (ADR 0038, 6B open). | None. |
 
-## Offene Punkte
+## Open Points
 
-- Restore-Test mit echtem Mehrknoten-Cluster (Follower-Beitritt, Fingerprints, Neustart) steht aus (Abnahme FA-OBS-03).
-- CLI-Export ohne Sperre je Node: bewusst, im Runbook dokumentiert.
-- Kennzeichnung `restored` an geschlossenen Incidents (ADR 0038) ist nicht umgesetzt; ohne Sicherheitsfolge.
+- Restore test with a real multi-node cluster (follower join, fingerprints, restart) is still pending (acceptance FA-OBS-03).
+- CLI export without a lock per node: deliberate, documented in the runbook.
+- Marking `restored` on closed incidents (ADR 0038) is not implemented; no security consequence.

@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// Thresholds from NFA-PERF-01 to NFA-PERF-04 (docs/pflichtenheft.md).
+// Thresholds from NFA-PERF-01 to NFA-PERF-04 (docs/requirements.md).
 const (
 	// cpuMeanLimit is in per-core units (docker and ps report 100 % per
 	// full core): 50 % of 2 vCPUs is 100 %.

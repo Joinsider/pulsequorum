@@ -1,301 +1,301 @@
-# Spike AP-0.14: Raft, FSM, Heartbeat-Replikation
+# Spike AP-0.14: Raft, FSM, heartbeat replication
 
-> **Wegwerf-Prototyp.** Code aus diesem Verzeichnis wird **nie** in den Produktcode übernommen (CLAUDE.md, Regel 2).
-> Eigenes `go.mod`, damit das Hauptmodul keine Abhängigkeiten erbt.
+> **Throwaway prototype.** Code from this directory is **never** taken over into the product code (CLAUDE.md, rule 2).
+> Own `go.mod`, so that the main module does not inherit any dependencies.
 
-Ziel: die riskantesten Annahmen aus [ADR 0005](../../docs/adr/0005-konsens-raft.md) und [ADR 0006](../../docs/adr/0006-inter-node-kommunikation.md) mit drei Votern in Containern prüfen, bevor die ADRs entschieden werden. Die ADRs selbst wurden **nicht** geändert; die Empfehlungen stehen unten in [Empfehlungen](#empfehlungen-für-die-adrs).
+Goal: check the riskiest assumptions from [ADR 0005](../../docs/adr/0005-consensus-raft.md) and [ADR 0006](../../docs/adr/0006-inter-node-communication.md) with three voters in containers, before the ADRs are decided. The ADRs themselves were **not** changed; the recommendations are listed below in [Recommendations](#recommendations-for-the-adrs).
 
-## Kurzfazit
+## Short summary
 
-- Alle sieben Prüfpunkte sind bestätigt. Beide Messläufe (Raft-Timeouts 1000 ms und 500 ms) liefen ohne Fehler durch.
-- Neuer Leader nach `kill -9` des Leaders:
-  - **1,8–2,5 s** mit den Standard-Timeouts (1000 ms),
-  - **1,1–1,7 s** mit 500 ms,
-  - **0,2–0,4 s** beim geordneten Stopp mit Leadership Transfer.
-  - NFA-REL-02 (< 10 s) und FA-NODE-04 (< 5 s) werden deutlich eingehalten.
-- `hashicorp/raft` **v1.8.0** (aktuellste Version) enthält die Korrektur für den Membership-Bug aus dem raft-dev-Thread von 2015 (Details in [Prüfpunkt 7](#prüfpunkt-7-membership-bug-über-term-grenzen)).
-- ALPN-Multiplexing (`uc-raft/1` und `h2` auf einem TLS-Port mit mTLS) funktioniert ohne Auffälligkeiten.
-- Wichtigste Korrekturen an den ADRs (alle Punkte unter [Empfehlungen](#empfehlungen-für-die-adrs)):
-  1. **Klasse-A-Daten in eine eigene SQLite-Datei.** `VACUUM INTO` kopiert immer die ganze Datenbank, nicht einzelne Tabellen.
-  2. **Promotions-Kriterium verschärfen.** „Index-Abstand < 100“ befördert einen leeren Knoten sofort zum Voter.
-  3. **Gelöschter Knoten unter derselben Adresse:** Raft lehnt doppelte Adressen ab. Die alte ID muss zuerst entfernt werden; das braucht ein dokumentiertes Verfahren.
-  4. **Heartbeat-Hochwassermarke muss „lückenlos bis“ bedeuten**, nicht `max(seq)`.
-  5. **Raft-Replikations-Backoff:** Nach einer Netztrennung holt ein Follower das Log erst bis zu ca. 10 s später auf, obwohl er den Leader schon wieder sieht. Das muss im Health-Status sichtbar sein.
+- All seven checkpoints are confirmed. Both measurement runs (Raft timeouts 1000 ms and 500 ms) ran through without errors.
+- New leader after `kill -9` of the leader:
+  - **1.8–2.5 s** with the default timeouts (1000 ms),
+  - **1.1–1.7 s** with 500 ms,
+  - **0.2–0.4 s** for an orderly stop with leadership transfer.
+  - NFA-REL-02 (< 10 s) and FA-NODE-04 (< 5 s) are clearly met.
+- `hashicorp/raft` **v1.8.0** (latest version) contains the fix for the membership bug from the raft-dev thread of 2015 (details in [checkpoint 7](#checkpoint-7-membership-bug-across-term-boundaries)).
+- ALPN multiplexing (`uc-raft/1` and `h2` on one TLS port with mTLS) works without anomalies.
+- Most important corrections to the ADRs (all points under [Recommendations](#recommendations-for-the-adrs)):
+  1. **Class A data in its own SQLite file.** `VACUUM INTO` always copies the whole database, not individual tables.
+  2. **Tighten the promotion criterion.** "Index distance < 100" promotes an empty node to voter immediately.
+  3. **Deleted node under the same address:** Raft rejects duplicate addresses. The old ID must be removed first; this requires a documented procedure.
+  4. **The heartbeat high-water mark must mean "gap-free up to"**, not `max(seq)`.
+  5. **Raft replication backoff:** After a network partition, a follower catches up on the log only up to about 10 s later, although it already sees the leader again. This must be visible in the health status.
 
-## Aufbau
+## Structure
 
-| Datei | Inhalt |
-|-------|--------|
-| `main.go` | Konfiguration per Env, Node-ID, Bootstrap/Join-Entscheidung, Raft-Setup, Observer, Shutdown mit Leadership Transfer |
-| `tlsmux.go` | Spike-CA (`spike pki`), TLS-1.3-Listener mit mTLS, ALPN-Dispatch, `raft.StreamLayer`, HTTP/2-Client |
-| `fsm.go` | Deterministische FSM auf SQLite (`state.db`): Request-Dedup, angewandter Index in derselben Transaktion, Snapshot per `VACUUM INTO`, Restore per Datei-Tausch |
-| `heartbeat.go` | Heartbeats in `hb.db`; Push je Peer mit begrenztem Puffer; Anti-Entropie (Watermarks + FetchRange) |
-| `api.go` | Write-Forwarding, Join-Workflow (Nonvoter → Aufholen → Voter, per Mutex serialisiert), Admin-API für das Skript |
-| `bench.go` | `spike vacuumbench`: Kosten von `VACUUM INTO`, wenn Heartbeats in derselben Datei liegen |
-| `compose.yml`, `Dockerfile` | 3 Voter; Image `FROM scratch` mit statischem Binary |
-| `scenarios.sh` | Baut alles, startet den Cluster und führt die Szenarien S0–S6 aus |
-| `results/run-*.txt` | Ausgaben der beiden Messläufe. Container-Logs liegen in `results/logs/` und sind nicht eingecheckt. |
+| File | Content |
+|------|---------|
+| `main.go` | Configuration via env, node ID, bootstrap/join decision, Raft setup, observer, shutdown with leadership transfer |
+| `tlsmux.go` | Spike CA (`spike pki`), TLS 1.3 listener with mTLS, ALPN dispatch, `raft.StreamLayer`, HTTP/2 client |
+| `fsm.go` | Deterministic FSM on SQLite (`state.db`): request dedup, applied index in the same transaction, snapshot via `VACUUM INTO`, restore via file swap |
+| `heartbeat.go` | Heartbeats in `hb.db`; push per peer with a bounded buffer; anti-entropy (watermarks + FetchRange) |
+| `api.go` | Write forwarding, join workflow (nonvoter → catch up → voter, serialized by a mutex), admin API for the script |
+| `bench.go` | `spike vacuumbench`: cost of `VACUUM INTO` when heartbeats are in the same file |
+| `compose.yml`, `Dockerfile` | 3 voters; image `FROM scratch` with a static binary |
+| `scenarios.sh` | Builds everything, starts the cluster and runs scenarios S0–S6 |
+| `results/run-*.txt` | Output of the two measurement runs. Container logs are in `results/logs/` and are not checked in. |
 
-### Topologie
+### Topology
 
-- Drei Container `spike-n1..3` in zwei Netzen:
-  - `raftspike-cluster`: nur Inter-Node-Verkehr, Alias `raft-nX`, Port 9443. Die Advertise-Adresse ist stabil per DNS.
-  - `raftspike-mgmt`: Admin-HTTP, veröffentlicht als `localhost:1800X`.
-- Netztrennung per `podman network disconnect raftspike-cluster spike-nX`. Der Knoten bleibt dabei über das Admin-Netz beobachtbar.
-- Inter-Node-Verkehr läuft über **einen** TLS-Port mit ALPN:
-  - `uc-raft/1` → `raft.NetworkTransport` mit eigenem `StreamLayer`,
-  - `h2` → `net/http` mit HTTP/2, JSON statt gRPC (für den Spike ausreichend). Darüber laufen Forwarding, Join, Push, Watermarks und Fetch.
-- Datenverzeichnis je Knoten:
+- Three containers `spike-n1..3` in two networks:
+  - `raftspike-cluster`: inter-node traffic only, alias `raft-nX`, port 9443. The advertise address is stable via DNS.
+  - `raftspike-mgmt`: admin HTTP, published as `localhost:1800X`.
+- Network partition via `podman network disconnect raftspike-cluster spike-nX`. The node remains observable via the admin network during this.
+- Inter-node traffic runs over **one** TLS port with ALPN:
+  - `uc-raft/1` → `raft.NetworkTransport` with its own `StreamLayer`,
+  - `h2` → `net/http` with HTTP/2, JSON instead of gRPC (sufficient for the spike). Forwarding, join, push, watermarks and fetch run over this.
+- Data directory per node:
   - `node_id`,
-  - `raft.db` (raft-boltdb/v2: Log- und Stable-Store),
+  - `raft.db` (raft-boltdb/v2: log and stable store),
   - `snapshots/`,
-  - `state.db` (Klasse A),
-  - `hb.db` (Klasse B, mit Inkarnation in `hb_meta`).
+  - `state.db` (class A),
+  - `hb.db` (class B, with incarnation in `hb_meta`).
 
-### Ausführen
+### Running
 
 ```bash
 cd spikes/raft
-./scenarios.sh                    # Standard: RAFT_TIMEOUT_MS=1000
+./scenarios.sh                    # default: RAFT_TIMEOUT_MS=1000
 RAFT_TIMEOUT_MS=500 ./scenarios.sh
-KEEP=1 ./scenarios.sh             # Cluster danach laufen lassen
+KEEP=1 ./scenarios.sh             # leave the cluster running afterwards
 ```
 
-Voraussetzungen: Go, `podman` + `podman-compose` (oder `CTR=docker COMPOSE="docker compose"`), `jq`, `curl`, `perl`.
+Prerequisites: Go, `podman` + `podman-compose` (or `CTR=docker COMPOSE="docker compose"`), `jq`, `curl`, `perl`.
 
-Bewusst gesetzte Spike-Parameter im Skript:
-- `RAFT_TRAILING_LOGS=5`: Nach einem Snapshot werden Logs sofort gekürzt. Ein wieder beitretender Knoten muss daher per **InstallSnapshot** aufholen.
-- `JOIN_HOLD_MS=1500`: Der Leader hält den Membership-Mutex beim Aufholen mindestens 1,5 s. Nur so überlappen zwei gleichzeitige Joins nachweisbar.
-- Heartbeat alle 100 ms, Anti-Entropie alle 2 s.
+Deliberately set spike parameters in the script:
+- `RAFT_TRAILING_LOGS=5`: After a snapshot, logs are truncated immediately. A rejoining node must therefore catch up via **InstallSnapshot**.
+- `JOIN_HOLD_MS=1500`: The leader holds the membership mutex for at least 1.5 s during catch-up. Only this way can overlapping concurrent joins be demonstrated.
+- Heartbeat every 100 ms, anti-entropy every 2 s.
 
-### Umgebung der Messung
+### Measurement environment
 
 | | |
 |---|---|
 | Host | macOS, arm64 |
-| Container | Podman 6.1.4 (applehv-VM), podman-compose 1.6.0 |
+| Containers | Podman 6.1.4 (applehv VM), podman-compose 1.6.0 |
 | Go | 1.27.2 |
-| Bibliotheken | `hashicorp/raft` v1.8.0, `raft-boltdb/v2` v2.4.2, `modernc.org/sqlite` v1.60.1, `google/uuid` v1.6.0 |
+| Libraries | `hashicorp/raft` v1.8.0, `raft-boltdb/v2` v2.4.2, `modernc.org/sqlite` v1.60.1, `google/uuid` v1.6.0 |
 
-Alle drei Container laufen auf demselben Host. Es gibt keine künstliche Latenz. Die Zahlen sind daher Untergrenzen für reale Netze.
+All three containers run on the same host. There is no artificial latency. The figures are therefore lower bounds for real networks.
 
-## Ergebnisse je Szenario
+## Results per scenario
 
-Werte aus `results/run-20261019-075848-t1000.txt` (T=1000 ms) und `results/run-20261019-080129-t500.txt` (T=500 ms). „T“ ist `HeartbeatTimeout = ElectionTimeout`, `LeaderLeaseTimeout = T/2`.
+Values from `results/run-20261019-075848-t1000.txt` (T=1000 ms) and `results/run-20261019-080129-t500.txt` (T=500 ms). "T" is `HeartbeatTimeout = ElectionTimeout`, `LeaderLeaseTimeout = T/2`.
 
-### S0: Bootstrap, Bulk-Daten, gleichzeitiger Join (Prüfpunkte 1–3)
+### S0: Bootstrap, bulk data, concurrent join (checkpoints 1–3)
 
-- n1 startet ohne `CLUSTER_JOIN` und ohne Zustand und bootstrappt allein → Leader.
-- Danach wird ein Bulk-Befehl mit 10.000 Konfigurationszeilen (ca. 6 MB) angewandt: 60–75 ms als **ein** Log-Eintrag.
-- Snapshot von n1 (`VACUUM INTO`, 6,07 MB): 21–39 ms.
-- n2 und n3 starten gleichzeitig mit `CLUSTER_JOIN=raft-n1:9443`:
-  - n2: Nonvoter nach 1–3 ms, Voter nach Aufholen.
-  - n3: hat **1.342–1.357 ms auf den Membership-Mutex gewartet** und wurde erst danach als Nonvoter aufgenommen.
-  - Die Joins liefen also strikt nacheinander (FA-CLU-04).
-- Danach stimmen die FSM-Fingerprints (SHA-256 über alle Zeilen) auf allen drei Knoten überein.
+- n1 starts without `CLUSTER_JOIN` and without state and bootstraps alone → leader.
+- A bulk command with 10,000 configuration rows (about 6 MB) is then applied: 60–75 ms as **one** log entry.
+- Snapshot of n1 (`VACUUM INTO`, 6.07 MB): 21–39 ms.
+- n2 and n3 start at the same time with `CLUSTER_JOIN=raft-n1:9443`:
+  - n2: nonvoter after 1–3 ms, voter after catching up.
+  - n3: **waited 1,342–1,357 ms for the membership mutex** and was only admitted as a nonvoter after that.
+  - The joins therefore ran strictly one after another (FA-CLU-04).
+- Afterwards the FSM fingerprints (SHA-256 over all rows) match on all three nodes.
 
-### S1: Bootstrap-Erkennung aus persistiertem Zustand (Prüfpunkt 1)
+### S1: Bootstrap detection from persisted state (checkpoint 1)
 
-| Aktion | Entscheidung | Ergebnis |
-|--------|--------------|----------|
-| n1 (Bootstrap-Knoten) neu erzeugt mit `CLUSTER_JOIN=raft-n2:9443` | `resume (existing raft state; CLUSTER_JOIN and bootstrap ignored)` | ein Cluster, 3 Voter |
-| n2 neu erzeugt **ohne** `CLUSTER_JOIN` | `resume …` | kein zweiter Cluster, 3/3/3 Voter, ein Leader |
+| Action | Decision | Result |
+|--------|----------|--------|
+| n1 (bootstrap node) recreated with `CLUSTER_JOIN=raft-n2:9443` | `resume (existing raft state; CLUSTER_JOIN and bootstrap ignored)` | one cluster, 3 voters |
+| n2 recreated **without** `CLUSTER_JOIN` | `resume …` | no second cluster, 3/3/3 voters, one leader |
 
-`raft.HasExistingState` (prüft Term, Log und Snapshots) reicht als Kriterium aus. PF-01 ist damit abgedeckt.
+`raft.HasExistingState` (checks term, log and snapshots) is sufficient as the criterion. PF-01 is therefore covered.
 
-### S2: Write-Forwarding und Request-Dedup (Prüfpunkte 3 und 4)
+### S2: Write forwarding and request dedup (checkpoints 3 and 4)
 
-- Ein `PUT` auf einen Follower wird an den Leader weitergeleitet (`forwarded:true, applied_by:<leader>`).
-- Dieselbe `X-Request-ID` über einen anderen Follower ergibt `deduped:true` mit **derselben** `version_id` (UUIDv7 vom ursprünglichen Leader).
-- Alle Knoten lesen danach denselben Wert und dieselbe Version.
-- Latenz (curl, Mittel über 20 Schreibvorgänge): Leader 22–26 ms, über Follower 22–28 ms. Das Forwarding kostet lokal also nur ca. 1–2 ms.
+- A `PUT` to a follower is forwarded to the leader (`forwarded:true, applied_by:<leader>`).
+- The same `X-Request-ID` via another follower yields `deduped:true` with the **same** `version_id` (UUIDv7 from the original leader).
+- All nodes then read the same value and the same version.
+- Latency (curl, mean over 20 writes): leader 22–26 ms, via follower 22–28 ms. Forwarding therefore costs only about 1–2 ms locally.
 
-### S3: `kill -9` des Leaders, 5 Runden (Prüfpunkt 6)
+### S3: `kill -9` of the leader, 5 rounds (checkpoint 6)
 
-| Runde | T=1000: Wahl / erster Write | T=500: Wahl / erster Write |
-|-------|------------------------------|-----------------------------|
+| Round | T=1000: election / first write | T=500: election / first write |
+|-------|--------------------------------|-------------------------------|
 | 1 | 2164 / 2198 ms | 1425 / 1461 ms |
 | 2 | 2518 / 2551 ms | 1198 / 1233 ms |
 | 3 | 2399 / 2433 ms | 1650 / 1685 ms |
 | 4 | 2356 / 2391 ms | 1201 / 1238 ms |
 | 5 | 1825 / 1917 ms | 1118 / 1178 ms |
-| **Spanne** | **1,8–2,5 s** | **1,1–1,7 s** |
+| **Range** | **1.8–2.5 s** | **1.1–1.7 s** |
 
-- „Wahl“: Zeit, bis beide Überlebende denselben neuen Leader melden.
-- „Erster Write“: Zeit bis zum ersten erfolgreichen `PUT`.
-- **Dedup nach Leaderwechsel:** In allen 10 Runden hat ein Retry mit derselben Request-ID beim neuen Leader `deduped:true` und dieselbe `version_id` geliefert. Es entstand also kein Duplikat (FA-CLU-06, PF-04).
-- Der getötete Knoten war nach `podman start` in 0,25–0,6 s wieder Follower mit identischem FSM.
-- **Geordneter Stopp (SIGTERM):** `LeadershipTransfer` brauchte 3–134 ms. Neuer Leader nach **195–385 ms**.
+- "Election": time until both survivors report the same new leader.
+- "First write": time until the first successful `PUT`.
+- **Dedup after leader change:** In all 10 rounds a retry with the same request ID at the new leader returned `deduped:true` and the same `version_id`. No duplicate was created (FA-CLU-06, PF-04).
+- The killed node was a follower with an identical FSM again 0.25–0.6 s after `podman start`.
+- **Orderly stop (SIGTERM):** `LeadershipTransfer` took 3–134 ms. New leader after **195–385 ms**.
 
-### S4: Netztrennung 2|1 mit dem Leader in der Minderheit (Prüfpunkt 6)
+### S4: Network partition 2|1 with the leader in the minority (checkpoint 6)
 
-| Messgröße | T=1000 | T=500 |
-|-----------|--------|-------|
-| Mehrheit wählt neuen Leader | 2543 ms | 1047 ms |
-| Alter Leader tritt zurück (laut Log nach `LeaderLeaseTimeout`) | ca. 0,5–0,6 s nach dem Schnitt | ca. 0,3 s |
-| Write auf Minderheit | sofort 503 „no leader“ (19–21 ms) | dto. |
-| Read auf Minderheit | 200, veraltete Daten (gewollt) | dto. |
-| Term der Minderheit nach 15 s | **unverändert 12** (Pre-Vote) | dto. |
-| Nach Heilung folgt der Knoten dem neuen Leader | 843 ms | 310 ms |
-| FSM der Minderheit konvergiert | **5,8 s** nach Heilung | **9,1 s** nach Heilung |
-| Heartbeat-Lücke geschlossen (laut Log, Anti-Entropie) | < 1 s nach Heilung | < 0,5 s (334 bzw. 157 Zeilen in 2–3 ms) |
+| Measure | T=1000 | T=500 |
+|---------|--------|-------|
+| Majority elects new leader | 2543 ms | 1047 ms |
+| Old leader steps down (per log after `LeaderLeaseTimeout`) | about 0.5–0.6 s after the cut | about 0.3 s |
+| Write on the minority | immediately 503 "no leader" (19–21 ms) | same |
+| Read on the minority | 200, stale data (intended) | same |
+| Minority term after 15 s | **unchanged at 12** (Pre-Vote) | same |
+| After healing, the node follows the new leader | 843 ms | 310 ms |
+| Minority FSM converges | **5.8 s** after healing | **9.1 s** after healing |
+| Heartbeat gap closed (per log, anti-entropy) | < 1 s after healing | < 0.5 s (334 resp. 157 rows in 2–3 ms) |
 
-- Die Mehrheit schreibt weiter. Die Minderheit liest nur noch.
-- Dank **Pre-Vote** (seit v1.7.0 standardmäßig aktiv) erhöht der isolierte Knoten seinen Term nicht. Nach der Heilung lehnt der Leader dessen Pre-Vote ab („rejecting pre-vote request since we have a leader“). Es gibt keine störende Neuwahl.
-- **Überraschung:** Die Heartbeats von Raft laufen nach der Heilung sofort wieder; der Knoten meldet also sofort den richtigen Leader. Die **Log-Replikation** zu ihm setzt aber erst 5–9 s später wieder ein.
-  - Ursache: `replicateTo` wartet nach Fehlern `backoff(10ms, failures, 12)`, also bis zu **10,24 s** (`replication.go`, `util.go`).
-  - Nur das Heartbeat-Backoff ist auf `HeartbeatTimeout/2` gedeckelt.
-- Die Angabe „hb gap closed 6,5/9,4 s“ in den Lauf-Ausgaben ist ein Mess-Artefakt: Das Skript prüft erst nach der FSM-Konvergenz. Laut Container-Log schließt die Anti-Entropie die Lücke wenige hundert Millisekunden nach der Heilung.
-- **Push-Pfad:** Ein Push zum abgetrennten Peer hängt, bis der HTTP/2-Ping-Timeout greift. Das waren ca. 8 s (`SendPingTimeout` 5 s + `PingTimeout` 3 s). Danach werden Batches verworfen; die Anti-Entropie füllt sie nach.
+- The majority keeps writing. The minority only reads.
+- Thanks to **Pre-Vote** (enabled by default since v1.7.0), the isolated node does not increase its term. After healing, the leader rejects its pre-vote ("rejecting pre-vote request since we have a leader"). There is no disruptive re-election.
+- **Surprise:** Raft heartbeats resume immediately after healing, so the node reports the correct leader straight away. However, **log replication** to it only resumes 5–9 s later.
+  - Cause: after errors, `replicateTo` waits `backoff(10ms, failures, 12)`, i.e. up to **10.24 s** (`replication.go`, `util.go`).
+  - Only the heartbeat backoff is capped at `HeartbeatTimeout/2`.
+- The "hb gap closed 6.5/9.4 s" in the run output is a measurement artifact: the script checks only after FSM convergence. According to the container log, anti-entropy closes the gap a few hundred milliseconds after healing.
+- **Push path:** A push to the disconnected peer hangs until the HTTP/2 ping timeout takes effect. This was about 8 s (`SendPingTimeout` 5 s + `PingTimeout` 3 s). Afterwards batches are discarded; anti-entropy fills them in.
 
-### S4b: Netztrennung 2|1 mit einem Follower in der Minderheit
+### S4b: Network partition 2|1 with a follower in the minority
 
-- Leader und Mehrheit schreiben ungestört weiter (20/20 Writes).
-- Ein Write auf den isolierten Follower dauerte **ca. 7–8 s**, bis `http2: client connection lost` kam (→ 503 `result_unknown`).
-  - Der Follower kannte den Leader noch und hat weitergeleitet.
-  - Der Request hing dann bis zum HTTP/2-Ping-Timeout.
-- Nach der Heilung hatte der Follower nach 2,8–3,0 s wieder ein identisches FSM.
+- Leader and majority continue writing undisturbed (20/20 writes).
+- A write to the isolated follower took **about 7–8 s** until `http2: client connection lost` came (→ 503 `result_unknown`).
+  - The follower still knew the leader and forwarded the request.
+  - The request then hung until the HTTP/2 ping timeout.
+- After healing, the follower had an identical FSM again after 2.8–3.0 s.
 
-### S5: Datenverzeichnis eines Knotens löschen (Prüfpunkte 5 und 6)
+### S5: Deleting a node's data directory (checkpoints 5 and 6)
 
-1. Volume von n2 gelöscht, danach 10 Writes und ein Snapshot auf dem Leader.
-2. n2 startet neu mit **neuer Node-ID und neuer Inkarnation**.
-3. Join-Versuch → **409**: „address already used by another server id“. Raft lehnt doppelte Adressen in `checkConfiguration` ab. Der Spike entfernt bewusst nicht automatisch (FA-CLU-08).
-4. Der Cluster bleibt mit 2/3 Votern beschreibbar.
-5. Der Operator entfernt die alte ID (`RemoveServer`). Danach Join als Nonvoter, Aufholen per **InstallSnapshot** (6,09 MB, Restore in **12–27 ms**), Beförderung zum Voter. Gesamtdauer 3,4–3,5 s, davon 1,5 s künstlicher `JOIN_HOLD_MS`.
-6. Ergebnis:
-   - FSM identisch.
-   - Der Heartbeat-Strom der **alten** Inkarnation ist auf den anderen Knoten vollständig erhalten (716/716 bzw. 693/693).
-   - Der neue n2 hat ihn per Anti-Entropie vollständig zurückerhalten.
-   - Es gibt keinen Datenverlust (FA-REP-06, PF-12).
+1. Volume of n2 deleted, then 10 writes and a snapshot on the leader.
+2. n2 starts again with a **new node ID and new incarnation**.
+3. Join attempt → **409**: "address already used by another server id". Raft rejects duplicate addresses in `checkConfiguration`. The spike deliberately does not remove automatically (FA-CLU-08).
+4. The cluster remains writable with 2/3 voters.
+5. The operator removes the old ID (`RemoveServer`). Then join as nonvoter, catch-up via **InstallSnapshot** (6.09 MB, restore in **12–27 ms**), promotion to voter. Total duration 3.4–3.5 s, of which 1.5 s is the artificial `JOIN_HOLD_MS`.
+6. Result:
+   - FSM identical.
+   - The heartbeat stream of the **old** incarnation is fully preserved on the other nodes (716/716 resp. 693/693).
+   - The new n2 has received it back completely via anti-entropy.
+   - There is no data loss (FA-REP-06, PF-12).
 
-### S6: Alle Knoten neu starten (Prüfpunkt 6)
+### S6: Restart of all nodes (checkpoint 6)
 
-| Variante | T=1000: Leader / erster Write | T=500: Leader / erster Write |
-|----------|--------------------------------|-------------------------------|
-| `kill` aller drei, dann Start | 1835 / 1872 ms | 2252 / 2288 ms |
-| `stop` (SIGTERM) aller drei, dann Start | 1485 / 1521 ms | 901 / 940 ms |
+| Variant | T=1000: leader / first write | T=500: leader / first write |
+|---------|------------------------------|-----------------------------|
+| `kill` all three, then start | 1835 / 1872 ms | 2252 / 2288 ms |
+| `stop` (SIGTERM) all three, then start | 1485 / 1521 ms | 901 / 940 ms |
 
-Die Zeiten enthalten den Container-Start.
+The times include the container start.
 
-- Alle Knoten: `has_existing_state=true` → `resume`.
-- `NoSnapshotRestoreOnStart=true`, weil `state.db` mindestens so aktuell ist wie der neueste Snapshot.
-- Raft spielt beim Start das Log ab dem eigenen letzten Snapshot erneut ab. Die FSM überspringt diese Einträge anhand des gespeicherten Index (`skipped_on_replay` = 89–90 auf n1, 1–2 auf den anderen).
-- Danach stimmen die FSM-Fingerprints auf allen Knoten überein. Die Zeilenzahl ist genau um den einen Test-Write gewachsen.
-- Die Heartbeat-Ströme sind vollständig, und `seq` läuft in derselben Inkarnation weiter.
+- All nodes: `has_existing_state=true` → `resume`.
+- `NoSnapshotRestoreOnStart=true`, because `state.db` is at least as current as the newest snapshot.
+- On start, Raft replays the log from its own last snapshot. The FSM skips these entries based on the stored index (`skipped_on_replay` = 89–90 on n1, 1–2 on the others).
+- Afterwards the FSM fingerprints match on all nodes. The row count grew by exactly the one test write.
+- The heartbeat streams are complete, and `seq` continues in the same incarnation.
 
-### Zusatzmessung: `VACUUM INTO` mit Heartbeats in derselben Datei
+### Additional measurement: `VACUUM INTO` with heartbeats in the same file
 
-`spike vacuumbench`, Host-SSD:
+`spike vacuumbench`, host SSD:
 
-| Inhalt | Dauer `VACUUM INTO` | Snapshot-Größe |
-|--------|--------------------|----------------|
-| 10k Konfigurationszeilen | 11–14 ms | 5,3 MB |
-| + 1 Mio. Heartbeats | 130 ms | 24,3 MB |
-| + 5 Mio. Heartbeats | 663 ms | 106,4 MB |
+| Content | Duration of `VACUUM INTO` | Snapshot size |
+|---------|---------------------------|---------------|
+| 10k configuration rows | 11–14 ms | 5.3 MB |
+| + 1 million heartbeats | 130 ms | 24.3 MB |
+| + 5 million heartbeats | 663 ms | 106.4 MB |
 
-Hochrechnung für 100 Monitore × 1/min × 3 Voter × 90 Tage ≈ 39 Mio. Zeilen: ca. 5 s und ca. 0,8 GB **pro Snapshot**. Jeder InstallSnapshot würde diese Menge übertragen. Mit einer getrennten `state.db` bleibt der Snapshot bei ca. 6 MB.
+Extrapolation for 100 monitors × 1/min × 3 voters × 90 days ≈ 39 million rows: about 5 s and about 0.8 GB **per snapshot**. Every InstallSnapshot would transfer this amount. With a separate `state.db`, the snapshot stays at about 6 MB.
 
-## Prüfpunkt 7: Membership-Bug über Term-Grenzen
+## Checkpoint 7: membership bug across term boundaries
 
-Es geht um den raft-dev-Thread von 2015 (Ongaro): Single-Server-Änderungen sind unsicher, wenn ein neuer Leader eine Konfigurationsänderung einbringt, bevor er einen Eintrag aus seinem eigenen Term committed hat.
+This concerns the raft-dev thread from 2015 (Ongaro): single-server changes are unsafe if a new leader introduces a configuration change before it has committed an entry from its own term.
 
-Befund für **v1.8.0**. Das ist die aktuelle Version; `go list -m -versions` zeigt keine neuere 1.8.x.
+Finding for **v1.8.0**. This is the current version; `go list -m -versions` shows no newer 1.8.x.
 
-- `raft.go`, `configurationChangeChIfStable()`: Konfigurationsänderungen werden erst angenommen, wenn
-  1. die letzte Konfiguration committed ist **und**
-  2. `getCommitIndex() >= leaderState.commitment.startIndex`, d. h. der Leader hat sein No-Op aus dem aktuellen Term committed.
-- Der Code verweist ausdrücklich auf den raft-dev-Thread (`groups.google.com/forum/#!msg/raft-dev/t4xj6dJTP6E/...`).
-- Ergänzend in `runLeader`: Jeder neue Leader schreibt zuerst ein `LogNoop`. Es existiert höchstens **eine** uncommittete Konfiguration im Log.
-- `nextConfiguration()` unterstützt optimistische Nebenläufigkeit über `prevIndex`.
-- Im `CHANGELOG.md` gibt es keinen eigenen Eintrag dazu. Die Korrektur gehört sehr wahrscheinlich zum Umbau `library-v2-stage-one`, der als v1.0.0 veröffentlicht wurde (Server-IDs, versioniertes Protokoll). Das ist aus dem Changelog allein aber nicht eindeutig ablesbar; maßgeblich ist der Code-Befund oben.
+- `raft.go`, `configurationChangeChIfStable()`: configuration changes are accepted only when
+  1. the last configuration is committed **and**
+  2. `getCommitIndex() >= leaderState.commitment.startIndex`, i.e. the leader has committed its no-op from the current term.
+- The code explicitly refers to the raft-dev thread (`groups.google.com/forum/#!msg/raft-dev/t4xj6dJTP6E/...`).
+- Additionally in `runLeader`: every new leader first writes a `LogNoop`. At most **one** uncommitted configuration exists in the log.
+- `nextConfiguration()` supports optimistic concurrency via `prevIndex`.
+- There is no separate entry for it in `CHANGELOG.md`. The fix most likely belongs to the rework `library-v2-stage-one`, which was released as v1.0.0 (server IDs, versioned protocol). This cannot be read unambiguously from the changelog alone; the code finding above is authoritative.
 
-**Ergebnis:** Die in ADR 0005 genannte Prüfung ist erledigt; die Korrektur ist enthalten. Die Bibliothek serialisiert einzelne Konfigurationsänderungen bereits selbst. Der Mutex auf dem Leader wird nur für **mehrschrittige** Abläufe gebraucht (Nonvoter → Aufholen → Voter; Remove → Add).
+**Result:** The check named in ADR 0005 is done; the fix is included. The library already serializes individual configuration changes itself. The mutex on the leader is needed only for **multi-step** procedures (nonvoter → catch up → voter; remove → add).
 
-## Überraschungen und Erkenntnisse
+## Surprises and findings
 
-1. **`VACUUM INTO` kennt keine Tabellenauswahl.** ADR 0005 sagt „`VACUUM INTO` einer Kopie der Klasse-A-Tabellen“. Das geht nur, wenn Klasse A in einer **eigenen Datei** liegt (Messung oben).
-2. **„Fuzzy“-Snapshot ist sicher und blockiert `Apply` nicht.**
-   - `Snapshot()` liefert sofort zurück. Das eigentliche `VACUUM INTO` läuft in `Persist` parallel zu weiteren `Apply`-Aufrufen.
-   - Die Kopie kann dadurch neuer sein als der Snapshot-Index. Das schadet nicht: `raft_meta.applied_index` steckt in der Kopie, und `Apply` überspringt alles bis zu diesem Index.
-   - Voraussetzung: **sämtlicher** FSM-Zustand inklusive Dedup-Tabelle und angewandtem Index liegt in derselben Datei und wird in **einer** Transaktion je Eintrag geschrieben.
-3. **Schneller Neustart funktioniert:**
-   - `NoSnapshotRestoreOnStart` darf nur gesetzt werden, wenn `state.db.applied_index >= latestSnapshot.Index`. Sonst (z. B. `state.db` verloren, `raft.db` noch da) muss Raft den Snapshot einspielen.
-   - Raft spielt beim Start trotzdem das Log ab dem eigenen letzten Snapshot ab. Die FSM muss diese Einträge billig überspringen.
-4. **Promotions-Kriterium „Abstand < 100 Einträge“ ist trügerisch.**
-   - Bei kurzem Log (frischer Cluster) besteht ein leerer Joiner die Prüfung sofort.
-   - Dasselbe gilt, wenn ein einzelner Eintrag große Daten trägt oder ein InstallSnapshot noch läuft.
-   - Der Spike verlangt zusätzlich: Der Joiner hat **mindestens den Index seines eigenen `AddNonvoter`-Eintrags angewandt**.
-   - `hashicorp/raft` stellt den Match-Index je Follower nicht öffentlich bereit. Der Leader muss den Joiner per RPC nach seinem `AppliedIndex` fragen.
-5. **Gelöschter Knoten unter gleicher Adresse.** `checkConfiguration` verbietet doppelte Adressen. Ein neu aufgesetzter Knoten mit gleicher DNS-Adresse kann erst beitreten, wenn die alte ID entfernt ist. Bei 3 Votern fehlt in diesem Fenster jede Ausfallreserve (2 von 2).
-6. **Replikations-Backoff nach Netztrennung bis 10,24 s** (siehe S4). Der Knoten wirkt „gesund“ (hat einen Leader), liefert aber bis dahin veraltete Lesedaten.
-7. **Write-Forwarding kann bis zum Transport-Timeout hängen**, wenn der Follower vom Leader getrennt ist, ihn aber noch kennt (S4b: 7–8 s).
-8. **Hochwassermarke = lückenlos, nicht `max(seq)`.** Der Push-Pfad kann `seq` 200 zustellen, während 150–199 verworfen wurden. Eine `max`-Marke würde die Lücke nie anfordern. Der Spike berechnet `contig` (alle `seq` in 1..contig vorhanden) per SQL.
-9. **Inkarnation gehört in die Heartbeat-Datenbank selbst.** Liegt sie in einer separaten Datei, kann `hb.db` verloren gehen, während die Inkarnation bleibt. Dann beginnt `seq` wieder bei 1 unter einer bekannten Inkarnation (PF-12). Der Spike speichert sie in `hb_meta`.
-10. **`net/http` wählt HTTP/2 nur für `*tls.Conn`.** Ein vom Mux an `http.Server.Serve` übergebenes Conn darf nicht gewrappt sein. Sonst fällt der Server auf HTTP/1.1 zurück bzw. das ALPN-`h2` passt nicht. Für gRPC gilt Entsprechendes; siehe Empfehlung 0006-1.
-11. **Eigene Fehler beim Bau der FSM:** Ein durchgereichtes `sql.ErrNoRows` aus der Dedup-Prüfung ließ den ersten Bulk-Befehl auf jedem Knoten gleich scheitern. Das war deterministisch, aber falsch. Gefunden wurde es nur durch Fingerprint-Vergleich und Zeilenzählung. Das bestätigt FA-CLU-07 (Determinismus-Test). Außerdem darf ein `Apply`-Fehler nicht still als Ergebnis zurückgegeben werden; siehe Empfehlung 0005-7.
+1. **`VACUUM INTO` has no table selection.** ADR 0005 says "`VACUUM INTO` of a copy of the class A tables". This works only if class A lies in its **own file** (measurement above).
+2. **"Fuzzy" snapshot is safe and does not block `Apply`.**
+   - `Snapshot()` returns immediately. The actual `VACUUM INTO` runs in `Persist` in parallel with further `Apply` calls.
+   - The copy can therefore be newer than the snapshot index. This does no harm: `raft_meta.applied_index` is in the copy, and `Apply` skips everything up to this index.
+   - Prerequisite: **all** FSM state, including the dedup table and the applied index, lies in the same file and is written in **one** transaction per entry.
+3. **Fast restart works:**
+   - `NoSnapshotRestoreOnStart` may be set only if `state.db.applied_index >= latestSnapshot.Index`. Otherwise (e.g. `state.db` lost, `raft.db` still present), Raft must apply the snapshot.
+   - On start, Raft still replays the log from its own last snapshot. The FSM must skip these entries cheaply.
+4. **The promotion criterion "distance < 100 entries" is deceptive.**
+   - With a short log (fresh cluster), an empty joiner passes the check immediately.
+   - The same applies if a single entry carries large data or an InstallSnapshot is still running.
+   - The spike additionally requires: the joiner has applied **at least the index of its own `AddNonvoter` entry**.
+   - `hashicorp/raft` does not expose the match index per follower publicly. The leader must query the joiner for its `AppliedIndex` via RPC.
+5. **Deleted node at the same address.** `checkConfiguration` forbids duplicate addresses. A newly set up node with the same DNS address can join only after the old ID is removed. With 3 voters there is no failure reserve during this window (2 of 2).
+6. **Replication backoff after network partition up to 10.24 s** (see S4). The node appears "healthy" (it has a leader), but until then it delivers stale read data.
+7. **Write forwarding can hang until the transport timeout** if the follower is cut off from the leader but still knows it (S4b: 7–8 s).
+8. **High-water mark = gap-free, not `max(seq)`.** The push path can deliver `seq` 200 while 150–199 were discarded. A `max` mark would never request the gap. The spike computes `contig` (all `seq` in 1..contig present) via SQL.
+9. **The incarnation belongs in the heartbeat database itself.** If it lies in a separate file, `hb.db` can be lost while the incarnation remains. Then `seq` starts again at 1 under a known incarnation (PF-12). The spike stores it in `hb_meta`.
+10. **`net/http` selects HTTP/2 only for `*tls.Conn`.** A conn handed from the mux to `http.Server.Serve` must not be wrapped. Otherwise the server falls back to HTTP/1.1, or ALPN `h2` does not match. The same applies to gRPC; see recommendation 0006-1.
+11. **Own errors while building the FSM:** A passed-through `sql.ErrNoRows` from the dedup check made the first bulk command fail on every node in the same way. That was deterministic, but wrong. It was found only by comparing fingerprints and counting rows. This confirms FA-CLU-07 (determinism test). In addition, an `Apply` error must not be silently returned as a result; see recommendation 0005-7.
 
-## Empfehlungen für die ADRs
+## Recommendations for the ADRs
 
-Die ADRs wurden nicht geändert. Die folgenden Punkte sind Vorschläge für das Review durch den Projektinhaber.
+The ADRs were not changed. The following points are proposals for review by the project owner.
 
-### ADR 0005 (Konsens/FSM)
+### ADR 0005 (consensus/FSM)
 
-1. **Punkt 4 (Snapshots) präzisieren:** Klasse-A-Daten liegen in einer **eigenen SQLite-Datei** (`state.db`), Klasse B (Heartbeats, Aggregate) in einer zweiten Datei. Joins über beide Dateien laufen bei Bedarf per `ATTACH`.
-   - Snapshot = `VACUUM INTO` von `state.db` in `Persist`. Ein „Fuzzy“-Snapshot ist erlaubt, siehe Erkenntnis 2.
-   - Restore = Datei-Tausch unter Schreibsperre und anschließendes Neuöffnen.
-   - Das betrifft auch ADR 0004 (Persistenz).
-2. **Punkt 2 ergänzen:** `NoSnapshotRestoreOnStart = (state.applied_index >= latestSnapshot.Index)` beim Start berechnen. Die FSM überspringt Einträge `<= applied_index`. Das ist zu dokumentieren und zu testen.
-3. **Punkt 7 (Promotion) ändern:** Befördert wird, wenn der Joiner **mindestens den Index seines `AddNonvoter`-Eintrags angewandt hat** und sein Abstand zu `LastIndex` < N ist.
-   - Dafür braucht es ein RPC `ClusterService.GetStatus` (`applied_index`). Der Match-Index ist in `hashicorp/raft` nicht öffentlich.
-   - Gesamt-Timeout (z. B. 10 min für große Snapshots) mit Abbruch: Der Knoten bleibt Nonvoter, und es gibt einen Systemalert.
-4. **Punkt 7 (Serialisierung) präzisieren:**
-   - Die Bibliothek serialisiert einzelne Änderungen bereits (`configurationChangeChIfStable`, höchstens eine uncommittete Konfiguration).
-   - Der Leader-Mutex sichert die mehrschrittigen Abläufe.
-   - Der Mutex ist leader-lokal. Nach einem Leaderwechsel muss der Join-Handler idempotent fortsetzen: Ist der Knoten schon Nonvoter, geht es direkt zur Promotion; der Spike macht das so.
-   - Zusätzlich `prevIndex` aus `GetConfiguration()` nutzen.
-5. **Neuer Punkt „Knoten ersetzen“** (betrifft FA-CLU-08/-10):
-   - Ein Join mit neuer ID unter bereits vergebener Adresse wird mit **409 + alter ID** abgelehnt.
-   - Die UI/CLI bietet „Knoten ersetzen“ an: `platform-admin` bestätigt, dann folgen Remove(alt) und Join(neu), serialisiert.
-   - Im Runbook steht: Während des Ersetzens hat ein 3er-Cluster keine Ausfallreserve. Wer das vermeiden will, nutzt für den neuen Knoten vorübergehend eine **andere** Advertise-Adresse (4 Voter, Quorum 3) und entfernt den alten erst danach.
+1. **Refine point 4 (snapshots):** Class A data lies in its **own SQLite file** (`state.db`), class B (heartbeats, aggregates) in a second file. Joins across both files run via `ATTACH` where needed.
+   - Snapshot = `VACUUM INTO` of `state.db` in `Persist`. A "fuzzy" snapshot is allowed, see finding 2.
+   - Restore = file swap under a write lock, followed by reopening.
+   - This also affects ADR 0004 (persistence).
+2. **Extend point 2:** Compute `NoSnapshotRestoreOnStart = (state.applied_index >= latestSnapshot.Index)` at startup. The FSM skips entries `<= applied_index`. This must be documented and tested.
+3. **Change point 7 (promotion):** Promote when the joiner has **applied at least the index of its `AddNonvoter` entry** and its distance to `LastIndex` is < N.
+   - This requires an RPC `ClusterService.GetStatus` (`applied_index`). The match index is not public in `hashicorp/raft`.
+   - Overall timeout (e.g. 10 min for large snapshots) with abort: the node remains a nonvoter, and a system alert is raised.
+4. **Refine point 7 (serialization):**
+   - The library already serializes individual changes (`configurationChangeChIfStable`, at most one uncommitted configuration).
+   - The leader mutex secures the multi-step procedures.
+   - The mutex is leader-local. After a leader change, the join handler must continue idempotently: if the node is already a nonvoter, go directly to promotion; the spike does it this way.
+   - Additionally use `prevIndex` from `GetConfiguration()`.
+5. **New point "replace node"** (affects FA-CLU-08/-10):
+   - A join with a new ID under an address already in use is rejected with **409 + old ID**.
+   - The UI/CLI offers "replace node": `platform-admin` confirms, then Remove(old) and Join(new) follow, serialized.
+   - The runbook states: during the replacement, a 3-node cluster has no failure reserve. Anyone who wants to avoid this temporarily uses a **different** advertise address for the new node (4 voters, quorum 3) and removes the old one only afterwards.
 6. **Timeouts:**
-   - `HeartbeatTimeout = ElectionTimeout = 1000 ms` (Bibliotheksstandard) als Default beibehalten. Gemessen: 1,8–2,5 s Failover ohne Netzlatenz, also viel Reserve zu NFA-REL-02 (< 10 s) bei bis zu 100 ms Latenz.
-   - 500 ms bringt ca. 0,8 s, ist aber anfälliger für GC-Pausen und Jitter. Daher konfigurierbar, aber nicht Default.
-   - **Pre-Vote** (Default seit v1.7.0) ausdrücklich aktiviert lassen und im ADR erwähnen.
-7. **`Apply`-Fehler:** Ein SQL-Fehler in `Apply` muss den Knoten anhalten (Readiness false, Prozessende). Eine stille Fehlerrückgabe würde zu divergierenden FSMs führen. Determinismus-Test (FA-CLU-07) plus Fingerprint-Vergleich der Klasse-A-Tabellen zwischen Votern als Selbstüberwachung (P3).
-8. **Fehlerabbildung (FA-CLU-06) festschreiben:**
-   - `ErrNotLeader`/`ErrEnqueueTimeout` → nichts im Log, gefahrlos wiederholbar.
-   - `ErrLeadershipLost`/`ErrRaftShutdown`/Forwarding-Transportfehler → 503 „Ergebnis unbekannt“.
-   - Im Spike in 10/10 Runden bestätigt.
-9. **Health/Readiness:** „hat Leader“ reicht nicht. Nach einer Netztrennung hinkt ein Follower wegen des Replikations-Backoffs (bis 10,24 s, nicht konfigurierbar) hinterher.
-   - Health sollte `applied_index` gegen den Commit-Index des Leaders zeigen (per Status-RPC) bzw. `LastContact`.
-   - Das passt zu FA-NODE-05 und NFA-PERF-05.
+   - Keep `HeartbeatTimeout = ElectionTimeout = 1000 ms` (library default) as the default. Measured: 1.8–2.5 s failover without network latency, so a large margin to NFA-REL-02 (< 10 s) with up to 100 ms latency.
+   - 500 ms brings about 0.8 s, but is more prone to GC pauses and jitter. It is therefore configurable, but not the default.
+   - Explicitly keep **Pre-Vote** enabled (default since v1.7.0) and mention it in the ADR.
+7. **`Apply` errors:** An SQL error in `Apply` must halt the node (readiness false, process exit). A silent error return would lead to diverging FSMs. Determinism test (FA-CLU-07) plus fingerprint comparison of the class A tables between voters as self-monitoring (P3).
+8. **Pin the error mapping (FA-CLU-06):**
+   - `ErrNotLeader`/`ErrEnqueueTimeout` → nothing in the log, safe to retry.
+   - `ErrLeadershipLost`/`ErrRaftShutdown`/forwarding transport errors → 503 "result unknown".
+   - Confirmed in the spike in 10/10 rounds.
+9. **Health/readiness:** "has a leader" is not enough. After a network partition, a follower lags behind because of the replication backoff (up to 10.24 s, not configurable).
+   - Health should show `applied_index` against the leader's commit index (via status RPC), or `LastContact`.
+   - This fits FA-NODE-05 and NFA-PERF-05.
 
-### ADR 0006 (Inter-Node, Replikation)
+### ADR 0006 (inter-node, replication)
 
-1. **Option A (ein Port, ALPN) ist bestätigt.** Raft über `NetworkTransport` mit eigenem `StreamLayer` und TLS 1.3/mTLS lief in allen Szenarien ohne Auffälligkeit. Für gRPC als `h2`-Zweig:
-   - Das bereits gehandshakte `*tls.Conn` an `grpc.Server.Serve` übergeben, mit TransportCredentials, die den vorhandenen TLS-Zustand als `AuthInfo` liefern (kein zweiter Handshake),
-   - oder alternativ den Mux in den `tls.Config.GetConfigForClient`/ALPN-Pfad legen.
-   - Das ist Arbeit für AP-0.13 bzw. P2. Im Spike lief stattdessen `net/http` mit HTTP/2.
-2. **Hochwassermarke definieren** als „höchstes `seq`, bis zu dem lückenlos alles vorhanden ist“, nicht `max(seq)`.
-   - Mit Aufbewahrung (Retention) braucht die Definition eine Untergrenze: lückenlos ab dem Retention-Horizont.
-   - Alternativ zeitbasierte Bucket-Prüfsummen. Das sollte vor P2 im ADR oder im Proto-Vertrag festgelegt werden.
-3. **Push ist „best effort“, Anti-Entropie die Wahrheit.** Fehlgeschlagene Push-Batches werden verworfen statt erneut gesendet. Das ist einfacher und im Spike korrekt (Lücken jeweils in < 1 s nach Wiederverbindung geschlossen). Anti-Entropie zieht **alle** Ströme, die der Peer kennt, auch die von Dritten.
-4. **Inkarnation in der Heartbeat-Datenbank speichern** (Erkenntnis 9), nicht nur „im Datenverzeichnis“.
-5. **Keepalive/Timeouts konkretisieren.** Ein toter HTTP/2-Stream wurde erst nach ca. 8 s erkannt (Ping 5 s + 3 s). Mit den im ADR genannten gRPC-Keepalives (15 s bei Votern) wären es 15–20 s.
-   - Für Heartbeats ist das unkritisch: Puffer 256 bei 100 ms entspricht ca. 25 s, danach greift die Anti-Entropie.
-   - **Write-Forwarding** braucht dagegen ein eigenes, kurzes Deadline-Budget (≤ 3 s).
-   - Außerdem sofort 503 senden, wenn `LastContact` zum Leader älter als ca. 2 × `HeartbeatTimeout` ist (Erkenntnis 7).
-6. **Anti-Entropie zusätzlich bei Raft-Ereignissen auslösen** (Observer `PeerObservation`/`ResumedHeartbeatObservation`), nicht nur bei erfolgreichem Push nach Fehlern. So schließt sich die Lücke auch dann schnell, wenn der Push-Pfad noch an einem toten Stream hängt.
+1. **Option A (one port, ALPN) is confirmed.** Raft over `NetworkTransport` with its own `StreamLayer` and TLS 1.3/mTLS ran in all scenarios without anomalies. For gRPC as the `h2` branch:
+   - Hand the already handshaked `*tls.Conn` to `grpc.Server.Serve`, with TransportCredentials that provide the existing TLS state as `AuthInfo` (no second handshake),
+   - or alternatively place the mux in the `tls.Config.GetConfigForClient`/ALPN path.
+   - This is work for AP-0.13 resp. P2. The spike used `net/http` with HTTP/2 instead.
+2. **Define the high-water mark** as "the highest `seq` up to which everything is present without gaps", not `max(seq)`.
+   - With retention, the definition needs a lower bound: gap-free from the retention horizon.
+   - Alternatively, time-based bucket checksums. This should be set in the ADR or the proto contract before P2.
+3. **Push is "best effort", anti-entropy is the truth.** Failed push batches are discarded instead of being resent. This is simpler and correct in the spike (gaps were closed in each case in < 1 s after reconnection). Anti-entropy pulls **all** streams the peer knows, including those of third parties.
+4. **Store the incarnation in the heartbeat database** (finding 9), not only "in the data directory".
+5. **Specify keepalive/timeouts.** A dead HTTP/2 stream was detected only after about 8 s (ping 5 s + 3 s). With the gRPC keepalives named in the ADR (15 s for voters) it would be 15–20 s.
+   - For heartbeats this is not critical: a buffer of 256 at 100 ms corresponds to about 25 s, after which anti-entropy takes over.
+   - **Write forwarding**, on the other hand, needs its own short deadline budget (≤ 3 s).
+   - In addition, send 503 immediately if `LastContact` to the leader is older than about 2 × `HeartbeatTimeout` (finding 7).
+6. **Trigger anti-entropy also on Raft events** (observer `PeerObservation`/`ResumedHeartbeatObservation`), not only after a successful push following errors. This way the gap also closes quickly when the push path is still hanging on a dead stream.
 
-## Grenzen des Spikes
+## Limits of the spike
 
-- Alle Container laufen auf einem Host ohne künstliche Latenz oder Paketverlust. NFA-REL-02 (≤ 100 ms Latenz) ist nicht direkt gemessen.
-- Partitionen per `network disconnect`: Neue Verbindungen scheitern sofort an DNS („no such host“). Bestehende Verbindungen werden zu toten TCP-Strömen. Asymmetrische Partitionen und reiner Paketverlust (`tc netem`) sind nicht getestet.
-- Nicht abgedeckt:
-  - gRPC (nur HTTP/2 + JSON), Probes, CA-Rotation, Join-Token,
-  - Clock-Skew, volle Platte,
-  - 5-Voter-Cluster, Last mit vielen Monitoren,
-  - Snapshot-Schleifen (PF-08) mit großen Snapshots unter Schreiblast.
-- Join-Identität im Spike: Cert-CN = Knotenname (n1..n3). Im Produkt ist das Zertifikat an die Node-ID gebunden und wird per Join-Token ausgestellt.
-- `JOIN_HOLD_MS` und `RAFT_TRAILING_LOGS=5` sind künstliche Spike-Einstellungen (siehe [Ausführen](#ausführen)).
+- All containers run on one host without artificial latency or packet loss. NFA-REL-02 (≤ 100 ms latency) is not measured directly.
+- Partitions via `network disconnect`: new connections fail immediately on DNS ("no such host"). Existing connections become dead TCP streams. Asymmetric partitions and pure packet loss (`tc netem`) are not tested.
+- Not covered:
+  - gRPC (only HTTP/2 + JSON), probes, CA rotation, join token,
+  - clock skew, full disk,
+  - 5-voter cluster, load with many monitors,
+  - snapshot loops (PF-08) with large snapshots under write load.
+- Join identity in the spike: cert CN = node name (n1..n3). In the product the certificate is bound to the node ID and issued via a join token.
+- `JOIN_HOLD_MS` and `RAFT_TRAILING_LOGS=5` are artificial spike settings (see [Running](#running)).

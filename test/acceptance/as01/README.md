@@ -1,9 +1,9 @@
 # Acceptance scenario AS-01 (automated driver)
 
-Automates scenario AS-01 from `docs/pflichtenheft.md`, section 13.2:
+Automates scenario AS-01 from `docs/requirements.md`, section 13.2:
 
-> Single-Node per Compose starten, Admin einrichten, HTTP-Monitor anlegen, Ziel abschalten
-> → DOWN-Alert über ntfy innerhalb `(retries+1) × Intervall + 30 s`, Incident angelegt, Uptime < 100 %
+> Start a single node via Compose, set up the admin, create an HTTP monitor, switch off the target
+> → DOWN alert via ntfy within `(retries+1) × interval + 30 s`, incident created, uptime < 100 %
 
 The node is started separately (Compose or the binary). The driver `as01`
 does the rest against the node's base URL.

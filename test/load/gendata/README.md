@@ -3,7 +3,7 @@
 `gendata` is an offline load-test tool. It fills the data directory of a
 **stopped** voter with N days of heartbeat history for the monitors that already
 exist in that voter's `state.db`. It supports acceptance scenario AS-10
-(`docs/pflichtenheft.md`): 30 days of data at 1,000 monitors, a retention run,
+(`docs/requirements.md`): 30 days of data at 1,000 monitors, a retention run,
 then a storage limit of 4 GB per voter and an API p95 below 200 ms.
 
 It is test tooling, not product code. It only uses the existing store and

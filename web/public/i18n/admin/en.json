@@ -12,7 +12,7 @@
     "expires": "Expires {{ when }}",
     "howTo": "Save the token in a file on the new node and start it with an empty data directory and:",
     "anyVoter": "<host:port of a voter>",
-    "fileHint": "JOIN_TOKEN_FILE keeps the token out of the process environment. See docs/betrieb/cluster.md.",
+    "fileHint": "JOIN_TOKEN_FILE keeps the token out of the process environment. See docs/operations/cluster.md.",
     "done": "Done",
     "error": {
       "invalid": "The server rejected the request."

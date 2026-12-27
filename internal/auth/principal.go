@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 // Package auth defines the authenticated principal and the role model
-// (Konzept 12.2, FA-AUTH-09). The tenant always comes from the principal,
+// (concept 12.2, FA-AUTH-09). The tenant always comes from the principal,
 // never from request parameters (FA-TEN-02).
 package auth
 
@@ -20,7 +20,7 @@ import (
 // Role is a role from the role model.
 type Role string
 
-// Roles (Konzept 12.2).
+// Roles (concept 12.2).
 const (
 	RolePlatformAdmin Role = "platform-admin"
 	RoleTenantAdmin   Role = "tenant-admin"

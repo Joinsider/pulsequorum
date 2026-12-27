@@ -2,89 +2,88 @@
 
 <h1 align="center">Pulsequorum</h1>
 
-<p align="center">Hochverfügbarer, mandantenfähiger Uptime-Monitor zum Selbsthosten</p>
+<p align="center">Highly available, multi-tenant, self-hosted uptime monitor</p>
 
-> **Im Aufbau.** Pulsequorum ist noch nicht für den Produktivbetrieb freigegeben. `v0.*`-Versionen sind Vorabversionen. Unterstützte Versionen und Sicherheitsmeldungen: siehe [SECURITY.md](SECURITY.md).
+> **Under construction.** Pulsequorum is not yet approved for production use. `v0.*` versions are pre-releases. Supported versions and security reports: see [SECURITY.md](SECURITY.md).
 
-## Was ist Pulsequorum?
+## What is Pulsequorum?
 
-Pulsequorum prüft die Erreichbarkeit von Diensten von mehreren Knoten aus. Die Knoten bilden einen Raft-Cluster: Ein Monitor gilt erst dann als ausgefallen, wenn sich ein Quorum einig ist. Netzprobleme an einem einzelnen Standort erzeugen so keinen Fehlalarm, und der Ausfall eines Knotens unterbricht die Überwachung nicht.
+Pulsequorum checks the availability of services from multiple nodes. The nodes form a Raft cluster: a monitor is only considered down once a quorum agrees. Network problems at a single location therefore do not cause a false alarm, and the failure of one node does not interrupt monitoring.
 
-- **Monitortypen:** HTTP(S) (auch mit Client-Zertifikat/mTLS), TCP, DNS und ICMP, dazu Push-Monitore für Cronjobs
-- **Konsens-Status:** Heartbeats werden zwischen den Knoten repliziert, Statuswechsel und Incidents laufen über Raft
-- **Alarme:** Benachrichtigungskanäle (Shoutrrr-URLs, Webhooks) mit Bündelung, Rate-Limits und Wartungsfenstern
-- **Uptime:** Rollups, Latenzen je Knoten und Aufbewahrungsfristen
-- **Mandanten:** Rollen, Limits, Anmeldung lokal oder über OIDC (z. B. Zitadel), API-Tokens und Audit-Log
-- **Sicherheit:** SSRF-Schutz für alle ausgehenden Prüfungen und Benachrichtigungen, verschlüsselte Geheimnisse, die in der API maskiert werden
-- **Betrieb:** Prometheus-Metriken, Selbstüberwachung des Clusters, ein Binary mit eingebetteter Web-Oberfläche
+- **Monitor types:** HTTP(S) (also with client certificate/mTLS), TCP, DNS and ICMP, plus push monitors for cron jobs
+- **Consensus status:** heartbeats are replicated between the nodes; status changes and incidents run through Raft
+- **Alerts:** notification channels (Shoutrrr URLs, webhooks) with bundling, rate limits and maintenance windows
+- **Uptime:** rollups, latencies per node and retention periods
+- **Tenants:** roles, limits, sign-in locally or via OIDC (e.g. Zitadel), API tokens and audit log
+- **Security:** SSRF protection for all outgoing checks and notifications, encrypted secrets that are masked in the API
+- **Operations:** Prometheus metrics, self-monitoring of the cluster, one binary with an embedded web interface
 
-**In Arbeit / geplant (P5):** Probes hinter NAT, externes Frontend mit Failover, PostgreSQL-Backend (zunächst Vorarbeiten), Backup und Restore. Weitere Monitortypen und Statusseiten folgen in P6.
+**In progress / planned (P5):** probes behind NAT, external frontend with failover, PostgreSQL backend (initially preparatory work), backup and restore. Further monitor types and status pages follow in P6.
 
-## Stand
+## Status
 
-| Phase | Inhalt | Status |
-|-------|--------|--------|
-| P0 – Fundament | Grundgerüst, Architekturentscheidungen, Spikes | ✅ abgeschlossen |
-| P1 – Kern | Single-Voter mit Checks, Uptime, Alarmen, lokalen Nutzern | ✅ abgenommen |
-| P2 – Cluster | Join/Leave, mTLS, Heartbeat-Replikation | ✅ abgenommen |
-| P3 – HA-Logik | Konsens-Status, Leader-Alarme, Degraded-Modus, Selbstüberwachung | ✅ abgenommen |
-| P4 – Mandanten | OIDC, Rollen, Limits, SSRF-Durchsetzung, Admin-UI | ✅ abgenommen |
-| P5 – Reichweite | Probes, externes Frontend, Backup; Release 1.0 | 🔄 in Arbeit |
-| P6 – Ausbau | Statusseiten, Push-Monitore, weitere Typen, Node-Labels | ⬜ geplant |
+| Phase | Content | Status |
+|-------|---------|--------|
+| P0 – Foundation | Basic structure, architecture decisions, spikes | ✅ completed |
+| P1 – Core | Single voter with checks, uptime, alerts, local users | ✅ accepted |
+| P2 – Cluster | Join/leave, mTLS, heartbeat replication | ✅ accepted |
+| P3 – HA logic | Consensus status, leader alerts, degraded mode, self-monitoring | ✅ accepted |
+| P4 – Tenants | OIDC, roles, limits, SSRF enforcement, admin UI | ✅ accepted |
+| P5 – Reach | Probes, external frontend, backup; release 1.0 | 🔄 in progress |
+| P6 – Expansion | Status pages, push monitors, further types, node labels | ⬜ planned |
 
-Details und Abnahmeberichte: [docs/roadmap.md](docs/roadmap.md), [docs/abnahme/](docs/abnahme/).
+Details and acceptance reports: [docs/roadmap.md](docs/roadmap.md), [docs/acceptance/](docs/acceptance/).
 
-## Schnellstart
+## Quick start
 
-Ein Knoten mit Docker oder Podman Compose, Anleitung in [docs/betrieb/compose.md](docs/betrieb/compose.md):
+One node with Docker or Podman Compose, instructions in [docs/operations/compose.md](docs/operations/compose.md):
 
 ```bash
 docker compose -f deploy/compose.single.yaml up -d --build
 docker compose -f deploy/compose.single.yaml logs uptime | grep setup_token
 ```
 
-Danach `http://localhost:8080/setup` öffnen und den ersten Administrator anlegen.
+Then open `http://localhost:8080/setup` and create the first administrator.
 
-## Dokumentation
+## Documentation
 
-| Dokument | Inhalt |
-|----------|--------|
-| [Konzept](pulsequorum-konzept.md) | Ursprüngliches Konzept v0.3 |
-| [Pflichtenheft](docs/pflichtenheft.md) | Verbindliche Anforderungen und Abnahmekriterien |
-| [Roadmap](docs/roadmap.md) | Phasen, Arbeitspakete und aktueller Stand |
-| [ADRs](docs/adr/README.md) | Architekturentscheidungen |
-| [Abnahmeberichte](docs/abnahme/) | Nachweise je Phase |
-| [Single-Node mit Compose](docs/betrieb/compose.md) | Einzelknoten-Betrieb und Konfiguration |
-| [Cluster erweitern und verkleinern](docs/betrieb/cluster.md) | Voter hinzufügen, entfernen und ersetzen |
-| [Anmeldung über OIDC](docs/betrieb/oidc.md) | Zitadel und andere OIDC-Anbieter |
-| [Externes Frontend und Client-Failover](docs/betrieb/frontend.md) | Auslieferung der SPA, Domains, Cookies, Failover |
-| [API-Tokens, Audit-Log](docs/betrieb/api-tokens.md) | Tokens, Protokoll und Massenaktionen |
-| [Recovery](docs/betrieb/recovery.md) | Quorumverlust und Admin-Passwort |
-| [CA-Rotation](docs/betrieb/ca-rotation.md) | Cluster-CA tauschen, regulär und im Notfall |
-| [SSRF-Schutz](docs/betrieb/ssrf.md) | Zielprüfung und Ausnahmen |
-| [ICMP im Container](docs/betrieb/icmp.md) | Ping-Monitore in Containern |
-| [Push-Monitore](docs/betrieb/push-monitore.md) | Cronjobs und Systeme, die sich selbst melden |
-| [Statusseiten](docs/betrieb/statusseiten.md) | Öffentliche Seiten, Rechte, Reverse Proxy |
-| [Client-Zertifikate (mTLS)](docs/betrieb/mtls-monitore.md) | HTTP-Monitore für Ziele mit mTLS |
-| [Release](docs/betrieb/release.md) | Ablauf, Prüfung und Fehlerfälle |
+| Document | Content |
+|----------|---------|
+| [Concept](pulsequorum-concept.md) | Original concept v0.3 |
+| [Requirements specification](docs/requirements.md) | Binding requirements and acceptance criteria |
+| [Roadmap](docs/roadmap.md) | Phases, work packages and current status |
+| [ADRs](docs/adr/README.md) | Architecture decisions |
+| [Acceptance reports](docs/acceptance/) | Evidence per phase |
+| [Single node with Compose](docs/operations/compose.md) | Single-node operation and configuration |
+| [Extending and shrinking the cluster](docs/operations/cluster.md) | Add, remove and replace voters |
+| [Sign-in via OIDC](docs/operations/oidc.md) | Zitadel and other OIDC providers |
+| [External frontend and client failover](docs/operations/frontend.md) | Delivering the SPA, domains, cookies, failover |
+| [API tokens, audit log](docs/operations/api-tokens.md) | Tokens, log and bulk actions |
+| [Recovery](docs/operations/recovery.md) | Loss of quorum and admin password |
+| [CA rotation](docs/operations/ca-rotation.md) | Replace the cluster CA, regular and in an emergency |
+| [SSRF protection](docs/operations/ssrf.md) | Target checks and exceptions |
+| [ICMP in containers](docs/operations/icmp.md) | Ping monitors in containers |
+| [Push monitors](docs/operations/push-monitors.md) | Cron jobs and systems that report on their own |
+| [Status pages](docs/operations/status-pages.md) | Public pages, rights, reverse proxy |
+| [Client certificates (mTLS)](docs/operations/mtls-monitors.md) | HTTP monitors for targets with mTLS |
+| [Release](docs/operations/release.md) | Process, verification and failure cases |
 
-## Entwicklung
+## Development
 
-Voraussetzungen: Go 1.27, Node.js 24.15+ oder 26, npm.
+Prerequisites: Go 1.27, Node.js 24.15+ or 26, npm.
 
 ```bash
-make help        # alle Ziele
-make build       # SPA bauen und ins Binary einbetten → bin/pulsequorum
-make test        # Go- und Frontend-Tests
+make help        # all targets
+make build       # build the SPA and embed it into the binary → bin/pulsequorum
+make test        # Go and frontend tests
 make lint        # go vet, gofmt, golangci-lint, Prettier
-make run         # lokaler Single-Voter auf http://localhost:8080
-make web-dev     # Angular-Dev-Server auf :4200 (API-Proxy auf :8080)
+make run         # local single voter on http://localhost:8080
+make web-dev     # Angular dev server on :4200 (API proxy on :8080)
 ```
 
 Container: `docker compose -f deploy/compose.single.yaml up --build`
 
-## Lizenz
+## License
 
-[AGPL-3.0-only](LICENSE) + kommerzielle Lizenz, siehe [LICENSING.md](LICENSING.md). Externe Beiträge werden derzeit noch nicht angenommen, siehe [CONTRIBUTING.md](CONTRIBUTING.md).
-
+[AGPL-3.0-only](LICENSE) + commercial license, see [LICENSING.md](LICENSING.md). External contributions are currently not yet accepted, see [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -28,7 +28,7 @@ var (
 	ErrConflict = errors.New("conflict")
 )
 
-// Tenant is an isolated customer area (Konzept Kap. 2).
+// Tenant is an isolated customer area (concept ch. 2).
 type Tenant struct {
 	ID           string
 	Name         string

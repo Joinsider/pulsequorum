@@ -1,122 +1,125 @@
 # CLAUDE.md – Pulsequorum
 
-Hochverfügbarer, mandantenfähiger, selbst hostbarer Uptime-Monitor (Go-Backend, Angular-SPA, Raft-Cluster).
-Ein Binary/Image für alle Rollen (`NODE_ROLE=voter|probe`).
+Highly available, multi-tenant, self-hostable uptime monitor (Go backend, Angular SPA, Raft cluster).
+One binary/image for all roles (`NODE_ROLE=voter|probe`).
 
-## Maßgebliche Dokumente
+## Authoritative documents
 
-| Dokument | Zweck |
-|----------|-------|
-| [pulsequorum-konzept.md](pulsequorum-konzept.md) | Ursprüngliches Konzept (v0.3) inkl. Entscheidungslog E1–E21 |
-| [docs/pflichtenheft.md](docs/pflichtenheft.md) | Verbindliche Anforderungen (FA-/NFA-IDs). Bei Widerspruch zum Konzept gilt das Pflichtenheft. |
-| [docs/roadmap.md](docs/roadmap.md) | Phasen, Arbeitspakete, Status. **Vor jeder Arbeit lesen, nach jeder Arbeit aktualisieren.** |
-| [docs/adr/](docs/adr/) | Architecture Decision Records. Akzeptierte ADRs sind bindend. |
+| Document | Purpose |
+|----------|---------|
+| [pulsequorum-concept.md](pulsequorum-concept.md) | Original concept (v0.3) incl. decision log E1–E21 |
+| [docs/requirements.md](docs/requirements.md) | Binding requirements (FA-/NFA- IDs). In case of conflict with the concept, the requirements specification applies. |
+| [docs/roadmap.md](docs/roadmap.md) | Phases, work packages, status. **Read before every piece of work, update after every piece of work.** |
+| [docs/adr/](docs/adr/) | Architecture Decision Records. Accepted ADRs are binding. |
 
-## Regel 1: Delegation an Haiku-Agenten
+## Rule 1: Delegation to Haiku agents
 
-**Alle Entwicklungsarbeit** wird an Subagenten mit **Haiku 5.5** (`claude-haiku-5-5`, im Agent-Tool `model: "haiku"`) ausgelagert – **mit Ausnahme von sicherheitsrelevantem Code**. Der Hauptagent plant, schreibt die Vorgaben, prüft die Ergebnisse und trägt die Verantwortung.
+**All development work** is delegated to subagents with **Haiku 5.5** (`claude-haiku-5-5`, in the Agent tool `model: "haiku"`) – **with the exception of security-relevant code**. The main agent plans, writes the specifications, checks the results and bears the responsibility.
 
-**An Haiku auslagern:**
-- Implementierung aller Pakete: Handler, Store, Schema und Migrationen, FSM-Befehle, Jobs, Scheduler, Checker, Angular-Komponenten, Konfiguration, Verdrahtung in `main`
-- Tests aller Art (Unit, Integration, Tabellentests), Fehlersuche, Lint- und Formatierungs-Fixes, Umbenennungen
-- Recherche: Web-Recherche, Doku/Changelogs/Versionen, GitHub-Issues, Lizenzen; Codebase-Suche und Zusammenfassungen
-- Doku-Pflege nach Vorgabe (README-Abschnitte, Kommentare, Changelog)
+**Delegate to Haiku:**
+- Implementation of all packages: handlers, store, schema and migrations, FSM commands, jobs, scheduler, checkers, Angular components, configuration, wiring in `main`
+- Tests of all kinds (unit, integration, table tests), troubleshooting, lint and formatting fixes, renamings
+- Research: web research, docs/changelogs/versions, GitHub issues, licenses; codebase search and summaries
+- Documentation upkeep as specified (README sections, comments, changelog)
 
-**Nicht an Haiku auslagern (bleibt beim Hauptagenten):**
-- Sicherheitsrelevanter Code: Authentifizierung/Autorisierung, mTLS/PKI, Mandantentrennung (Durchsetzung der Tenant-Grenze), SSRF-Schutz, Verschlüsselung und Umgang mit Klartext-Geheimnissen, Maskierung/Redaktion von Geheimnissen
-- Planung und Design: Architekturentscheidungen, ADRs, Pflichtenheft, Roadmap, Zerlegung in Aufträge
-- Review: Diffs der Haiku-Agenten lesen, Tests laufen lassen, Commit
+**Do not delegate to Haiku (stays with the main agent):**
+- Security-relevant code: authentication/authorization, mTLS/PKI, tenant separation (enforcement of the tenant boundary), SSRF protection, encryption and handling of plaintext secrets, masking/redaction of secrets
+- Planning and design: architecture decisions, ADRs, requirements specification, roadmap, breakdown into tasks
+- Review: read the diffs of the Haiku agents, run the tests, commit
 
-**Vorgehen:**
-- Prompts für Haiku-Agenten sind selbsterklärend: Kontext, betroffene Dateien, erwartetes Ergebnis, Akzeptanzkriterium (z.B. „`go test ./internal/checker/...` grün“).
-- Unabhängige Aufgaben parallel starten (mehrere Agent-Aufrufe in einer Nachricht).
-- Ergebnisse von Haiku-Agenten werden vor dem Commit vom Hauptagenten gesichtet (Diff lesen, Tests laufen lassen).
-- Berührt eine Aufgabe Sicherheitscode, schreibt der Hauptagent diesen Teil (z.B. als Hilfsfunktion) zuerst; der Haiku-Agent nutzt ihn nur.
-- Parallele Agenten arbeiten auf getrennten Dateien und Paketen; hängen Pakete voneinander ab, laufen die Aufträge nacheinander.
+**Procedure:**
+- Prompts for Haiku agents are self-explanatory: context, affected files, expected result, acceptance criterion (e.g. "`go test ./internal/checker/...` green").
+- Start independent tasks in parallel (several agent calls in one message).
+- Results from Haiku agents are reviewed by the main agent before the commit (read the diff, run the tests).
+- If a task touches security code, the main agent writes that part first (e.g. as a helper function); the Haiku agent only uses it.
+- Parallel agents work on separate files and packages; if packages depend on each other, the tasks run one after the other.
 
-## Regel 2: ADR vor jeder großen Änderung
+## Rule 2: ADR before every major change
 
-Vor jeder **großen Änderung** wird ein ADR angelegt. Umgesetzt wird erst, wenn der Status **Accepted** ist. **Nur der Projektinhaber setzt einen ADR auf `Accepted`** – Claude setzt niemals selbst Accepted.
+Before every **major change**, an ADR is created. Implementation begins only once the status is **Accepted**. **Only the project owner sets an ADR to `Accepted`** – Claude never sets Accepted itself.
 
-**Große Änderung** ist insbesondere:
-- neue oder ausgetauschte Abhängigkeit mit Architektur-Einfluss (Framework, DB, Raft-Bibliothek, Auth-Bibliothek, Codegen-Tool)
-- Änderungen an Datenmodell/Schema, Raft-FSM-Befehlen, Protobuf- oder OpenAPI-Verträgen (nicht rückwärtskompatibel)
-- neue Komponente/Paket mit eigener Verantwortung, neue Monitor-Typen-Kategorie, neues Storage-Backend
-- Sicherheits- oder Mandantenmodell, Lizenz, Deployment-/Release-Modell
-- Abweichung vom Pflichtenheft oder von einem akzeptierten ADR
+**A major change** includes in particular:
+- a new or replaced dependency with architectural impact (framework, DB, Raft library, auth library, codegen tool)
+- changes to the data model/schema, Raft FSM commands, Protobuf or OpenAPI contracts (not backward compatible)
+- a new component/package with its own responsibility, a new monitor type category, a new storage backend
+- security or tenant model, license, deployment/release model
+- deviation from the requirements specification or from an accepted ADR
 
-Keine ADR nötig: Bugfixes, Refactorings ohne Verhaltensänderung, Tests, Doku, Umsetzung innerhalb eines akzeptierten ADRs.
+No ADR needed: bug fixes, refactorings without behavior change, tests, documentation, implementation within an accepted ADR.
 
-**Ablauf:**
-1. ADR aus [docs/adr/0000-template.md](docs/adr/0000-template.md) als `docs/adr/NNNN-kurzer-titel.md` anlegen (fortlaufende Nummer), Status `Proposed`, in [docs/adr/README.md](docs/adr/README.md) eintragen.
-2. Committen (`docs(adr): propose NNNN …`) und den Nutzer um Review bitten.
-3. Warten. Arbeitspakete, die vom ADR abhängen, bleiben in der Roadmap auf `blockiert (ADR NNNN)`. Unabhängige Arbeit darf weiterlaufen.
-4. Nach Approval durch den Nutzer: Status `Accepted` mit Datum (setzt der Nutzer oder Claude auf dessen ausdrückliche Anweisung im Chat), dann umsetzen.
-5. Abgelehnt → `Rejected` mit Begründung. Ersetzt → alter ADR `Superseded by NNNN`, neuer ADR verweist zurück.
+**Procedure:**
+1. Create an ADR from [docs/adr/0000-template.md](docs/adr/0000-template.md) as `docs/adr/NNNN-short-title.md` (sequential number), status `Proposed`, and add it to [docs/adr/README.md](docs/adr/README.md).
+2. Commit (`docs(adr): propose NNNN …`) and ask the user for a review.
+3. Wait. Work packages that depend on the ADR remain in the roadmap as `blocked (ADR NNNN)`. Independent work may continue.
+4. After approval by the user: status `Accepted` with a date (set by the user, or by Claude on their explicit instruction in the chat), then implement.
+5. Rejected → `Rejected` with a justification. Replaced → old ADR `Superseded by NNNN`; new ADR refers back to it.
 
-**Status:** `Proposed` → `Accepted` | `Rejected`; später `Deprecated` oder `Superseded by NNNN`.
+**Status:** `Proposed` → `Accepted` | `Rejected`; later `Deprecated` or `Superseded by NNNN`.
 
-Wegwerf-Prototypen (Spikes) liegen unter `spikes/`, dürfen ohne Approval entstehen und werden nie direkt in Produktcode übernommen.
+Throwaway prototypes (spikes) live under `spikes/`, may be created without approval, and are never adopted directly into product code.
 
-## Regel 3: Git
+## Rule 3: Git
 
-- Commits bei jeder abgeschlossenen, logisch zusammenhängenden Änderung – nicht erst am Ende. Ein Commit = ein nachvollziehbarer Schritt (z.B. „Backend-Skelett“, „Frontend-Skelett“, „ADR 0003 vorgeschlagen“). Keine Sammel-Commits über unabhängige Themen.
-- [Conventional Commits](https://www.conventionalcommits.org/) auf Englisch: `feat(checker): add TCP checker`, `docs(adr): propose 0004 storage layer`, `chore(build): …`. Body erklärt das *Warum*.
-- Vor dem Commit: Build und Tests der betroffenen Teile grün.
-- Kein Push, kein Force-Push, kein Umschreiben veröffentlichter Historie ohne ausdrückliche Anweisung.
-- Hauptbranch: `main` (lokal derzeit `master`).
+- Commit after every completed, logically coherent change – not only at the end. One commit = one traceable step (e.g. "Backend skeleton", "Frontend skeleton", "ADR 0003 proposed"). No bundled commits across unrelated topics.
+- [Conventional Commits](https://www.conventionalcommits.org/) in English: `feat(checker): add TCP checker`, `docs(adr): propose 0004 storage layer`, `chore(build): …`. The body explains the *why*.
+- Before the commit: build and tests of the affected parts are green.
+- No push, no force push, no rewriting of published history without explicit instruction.
+- Main branch: `main` (currently `master` locally).
 
-## Sprache
+## Language
 
-- Dokumentation (Pflichtenheft, Roadmap, ADRs, README): **Deutsch**.
-- Code, Bezeichner, Code-Kommentare, Commit-Messages, API-Felder, Log-Meldungen: **Englisch**.
+Everything in the repository is written in **English**, so that contributors who do not speak German can work with it:
 
-## Projektstruktur
+- Documentation (requirements specification, roadmap, ADRs, operations docs, README).
+- Code, identifiers, code comments, commit messages, pull requests, API fields, log messages.
+- Exception: translations of the user interface and the status page (`de.json`, `internal/statuspage/texts.go`).
+
+## Project structure
 
 ```
-cmd/pulsequorum/   main – startet Voter oder Probe
-internal/            Go-Pakete (api, auth, checker, scheduler, aggregator, alert, cluster, store, tenant, config, …)
-proto/               Protobuf-Definitionen (Inter-Node, Probe-Service)
-api/openapi.yaml     REST-Vertrag zwischen Backend und Frontend
-web/                 Angular-SPA (Build wird per go:embed eingebettet)
-deploy/              Compose-Beispiele
-docs/                Pflichtenheft, Roadmap, ADRs
-spikes/              Wegwerf-Prototypen
+cmd/pulsequorum/   main – starts a voter or a probe
+internal/            Go packages (api, auth, checker, scheduler, aggregator, alert, cluster, store, tenant, config, …)
+proto/               Protobuf definitions (inter-node, probe service)
+api/openapi.yaml     REST contract between backend and frontend
+web/                 Angular SPA (build is embedded via go:embed)
+deploy/              Compose examples
+docs/                Requirements specification, roadmap, ADRs
+spikes/              Throwaway prototypes
 ```
 
-## Befehle
+## Commands
 
 ```bash
-make help            # Übersicht
-make build           # Frontend bauen + Go-Binary mit eingebetteter SPA
-make test            # Go- und Frontend-Tests
-make lint            # go vet, gofmt, golangci-lint, Prettier, OpenAPI- und Proto-Lint
-make generate        # Code aus api/openapi.yaml und proto/ neu erzeugen (nie von Hand editieren)
-make generate-check  # schlägt fehl, wenn generierter Code veraltet ist
-make licenses        # Lizenzprüfung Go + npm gegen die Allow-List (ADR 0010)
-make run             # Single-Voter lokal starten (Port 8080)
-make web-dev         # Angular-Dev-Server mit Proxy auf :8080
+make help            # overview
+make build           # build frontend + Go binary with embedded SPA
+make test            # Go and frontend tests
+make lint            # go vet, gofmt, golangci-lint, Prettier, OpenAPI and Proto lint
+make generate        # regenerate code from api/openapi.yaml and proto/ (never edit by hand)
+make generate-check  # fails if generated code is outdated
+make licenses        # license check Go + npm against the allow list (ADR 0010)
+make run             # start a single voter locally (port 8080)
+make web-dev         # Angular dev server with proxy to :8080
 ```
 
-Generierter Code: `internal/api/gen`, `internal/api/unimplemented.go`, `internal/pb`, `web/src/app/api/gen`. Neue REST-Operationen zuerst in `api/openapi.yaml`, dann `make generate`; die Operation antwortet 501, bis `api.Handlers` die Methode implementiert. Generator-Werkzeuge liegen in `tools/go.mod` (`go tool -modfile=tools/go.mod …`).
+Generated code: `internal/api/gen`, `internal/api/unimplemented.go`, `internal/pb`, `web/src/app/api/gen`. New REST operations first in `api/openapi.yaml`, then `make generate`; the operation responds with 501 until `api.Handlers` implements the method. Generator tools are located in `tools/go.mod` (`go tool -modfile=tools/go.mod …`).
 
-## Konventionen
+## Conventions
 
 **Go**
-- Standardbibliothek zuerst; neue Abhängigkeiten nur mit Begründung (ggf. ADR) und kompatibler Lizenz (MIT, BSD, Apache-2.0, MPL-2.0, ISC).
-- Explizite Abhängigkeiten über Konstruktoren, kein globaler Zustand außer der Checker-Registry.
-- `context.Context` als erster Parameter bei I/O; Fehler mit `fmt.Errorf("…: %w", err)` wrappen.
-- Logging nur über `log/slog`, strukturiert.
-- Jede mandantenbezogene Repository-Methode erhält die Tenant-ID explizit; Tests prüfen die Trennung.
-- Raft-FSM-`Apply` ist deterministisch: keine Uhrzeit, kein Zufall, kein I/O außer dem lokalen Store.
-- Tests neben dem Code (`_test.go`), Tabellentests bevorzugt.
+- Standard library first; new dependencies only with a justification (ADR if necessary) and a compatible license (MIT, BSD, Apache-2.0, MPL-2.0, ISC).
+- Explicit dependencies via constructors; no global state except the checker registry.
+- `context.Context` as the first parameter for I/O; wrap errors with `fmt.Errorf("…: %w", err)`.
+- Logging only via `log/slog`, structured.
+- Every tenant-related repository method receives the tenant ID explicitly; tests verify the separation.
+- Raft FSM `Apply` is deterministic: no clock, no randomness, no I/O except the local store.
+- Tests next to the code (`_test.go`), table tests preferred.
 
 **Angular**
-- Standalone-Komponenten, Signals, neue Control-Flow-Syntax, Lazy-Loading pro Feature.
-- API-Zugriffe nur über Services; Backend-Basis-URL kommt aus der Laufzeit-`config.json`, nie hart codiert.
+- Standalone components, signals, new control-flow syntax, lazy loading per feature.
+- API access only via services; the backend base URL comes from the runtime `config.json`, never hard-coded.
 
-## Arbeitsweise
+## Working method
 
-- Vor Beginn einer Aufgabe: [docs/roadmap.md](docs/roadmap.md) und relevante ADRs lesen.
-- Nach Abschluss eines Arbeitspakets: Status in der Roadmap aktualisieren und im selben Commit mitführen.
-- Anforderungs-IDs aus dem Pflichtenheft (z.B. `FA-CHK-03`) in Commit-Bodies und Tests referenzieren, wo sinnvoll.
+- Before starting a task: read [docs/roadmap.md](docs/roadmap.md) and the relevant ADRs.
+- After completing a work package: update the status in the roadmap and include it in the same commit.
+- Reference requirement IDs from the requirements specification (e.g. `FA-CHK-03`) in commit bodies and tests where sensible.

@@ -1,40 +1,40 @@
-# ADR NNNN: <Titel>
+# ADR NNNN: <Title>
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
 | **Status**      | Proposed <!-- Proposed                                      | Accepted | Rejected | Deprecated | Superseded by NNNN --> |
-| **Datum**       | YYYY-MM-DD                                                  |
-| **Entscheider** | Projektinhaber                                                    |
-| **Bezug**       | Pflichtenheft-IDs, Konzept-Entscheidungen (E…), andere ADRs |
+| **Date**        | YYYY-MM-DD                                                  |
+| **Decider**     | Project owner                                                    |
+| **References**  | Requirements IDs, concept decisions (E…), other ADRs |
 
-## Kontext
+## Context
 
-Welches Problem ist zu lösen? Welche Randbedingungen und Anforderungen gelten?
+Which problem has to be solved? Which constraints and requirements apply?
 
-## Optionen
+## Options
 
 ### Option A: …
 
-- Vorteile:
-- Nachteile:
+- Pros:
+- Cons:
 
 ### Option B: …
 
-- Vorteile:
-- Nachteile:
+- Pros:
+- Cons:
 
-## Entscheidung
+## Decision
 
-Vorgeschlagene Option und Begründung.
+Proposed option and rationale.
 
-## Konsequenzen
+## Consequences
 
-- Positiv:
-- Negativ / Risiken:
-- Folgearbeiten:
+- Positive:
+- Negative / risks:
+- Follow-up work:
 
 ## Approval
 
-| Datum      | Status   | Durch  | Anmerkung |
+| Date       | Status   | By     | Note      |
 |------------|----------|--------|-----------|
 | YYYY-MM-DD | Proposed | Claude |           |

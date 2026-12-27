@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Stoppt Keycloak und entfernt Container und Volumes. Die Datei .generated/ bleibt erhalten,
-# ein erneutes setup.sh verwendet dieselben Zugangsdaten.
+# Stops Keycloak and removes containers and volumes. The directory .generated/ is kept,
+# and a new setup.sh uses the same credentials.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$HERE"
 
 set -a
-# Variablen fuer die Compose-Substitution, falls vorhanden.
+# Variables for Compose substitution, if present.
 [[ -f .generated/credentials.env ]] && source .generated/credentials.env
 set +a
 

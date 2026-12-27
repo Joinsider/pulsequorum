@@ -25,7 +25,7 @@ const readIndexPoll = 50 * time.Millisecond
 // errNoLeader is the error of a command that needs a leader. Its text is shared
 // by all online commands.
 func errNoLeader() error {
-	return errors.New("the cluster has no leader: without quorum, see \"pulsequorum admin recover\" in docs/betrieb/recovery.md")
+	return errors.New("the cluster has no leader: without quorum, see \"pulsequorum admin recover\" in docs/operations/recovery.md")
 }
 
 // statusOf dials addr as a voter and returns the status of that node.
