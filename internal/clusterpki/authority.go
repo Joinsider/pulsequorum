@@ -36,8 +36,23 @@ const bootstrapCARequestID = "bootstrap:cluster-ca"
 // whatever the reason (unknown, used, expired, wrong secret or CA).
 var ErrInvalidToken = errors.New("invalid join token")
 
+// ErrTokenNotSpent means that a join failed for a reason that may pass, such as
+// a leader change, and that the token is certainly still usable: the node may
+// retry with it.
+var ErrTokenNotSpent = errors.New("the join token was not used, retry")
+
 // ErrNoCA means the cluster has no CA yet (bootstrap still running).
 var ErrNoCA = errors.New("cluster CA does not exist yet")
+
+// ErrUntrustedLeaf means a certificate is signed by a cluster CA, but was not
+// recorded when it was issued and the CA key is considered compromised, or
+// its CA is no longer trusted (ADR 0039, 7).
+var ErrUntrustedLeaf = errors.New("certificate is not accepted during the CA rotation")
+
+// ErrRotationInProgress means that a join token cannot be created right now:
+// some voters still have a certificate of the CA that no longer signs, and a
+// node joining through them would reject it (ADR 0039, 3).
+var ErrRotationInProgress = errors.New("a CA rotation is in progress; retry when all voters have a certificate of the active CA")
 
 // Applier proposes commands to the Raft cluster.
 type Applier interface {
@@ -58,6 +73,9 @@ type Authority struct {
 	Keyring Keyring
 	// Now is the clock; nil uses time.Now.
 	Now func() time.Time
+	// JoinReady returns an error, usually ErrRotationInProgress, while no join
+	// token may be created; nil always allows it.
+	JoinReady func(ctx context.Context) error
 }
 
 func (a *Authority) now() time.Time {
@@ -81,22 +99,12 @@ func (a *Authority) Ensure(ctx context.Context, isLeader bool) error {
 	if err != nil {
 		return fmt.Errorf("cluster ID: %w", err)
 	}
-	ca, err := pki.NewCA(clusterID.String(), a.now())
+	fp, certDER, keyEnc, err := a.newCA(clusterID.String())
 	if err != nil {
 		return err
 	}
-	keyDER, err := ca.MarshalKey()
-	if err != nil {
-		return fmt.Errorf("marshal CA key: %w", err)
-	}
-	fp := pki.Fingerprint(ca.Cert)
-	keyEnc, err := a.Keyring.Encrypt(keyDER, caKeyAAD(fp))
-	clear(keyDER)
-	if err != nil {
-		return fmt.Errorf("encrypt CA key: %w", err)
-	}
 	cmd, err := cluster.NewPutClusterCA(bootstrapCARequestID, fp, cluster.CADocument{
-		ClusterID: clusterID.String(), CertDER: ca.Cert.Raw, KeyEnc: keyEnc,
+		ClusterID: clusterID.String(), CertDER: certDER, KeyEnc: keyEnc,
 	})
 	if err != nil {
 		return err
@@ -113,6 +121,50 @@ func (a *Authority) Ensure(ctx context.Context, isLeader bool) error {
 		return fmt.Errorf("store cluster CA: %w", err)
 	}
 	return nil
+}
+
+// newCA creates a CA and encrypts its key, which leaves this function only as
+// ciphertext bound to the CA (ADR 0011).
+func (a *Authority) newCA(clusterID string) (fingerprint string, certDER []byte, keyEnc string, err error) {
+	ca, err := pki.NewCA(clusterID, a.now())
+	if err != nil {
+		return "", nil, "", err
+	}
+	keyDER, err := ca.MarshalKey()
+	if err != nil {
+		return "", nil, "", fmt.Errorf("marshal CA key: %w", err)
+	}
+	fingerprint = pki.Fingerprint(ca.Cert)
+	keyEnc, err = a.Keyring.Encrypt(keyDER, caKeyAAD(fingerprint))
+	clear(keyDER)
+	if err != nil {
+		return "", nil, "", fmt.Errorf("encrypt CA key: %w", err)
+	}
+	return fingerprint, ca.Cert.Raw, keyEnc, nil
+}
+
+// AddNext creates a new CA for the same cluster and starts its rotation
+// (ADR 0039, 2). It runs on the leader. The FSM rejects it while another
+// rotation is in progress.
+func (a *Authority) AddNext(ctx context.Context, actor *pb.Actor, emergency, manual bool) (string, error) {
+	active, err := a.current(ctx)
+	if err != nil {
+		return "", err
+	}
+	fp, certDER, keyEnc, err := a.newCA(active.ClusterID)
+	if err != nil {
+		return "", err
+	}
+	res, err := a.Cluster.Apply(ctx, cluster.NewAddClusterCA(uuid.NewString(), actor, cluster.AddClusterCADocument{
+		Fingerprint: fp, CertDER: certDER, KeyEnc: keyEnc, Emergency: emergency, Manual: manual,
+	}))
+	if err == nil {
+		err = res.Err
+	}
+	if err != nil {
+		return "", fmt.Errorf("add cluster CA: %w", err)
+	}
+	return fp, nil
 }
 
 func ignoreNoCA(err error) error {
@@ -192,11 +244,81 @@ func (a *Authority) issue(ctx context.Context, csrDER []byte, id pki.Identity) (
 	if err != nil {
 		return Issued{}, err
 	}
+	if err := a.record(ctx, leaf, id.NodeID, pki.Fingerprint(ca.Cert)); err != nil {
+		return Issued{}, err
+	}
 	out := Issued{Identity: id, Leaf: leaf, ChainDER: [][]byte{leaf.Raw, ca.Cert.Raw}}
 	for _, c := range bundle {
 		out.BundleDER = append(out.BundleDER, c.Raw)
 	}
 	return out, nil
+}
+
+// record stores the certificate in the replicated state before anyone receives
+// it (ADR 0039, 1). The FSM rejects a CA that is no longer active, so a leader
+// that raced with an activation hands nothing out. Below the command level
+// certificates stay unrecorded.
+func (a *Authority) record(ctx context.Context, leaf *x509.Certificate, nodeID, caFingerprint string) error {
+	level, err := a.State.CommandLevel(ctx)
+	if err != nil {
+		return fmt.Errorf("read command level: %w", err)
+	}
+	if level < cluster.CARotationCommandLevel {
+		return nil
+	}
+	res, err := a.Cluster.Apply(ctx, cluster.NewRecordIssuedCertificate(uuid.NewString(),
+		pki.SerialString(leaf), nodeID, caFingerprint, leaf.NotAfter.UnixMilli()))
+	if err == nil {
+		err = res.Err
+	}
+	if err != nil {
+		return fmt.Errorf("record issued certificate: %w", err)
+	}
+	return nil
+}
+
+// AcceptLeaf is the pki.Verifier.Accept of a cluster node. While an emergency
+// rotation has two CAs, a certificate of the compromised CA is accepted only
+// if the cluster recorded it for that node: whoever holds the old key can sign
+// any certificate, but cannot record it. State errors reject.
+func (a *Authority) AcceptLeaf(ctx context.Context, leaf *x509.Certificate) error {
+	cas, err := a.State.ListClusterCAs(ctx)
+	if err != nil {
+		return fmt.Errorf("read cluster CAs: %w", err)
+	}
+	emergency := false
+	for _, c := range cas {
+		emergency = emergency || c.Emergency
+	}
+	if len(cas) < 2 || !emergency {
+		return nil
+	}
+	for _, c := range cas {
+		if !c.Emergency {
+			continue
+		}
+		cert, err := x509.ParseCertificate(c.CertDER)
+		if err != nil {
+			return fmt.Errorf("parse cluster CA: %w", err)
+		}
+		if leaf.CheckSignatureFrom(cert) == nil {
+			return nil
+		}
+	}
+	id, err := pki.IdentityOf(leaf)
+	if err != nil {
+		return err
+	}
+	rec, err := a.State.GetIssuedCert(ctx, pki.SerialString(leaf))
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return ErrUntrustedLeaf
+	case err != nil:
+		return fmt.Errorf("read issued certificate: %w", err)
+	case rec.NodeID != id.NodeID:
+		return ErrUntrustedLeaf
+	}
+	return nil
 }
 
 // IssueSelf issues a voter certificate for this node directly, without a
@@ -229,6 +351,11 @@ func (a *Authority) CreateJoinTokenFor(ctx context.Context, role pki.Role, tenan
 		return "", time.Time{}, fmt.Errorf("token lifetime must be between 0 and %s", MaxTokenTTL)
 	case tenantID != "" && role != pki.RoleProbe:
 		return "", time.Time{}, errors.New("only probe tokens can be bound to a tenant")
+	}
+	if a.JoinReady != nil {
+		if err := a.JoinReady(ctx); err != nil {
+			return "", time.Time{}, err
+		}
 	}
 	bundle, _, err := a.Bundle(ctx)
 	if err != nil {
@@ -279,16 +406,28 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	case err != nil:
 		return Issued{}, err
 	}
-	if stored.UsedMs != 0 || !pki.SecretMatches(tok.Secret, stored.SecretHash) {
+	// The FSM decides on use and expiry; checking here first keeps useless
+	// tokens from issuing and recording certificates.
+	if stored.UsedMs != 0 || a.now().UnixMilli() >= stored.ExpiresMs || !pki.SecretMatches(tok.Secret, stored.SecretHash) {
 		return Issued{}, ErrInvalidToken
 	}
 	// Validate the node ID and CSR before the token is spent.
-	probeID := pki.Identity{ClusterID: clusterID, NodeID: nodeID, Role: pki.Role(stored.Role), TenantID: stored.TenantID}
+	id := pki.Identity{ClusterID: clusterID, NodeID: nodeID, Role: pki.Role(stored.Role), TenantID: stored.TenantID}
 	if err := checkCSR(csrDER); err != nil {
 		return Issued{}, err
 	}
 	if _, err := uuid.Parse(nodeID); err != nil {
 		return Issued{}, errors.New("node ID must be a UUID")
+	}
+
+	// The certificate is issued and recorded before the token is spent, but
+	// returned only after: a leader change between the two writes must not cost
+	// the node its single-use token. A certificate whose token was not redeemed
+	// is dropped here; its record only ever matches that certificate. An
+	// activation in between deletes the token, so the redemption fails.
+	issued, err := a.issue(ctx, csrDER, id)
+	if err != nil {
+		return Issued{}, fmt.Errorf("%w: %w", ErrTokenNotSpent, err)
 	}
 
 	// A random request ID on purpose: a request ID derived from the token
@@ -302,6 +441,9 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	if errors.As(err, &cmdErr) {
 		return Issued{}, ErrInvalidToken
 	}
+	if errors.Is(err, cluster.ErrNotApplied) {
+		return Issued{}, fmt.Errorf("%w: %w", ErrTokenNotSpent, err)
+	}
 	if err != nil {
 		return Issued{}, fmt.Errorf("redeem join token: %w", err)
 	}
@@ -312,14 +454,41 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	if res.Duplicate {
 		return Issued{}, ErrInvalidToken
 	}
-	probeID.Role, probeID.TenantID = pki.Role(granted.Role), granted.TenantID
-	return a.issue(ctx, csrDER, probeID)
+	if pki.Role(granted.Role) != issued.Identity.Role || granted.TenantID != issued.Identity.TenantID {
+		return Issued{}, ErrInvalidToken
+	}
+	return issued, nil
 }
 
 // Renew issues a new certificate for an authenticated peer, keeping its
 // identity (FA-PKI-03). The caller must have verified the peer's current
-// certificate (mTLS) and passes the identity from it.
-func (a *Authority) Renew(ctx context.Context, peer pki.Identity, csrDER []byte) (Issued, error) {
+// certificate (mTLS) and passes the identity from it and the certificate.
+//
+// The certificate is checked again against the CAs and the emergency rule,
+// because the connection may be older than the rotation (ADR 0039, 3). In a
+// regular rotation a certificate without a record is renewed too: it may be
+// from before certificates were recorded. current may be nil only while the
+// cluster has a single CA (a voter of an older version forwards without it).
+func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.Certificate, csrDER []byte) (Issued, error) {
+	bundle, _, err := a.Bundle(ctx)
+	if err != nil {
+		return Issued{}, err
+	}
+	if current == nil {
+		if len(bundle) > 1 {
+			return Issued{}, ErrUntrustedLeaf
+		}
+		return a.issue(ctx, csrDER, peer)
+	}
+	if id, err := pki.IdentityOf(current); err != nil || id != peer {
+		return Issued{}, ErrUntrustedLeaf
+	}
+	if pki.IssuerOf(current, bundle) == nil {
+		return Issued{}, ErrUntrustedLeaf
+	}
+	if err := a.AcceptLeaf(ctx, current); err != nil {
+		return Issued{}, err
+	}
 	return a.issue(ctx, csrDER, peer)
 }
 

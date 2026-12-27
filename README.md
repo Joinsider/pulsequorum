@@ -60,6 +60,7 @@ Danach `http://localhost:8080/setup` öffnen und den ersten Administrator anlege
 | [Externes Frontend und Client-Failover](docs/betrieb/frontend.md) | Auslieferung der SPA, Domains, Cookies, Failover |
 | [API-Tokens, Audit-Log](docs/betrieb/api-tokens.md) | Tokens, Protokoll und Massenaktionen |
 | [Recovery](docs/betrieb/recovery.md) | Quorumverlust und Admin-Passwort |
+| [CA-Rotation](docs/betrieb/ca-rotation.md) | Cluster-CA tauschen, regulär und im Notfall |
 | [SSRF-Schutz](docs/betrieb/ssrf.md) | Zielprüfung und Ausnahmen |
 | [ICMP im Container](docs/betrieb/icmp.md) | Ping-Monitore in Containern |
 | [Client-Zertifikate (mTLS)](docs/betrieb/mtls-monitore.md) | HTTP-Monitore für Ziele mit mTLS |

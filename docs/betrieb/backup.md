@@ -13,7 +13,7 @@ Dieses Runbook beschreibt, wie der Zustand eines Clusters verschlüsselt exporti
 
 **Was ein Backup nicht enthält**
 
-- Die Cluster-Identität: CA, Node-Register, Inkarnationen, gesperrte Nodes und Zertifikate, Join-Tokens. Der Zielcluster behält seine eigene Identität.
+- Die Cluster-Identität: CA, Node-Register, Inkarnationen, gesperrte Nodes und Zertifikate, Join-Tokens. Der Zielcluster behält seine eigene Identität. Zur CA siehe Abschnitt 8.
 - Den Master-Key (`master.key` bzw. `MASTER_KEY_FILE`) des Quellclusters.
 - Refresh-Sitzungen und Signaturschlüssel. Alle Nutzer müssen sich nach einem Restore neu anmelden.
 - Flüchtige Zustände: Request-Dedup, Alert-Outbox, unbestätigte und aktive Systemalerts, Alarmzustände der Probes (`probe_alerts`) und der Monitorzustand (`monitor_states`). Monitore starten nach dem Restore in `pending`.
@@ -220,9 +220,15 @@ Die CLI stellt jeder Meldung `admin <befehl>: ` voran, z. B. `admin restore: ver
 
 > **Achtung: Restore angewandt, aber Audit fehlgeschlagen.** Der Server meldet `backup: restored, but the audit entry failed`. Das bedeutet: Der Restore bleibt angewandt. Der Zustand ist bereits installiert, nur der Eintrag `backup.restore` fehlt. Ein erneuter Restore scheitert danach mit `fsm_meta holds the restored_from marker`, weil der Marker gesetzt ist. **Nicht erneut versuchen.** Stattdessen den Zustand prüfen (Mandanten, Monitore, Node-Liste) und die Logs des Leaders auf `backup restored` und den Audit-Fehler durchsehen.
 
-## 8. Verwandte Dokumente
+## 8. Backups und CA-Rotation
+
+- Ein Backup enthält weder die Cluster-CA noch ihren Schlüssel oder die Liste der ausgestellten Zertifikate. Ein Restore ändert deshalb nichts am Vertrauen zwischen den Nodes, auch wenn das Backup von vor einer CA-Rotation stammt.
+- Anders ist es bei einer Kopie von `DATA_DIR`, etwa einem Volume-Snapshot: Sie enthält die CA mit verschlüsseltem Schlüssel und meist auch den Master-Key. Wer sie besitzt, kann Zertifikate ausstellen. Solche Kopien sind wie der Master-Key zu schützen. Ist eine abgeflossen, hilft die Notfallrotation in [ca-rotation.md](ca-rotation.md).
+
+## 9. Verwandte Dokumente
 
 - [recovery.md](recovery.md): Quorumverlust, Recovery-CLI, Zurücksetzen des Admin-Passworts
+- [ca-rotation.md](ca-rotation.md): CA-Rotation und Notfallrotation
 - [cluster.md](cluster.md): Voter hinzufügen, Node entfernen, Rolling Updates
 - [compose.md](compose.md): Master-Key und Konfiguration eines Nodes
 - ADR 0038: Entscheidung und Begründung (Format, Umfang, Restore-Bedingungen)

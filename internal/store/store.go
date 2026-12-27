@@ -559,8 +559,13 @@ type State interface {
 	// ListSecretKeys returns all data encryption keys ordered by creation (ADR 0011).
 	ListSecretKeys(ctx context.Context) ([]SecretKey, error)
 
-	// ListClusterCAs returns the cluster CAs ordered by creation (ADR 0006).
+	// ListClusterCAs returns the cluster CAs, the active one first, then by
+	// creation (ADR 0006, ADR 0039).
 	ListClusterCAs(ctx context.Context) ([]ClusterCA, error)
+	// GetIssuedCert returns the recorded certificate with the serial or ErrNotFound.
+	GetIssuedCert(ctx context.Context, serial string) (IssuedCert, error)
+	// ListIssuedCerts returns the recorded certificates ordered by issue time.
+	ListIssuedCerts(ctx context.Context) ([]IssuedCert, error)
 	// GetJoinToken returns the join token with the ID or ErrNotFound.
 	GetJoinToken(ctx context.Context, id string) (JoinToken, error)
 	// ListJoinTokens returns all join tokens ordered by creation and ID.
@@ -708,12 +713,24 @@ type StateTx interface {
 	// creation time of an existing key is kept.
 	PutSecretKey(ctx context.Context, k SecretKey) error
 
-	// ListClusterCAs returns the cluster CAs ordered by creation.
+	// ListClusterCAs returns the cluster CAs, the active one first, then by creation.
 	ListClusterCAs(ctx context.Context) ([]ClusterCA, error)
 	// GetJoinToken returns the join token with the ID or ErrNotFound.
 	GetJoinToken(ctx context.Context, id string) (JoinToken, error)
 	// PutClusterCA stores a CA. A CA with the same fingerprint is ErrConflict.
 	PutClusterCA(ctx context.Context, ca ClusterCA) error
+	// SetClusterCAState changes the state and activation time of a CA or
+	// returns ErrNotFound.
+	SetClusterCAState(ctx context.Context, fingerprint string, state CAState, activatedMs int64) error
+	// DeleteClusterCA deletes a CA with its key and its issued certificates, or
+	// returns ErrNotFound.
+	DeleteClusterCA(ctx context.Context, fingerprint string) error
+	// PutIssuedCert records an issued certificate; a known serial is ErrConflict.
+	PutIssuedCert(ctx context.Context, c IssuedCert) error
+	// PruneIssuedCerts deletes the certificates that expired before beforeMs.
+	PruneIssuedCerts(ctx context.Context, beforeMs int64) error
+	// DeleteUnusedJoinTokens deletes every join token that was not redeemed.
+	DeleteUnusedJoinTokens(ctx context.Context) error
 	// InsertJoinToken stores a join token; a duplicate ID is ErrConflict.
 	InsertJoinToken(ctx context.Context, t JoinToken) error
 	// MarkJoinTokenUsed records the first redemption of a token. A token that
@@ -839,6 +856,34 @@ type ClusterCA struct {
 	CertDER     []byte
 	KeyEnc      string
 	CreatedMs   int64
+	// State is the role of the CA in a rotation (ADR 0039); empty is stored as
+	// CAStateActive.
+	State CAState
+	// ActivatedMs is when the CA became active in a rotation, 0 if it never
+	// did. A "next" CA with a time was rolled back.
+	ActivatedMs int64
+	// Emergency and Manual are the mode of the rotation that introduced the CA.
+	Emergency bool
+	Manual    bool
+}
+
+// CAState is the role of a cluster CA (ADR 0039).
+type CAState string
+
+// States of a cluster CA. Exactly one CA is active; at most one other exists.
+const (
+	CAStateActive   CAState = "active"
+	CAStateNext     CAState = "next"
+	CAStatePrevious CAState = "previous"
+)
+
+// IssuedCert is a node certificate the cluster has issued (ADR 0039).
+type IssuedCert struct {
+	Serial        string
+	NodeID        string
+	CAFingerprint string
+	NotAfterMs    int64
+	IssuedMs      int64
 }
 
 // JoinToken is a one-time credential that lets a node join (FA-PKI-02). Only

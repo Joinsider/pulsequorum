@@ -373,6 +373,33 @@ Raft-Zustand steht (`next` vorhanden bzw. `previous` vorhanden).
     - Runbook und Integrationstests.
     - Hinweis in der Backup-Doku (AP-5.5).
 
+## Nachtrag (2026-12-25, Umsetzung AP-5.5b)
+
+Präzisierungen aus der Umsetzung, die Entscheidung bleibt gleich:
+
+- **Einmalige Neuausstellung zu Frage 4:** Die Übergangsregel gilt wie vorgeschlagen. Zusätzlich erneuert jeder Voter ab
+  Befehlsstufe 13 sein Zertifikat einmal, wenn dessen Serie nicht in `issued_certs` steht. Sonst würde eine
+  Notfallrotation in den ersten Wochen nach dem Update alle Voter aussperren.
+- **Vorprüfung im Notfallmodus:** `rotate --emergency` wird abgelehnt, solange ein Voter nicht erreichbar ist oder seine
+  Serie nicht erfasst ist. Einen ausgefallenen Voter entfernt der Betreiber vorher mit `RemoveNode`.
+- **Abbruch nach der Aktivierung:** Die Leader-Schleife entfernt die neue CA, sobald alle Voter und verbundenen Probes
+  zurückgekehrt sind, auch bei `--manual`. Auf `MaxConnectionAge` wartet sie dabei nicht, weil jeder Node die
+  Verbindungen selbst schließt.
+- **Wartezeit vor `finish`:** Seit wann alle Nodes erneuert sind, steht nicht im Raft-Zustand. Nach einem Leaderwechsel
+  beginnt die Wartezeit neu. Das verlängert nur die Überlappung.
+- **Dauer der Wartezeit:** gRPC streut `MaxConnectionAge` um bis zu 10 % und lässt laufende Aufrufe danach 30 s
+  auslaufen. Die Wartezeit beträgt deshalb 66 min + 30 s statt 1 h + 30 s.
+- **Backups:** Anders als in Abschnitt 7 angenommen, exportiert das Backup nach ADR 0038 die Cluster-Identität nicht, also
+  auch nicht CA, Rotationszustand und `issued_certs`. Ein Restore ändert das Vertrauen nicht. Die Warnung gilt für Kopien
+  von `DATA_DIR`.
+- **Probes:** Eine Probe meldet Aussteller und Bundle beim Verbindungsaufbau. Nach einem Wechsel verbindet sie sich
+  deshalb neu. Auch eine private Probe eines Tenants kann eine reguläre Rotation aufhalten, bis sie offline ist oder der
+  Betreiber `--force` nutzt.
+- **Beitritt während eines Leaderwechsels:** Seit der Erfassung schreibt ein Beitritt zweimal über Raft. Das Zertifikat
+  wird deshalb erfasst, bevor das Join-Token eingelöst wird, und erst danach ausgeliefert. Scheitert das Erfassen, bleibt
+  das Token gültig und der Node versucht es erneut. Aktiviert jemand dazwischen die neue CA, ist das Token gelöscht und
+  der Node bekommt kein Zertifikat der alten CA. Ein übrig gebliebener Eintrag passt nur auf das verworfene Zertifikat.
+
 ## Offene Fragen an Projektinhaber
 
 1. **Automatische Fortschaltung als Standard** (Vorschlag) oder jede Phase manuell bestätigen (`--manual` als Standard)?

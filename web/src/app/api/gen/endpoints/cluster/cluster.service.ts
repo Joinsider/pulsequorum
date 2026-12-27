@@ -30,6 +30,7 @@ import type {
 
 import type {
   BackupRequest,
+  ClusterCAStatus,
   ClusterNodeList,
   JoinToken,
   JoinTokenRequest,
@@ -252,9 +253,49 @@ export class ClusterService {
       }
     );
   }
+/**
+ * Platform admins only. Read-only view of the CA rotation (ADR 0039,
+ * section 5): the phase, the CAs with their state, how far each node has
+ * followed, and the blockers of the next phase. Rotations are started and
+ * advanced only with `pulsequorum admin ca` on a voter; this endpoint
+ * never changes anything. The response contains no keys and no
+ * certificates, only fingerprints. Any voter answers.
+ * @summary Show the cluster CA and the state of a CA rotation (read-only)
+ */
+ getClusterCA<TData = ClusterCAStatus>( options?: HttpClientBodyOptions): Observable<TData>;
+ getClusterCA<TData = ClusterCAStatus>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ getClusterCA<TData = ClusterCAStatus>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  getClusterCA<TData = ClusterCAStatus>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/v1/admin/cluster/ca`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/v1/admin/cluster/ca`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/v1/admin/cluster/ca`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
 };
 
 export type CreateJoinTokenClientResult = NonNullable<JoinToken>
 export type CreateBackupClientResult = NonNullable<Blob>
 export type ListClusterNodesClientResult = NonNullable<ClusterNodeList>
 export type RemoveClusterNodeClientResult = NonNullable<NodeRemoval>
+export type GetClusterCAClientResult = NonNullable<ClusterCAStatus>

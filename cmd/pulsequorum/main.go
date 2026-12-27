@@ -578,6 +578,7 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	alertCollector := sysalert.New(sysalert.Options{
 		NodeID: deps.creds.nodeID, IsLeader: raftNode.IsLeader, State: deps.state, CommandLevel: raftNode.CommandLevel,
 		Cluster: raftNode, Self: deps.host.SelfSignals, Peers: deps.host.PeerSignals, ClockOffsets: deps.host.ClockOffsets,
+		CARotation: deps.host.CARotator.View,
 		Thresholds: sysalert.Thresholds{
 			ReplicationLag: deps.cfg.ReplicationLagAlert, ClockSkew: deps.cfg.ClockSkewAlert,
 			DiskFree: deps.cfg.DiskFreeAlert, WALSize: deps.cfg.WALSizeAlert,
@@ -742,6 +743,7 @@ func buildNodeMetrics(deps voterRuntimeDeps, detector *degraded.Detector) *ucmet
 		Degraded:           func() bool { return detector.State().Degraded },
 		SystemAlertsActive: func(ctx context.Context) (map[string]int, error) { return collectActiveSystemAlerts(ctx, deps.state) },
 		ClockOffsets:       func() map[string]time.Duration { return collectClockOffsets(deps.host) },
+		ClusterCAs:         func(ctx context.Context) ([]store.ClusterCA, error) { return deps.state.ListClusterCAs(ctx) },
 		Version:            version.Version,
 	})
 }
@@ -947,3 +949,7 @@ func (a clusterAdmin) Members() ([]cluster.Member, uint64, error) { return a.hos
 func (a clusterAdmin) Leader() (address, id string) { return a.host.Node.Leader() }
 
 func (a clusterAdmin) ID() string { return a.host.Node.ID() }
+
+func (a clusterAdmin) CARotation(ctx context.Context) (*pb.RotateCAResponse, error) {
+	return a.host.CARotator.View(ctx)
+}

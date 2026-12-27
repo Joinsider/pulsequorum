@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 The Pulsequorum Authors
+
+:host {
+  display: block;
+}
+
+.ca {
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+  margin: 0 0 1.25rem;
+  min-width: 0;
+}
+
+.ca__title {
+  margin: 0;
+  font-size: 1.0625rem;
+  font-weight: 650;
+}
+
+.ca__heading {
+  margin: 0.5rem 0 0;
+  font-size: 0.9375rem;
+  font-weight: 600;
+}
+
+.ca__phase-text {
+  margin: 0;
+}
+
+.ca__hint {
+  margin: 0;
+}
+
+.state {
+  margin: 0;
+  color: var(--muted);
+}
+
+.state--error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--danger);
+}
+
+.hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.banner {
+  margin: 0;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--status-degraded);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--status-degraded);
+}
+
+.cas,
+.nodes,
+.blockers {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ca-item,
+.node {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  min-width: 0;
+}
+
+.ca-item__fp {
+  overflow-wrap: anywhere;
+}
+
+.ca-item__expiry {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.node__name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.wrap {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.chip {
+  padding: 0 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 0.8125rem;
+}

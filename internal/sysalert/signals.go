@@ -30,6 +30,9 @@ const (
 	KindMixedVersions  = "mixed_versions"
 	KindProbeOffline   = "probe_offline"
 	KindQuorum         = "quorum"
+	// KindCARotationStalled is a CA rotation that stays in the trust, issue or
+	// abort phase for more than 24 hours (ADR 0039, section 8).
+	KindCARotationStalled = "ca_rotation_stalled"
 )
 
 // Kinds lists every kind, so that the metrics export a zero for each kind
@@ -37,6 +40,7 @@ const (
 var Kinds = []string{
 	KindVoterOffline, KindNodeImpaired, KindReplicationLag, KindClockSkew, KindDiskLow, KindWALLarge,
 	KindRaftStale, KindCertExpiry, KindIncarnation, KindFingerprint, KindMixedVersions, KindProbeOffline, KindQuorum,
+	KindCARotationStalled,
 }
 
 // Subjects that are not node IDs.

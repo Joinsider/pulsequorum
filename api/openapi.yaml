@@ -1039,6 +1039,27 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /admin/cluster/ca:
+    get:
+      tags: [cluster]
+      operationId: getClusterCA
+      summary: Show the cluster CA and the state of a CA rotation (read-only)
+      description: |
+        Platform admins only. Read-only view of the CA rotation (ADR 0039,
+        section 5): the phase, the CAs with their state, how far each node has
+        followed, and the blockers of the next phase. Rotations are started and
+        advanced only with `pulsequorum admin ca` on a voter; this endpoint
+        never changes anything. The response contains no keys and no
+        certificates, only fingerprints. Any voter answers.
+      responses:
+        "200":
+          description: State of the cluster CA and of a running rotation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ClusterCAStatus" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   # --- System channels and system alerts (ADR 0025) ----------------------------
   /admin/system-channels:
@@ -2355,6 +2376,59 @@ components:
       properties:
         votersLeft: { type: integer, minimum: 0 }
         warning: { type: string }
+    ClusterCAStatus:
+      type: object
+      required: [phase, emergency, manual, cas, nodes, blockers]
+      properties:
+        phase:
+          type: string
+          enum: [none, trust, issue, abort]
+          description: "none without a rotation; trust: the new CA is trusted, the old one signs; issue: the new CA signs; abort: an aborted rotation, the old CA signs again"
+        emergency:
+          type: boolean
+          description: "True for an emergency rotation after the CA key has leaked (ADR 0039)"
+        manual:
+          type: boolean
+          description: "True when each phase waits for a manual step (pulsequorum admin ca)"
+        phaseSince:
+          type: string
+          format: date-time
+          description: "Start of the current phase; absent without a rotation"
+        cas:
+          type: array
+          items: { $ref: "#/components/schemas/ClusterCA" }
+        nodes:
+          type: array
+          description: "Every voter and probe and how far it has followed the rotation"
+          items: { $ref: "#/components/schemas/ClusterCANode" }
+        blockers:
+          type: array
+          description: "Unmet preconditions of the next phase, for humans"
+          items: { type: string }
+    ClusterCA:
+      type: object
+      required: [fingerprint, state, notAfter, createdAt]
+      properties:
+        fingerprint: { type: string, description: "Fingerprint of the CA certificate" }
+        state:
+          type: string
+          enum: [active, next, previous]
+        notAfter: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+    ClusterCANode:
+      type: object
+      required: [id, name, role, reachable, trustsNewCa]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        role:
+          type: string
+          enum: [voter, probe]
+        reachable: { type: boolean, description: "The node answered the voter that served this request; for probes, a session is open" }
+        issuerFingerprint:
+          type: string
+          description: "Fingerprint of the CA that signed the node's certificate; absent if unknown"
+        trustsNewCa: { type: boolean, description: "The node trusts the CA that is being introduced or is active" }
 
     # --- Private probes (ADR 0035) --------------------------------------------
     BackupRequest:

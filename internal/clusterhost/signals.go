@@ -10,6 +10,7 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/membership"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/pki"
 	"github.com/joinsider/pulsequorum/internal/store"
 	"github.com/joinsider/pulsequorum/internal/store/sqlite"
 	"github.com/joinsider/pulsequorum/internal/sysalert"
@@ -28,6 +29,7 @@ func (h *Host) ownSignals(opts Options) membership.OwnSignals {
 			}
 			return time.Time{}
 		},
+		ClusterTrust:     h.clusterTrust,
 		ReplicationLagMs: h.replicationLagMs,
 		Checkpoint: func() (uint64, string) {
 			return h.Node.LastCheckpoint()
@@ -46,6 +48,19 @@ func (h *Host) ownSignals(opts Options) membership.OwnSignals {
 		}
 	}
 	return own
+}
+
+// clusterTrust returns what this node reports about the CA rotation: the CA and
+// serial of its certificate and the CAs its handshakes trust (ADR 0039, 4).
+func (h *Host) clusterTrust() membership.ClusterTrust {
+	t := membership.ClusterTrust{Issuer: h.Cert.IssuerFingerprint()}
+	if leaf := h.Cert.Leaf(); leaf != nil {
+		t.Serial = pki.SerialString(leaf)
+	}
+	for _, ca := range h.roots() {
+		t.Bundle = append(t.Bundle, pki.Fingerprint(ca))
+	}
+	return t
 }
 
 // metricsImportPending reports that the cluster was restored from a backup

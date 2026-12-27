@@ -6,6 +6,7 @@ package clusternet
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"time"
@@ -83,6 +84,19 @@ func Peer(ctx context.Context) (pki.Identity, bool) {
 	return id, true
 }
 
+// PeerCertificate returns the verified certificate of the caller, or nil.
+func PeerCertificate(ctx context.Context) *x509.Certificate {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return nil
+	}
+	info, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok || len(info.State.PeerCertificates) == 0 {
+		return nil
+	}
+	return info.State.PeerCertificates[0]
+}
+
 // Access says who may call an RPC.
 type Access int
 
@@ -146,7 +160,7 @@ func authorize(ctx context.Context, levels map[string]Access, method string) err
 func DialVoter(address string, sec Security) (*grpc.ClientConn, error) {
 	cfg := pki.ClientConfig(sec.Holder, sec.Verifier, "", pki.OnlyVoters, ALPNGRPC)
 	return grpc.NewClient(address,
-		grpc.WithTransportCredentials(credentials.NewTLS(cfg)),
+		grpc.WithTransportCredentials(trackedCreds{TransportCredentials: credentials.NewTLS(cfg), tracker: sec.Conns}),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 15 * time.Second, Timeout: 10 * time.Second, PermitWithoutStream: true}),
 	)
 }

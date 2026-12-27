@@ -42,6 +42,9 @@ const (
 	defaultUploadBatchSize      = 500
 	defaultRenewalCheckInterval = time.Hour
 	renewCallTimeout            = 15 * time.Second
+	// defaultReissueInterval bounds how often the probe follows a changed CA or
+	// bundle: voters that lag behind each other report different ones.
+	defaultReissueInterval = 10 * time.Second
 )
 
 // ErrCertRejected is returned when the cluster permanently rejects the probe's
@@ -79,10 +82,13 @@ type ClientOptions struct {
 	MaxUploadWindow      int
 	UploadBatchSize      int
 	RenewalCheckInterval time.Duration
-	Dial                 func(ctx context.Context, addr string) (*grpc.ClientConn, error)
-	RandIntN             func(int64) int64
-	Clock                func() time.Time
-	Log                  *slog.Logger
+	// ReissueInterval is the minimum time between two renewals because of a
+	// changed CA or trust bundle; zero means 10 s.
+	ReissueInterval time.Duration
+	Dial            func(ctx context.Context, addr string) (*grpc.ClientConn, error)
+	RandIntN        func(int64) int64
+	Clock           func() time.Time
+	Log             *slog.Logger
 }
 
 type assignedMonitor struct {
@@ -106,6 +112,9 @@ type Client struct {
 	localRev uint64
 
 	renewMu sync.Mutex
+	// reissuedAt is the last renewal because of a changed CA; only the receive
+	// loop of the session uses it.
+	reissuedAt time.Time
 }
 
 const msgUploadStreamEnded = "heartbeat upload stream ended"
@@ -179,6 +188,9 @@ func applyClientDefaults(opts ClientOptions) ClientOptions {
 	}
 	if opts.RenewalCheckInterval <= 0 {
 		opts.RenewalCheckInterval = defaultRenewalCheckInterval
+	}
+	if opts.ReissueInterval <= 0 {
+		opts.ReissueInterval = defaultReissueInterval
 	}
 	if opts.Clock == nil {
 		opts.Clock = time.Now
@@ -362,7 +374,9 @@ func (c *Client) runSession(ctx context.Context, addr string) (bool, error) {
 			sessWg.Go(func() { c.runRenewalLoop(sessCtx, conn) })
 		}
 
-		c.handleSubscribeResponse(sessCtx, conn, resp)
+		if c.handleSubscribeResponse(sessCtx, conn, resp) {
+			return established, errCertChanged
+		}
 	}
 }
 
@@ -395,14 +409,20 @@ func (c *Client) currentRevision() uint64 {
 	return c.localRev
 }
 
-func (c *Client) handleSubscribeResponse(ctx context.Context, conn *grpc.ClientConn, resp *pb.SubscribeResponse) {
+// errCertChanged ends a session on purpose: the next one uses the certificate
+// of the new CA and reports it to the voter (ADR 0039, 6).
+var errCertChanged = errors.New("the certificate follows a changed cluster CA")
+
+// handleSubscribeResponse applies a response and reports whether the session
+// must be opened again.
+func (c *Client) handleSubscribeResponse(ctx context.Context, conn *grpc.ClientConn, resp *pb.SubscribeResponse) bool {
 	if voters := resp.GetVoters(); len(voters) > 0 {
 		if err := c.opts.Voters.Update(voters); err != nil {
 			c.log.Warn("updating learned voters failed", "err", err)
 		}
 	}
 	c.applyAssignment(resp)
-	c.maybeRenew(ctx, conn, resp)
+	return c.maybeRenew(ctx, conn, resp)
 }
 
 func (c *Client) applyAssignment(resp *pb.SubscribeResponse) {
@@ -504,27 +524,29 @@ func (c *Client) probeTenantID() string {
 	return id.TenantID
 }
 
-func (c *Client) maybeRenew(ctx context.Context, conn *grpc.ClientConn, resp *pb.SubscribeResponse) {
-	needs := c.opts.Cert.NeedsRenewal(c.now())
-	if !needs {
-		if activeCA := resp.GetActiveCaFingerprint(); activeCA != "" && activeCA != c.opts.Cert.IssuerFingerprint() {
-			needs = true
-		}
+// maybeRenew renews the certificate if it is due or the CAs changed. It returns
+// true if the certificate now follows a changed CA or bundle.
+func (c *Client) maybeRenew(ctx context.Context, conn *grpc.ClientConn, resp *pb.SubscribeResponse) bool {
+	// A new CA or trust bundle needs a new certificate long before the current
+	// one is due (ADR 0039, 6).
+	force := false
+	if activeCA := resp.GetActiveCaFingerprint(); activeCA != "" && activeCA != c.opts.Cert.IssuerFingerprint() {
+		force = true
 	}
-	if !needs {
-		if remoteBundle := resp.GetTrustBundleFingerprints(); len(remoteBundle) > 0 {
-			sorted := slices.Clone(remoteBundle)
-			slices.Sort(sorted)
-			sorted = slices.Compact(sorted)
-			if !slices.Equal(sorted, c.opts.Cert.BundleFingerprints()) {
-				needs = true
-			}
-		}
+	if remote := resp.GetTrustBundleFingerprints(); len(remote) > 0 {
+		sorted := slices.Clone(remote)
+		slices.Sort(sorted)
+		force = force || !slices.Equal(slices.Compact(sorted), c.opts.Cert.BundleFingerprints())
 	}
-	if !needs {
-		return
+	force = force && c.now().Sub(c.reissuedAt) >= c.opts.ReissueInterval
+	if !force && !c.opts.Cert.NeedsRenewal(c.now()) {
+		return false
 	}
-	c.renewCert(ctx, conn)
+	renewed := c.renewCert(ctx, conn, force)
+	if force && renewed {
+		c.reissuedAt = c.now()
+	}
+	return force && renewed
 }
 
 func (c *Client) runRenewalLoop(ctx context.Context, conn *grpc.ClientConn) {
@@ -536,15 +558,17 @@ func (c *Client) runRenewalLoop(ctx context.Context, conn *grpc.ClientConn) {
 			return
 		case <-ticker.C:
 			if c.opts.Cert.NeedsRenewal(c.now()) {
-				c.renewCert(ctx, conn)
+				c.renewCert(ctx, conn, false)
 			}
 		}
 	}
 }
 
-func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn) {
+// renewCert renews the certificate if it is due, or in any case with force. It
+// reports success.
+func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn, force bool) bool {
 	if !c.renewMu.TryLock() {
-		return
+		return false
 	}
 	defer c.renewMu.Unlock()
 
@@ -553,11 +577,20 @@ func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn) {
 	})
 	callCtx, cancel := context.WithTimeout(ctx, renewCallTimeout)
 	defer cancel()
-	if err := c.opts.Cert.Renew(callCtx, c.now(), issue); err != nil && ctx.Err() == nil {
-		c.log.Warn("renewing probe certificate failed", "err", err)
-		return
+	var err error
+	if force {
+		err = c.opts.Cert.Reissue(callCtx, issue)
+	} else {
+		err = c.opts.Cert.Renew(callCtx, c.now(), issue)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			c.log.Warn("renewing probe certificate failed", "err", err)
+		}
+		return false
 	}
 	c.log.Info("probe certificate renewed")
+	return true
 }
 
 func (c *Client) runUploadLoop(ctx context.Context, client pb.ProbeServiceClient, voterPos uint64, cancelSession context.CancelFunc) {

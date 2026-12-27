@@ -105,6 +105,7 @@ func TestPermissionMatrix(t *testing.T) {
 		// matrix env has no cluster host, so platform admins get 503.
 		{"create join token", "POST", "/api/v1/admin/join-tokens", map[string]any{"role": "probe"}, needPlatform},
 		{"list cluster nodes", "GET", "/api/v1/admin/nodes", nil, needPlatform},
+		{"get cluster CA", "GET", "/api/v1/admin/cluster/ca", nil, needPlatform},
 		{"remove cluster node", "DELETE", "/api/v1/admin/nodes/" + missing, nil, needPlatform},
 
 		// System channels and system alerts: platform admins only (ADR 0025).

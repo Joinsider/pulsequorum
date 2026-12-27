@@ -25,6 +25,11 @@ func (Unimplemented) CreateBackup(context.Context, gen.CreateBackupRequestObject
 	return nil, ErrNotImplemented
 }
 
+// GetClusterCA is not implemented yet.
+func (Unimplemented) GetClusterCA(context.Context, gen.GetClusterCARequestObject) (gen.GetClusterCAResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
 // CreateJoinToken is not implemented yet.
 func (Unimplemented) CreateJoinToken(context.Context, gen.CreateJoinTokenRequestObject) (gen.CreateJoinTokenResponseObject, error) {
 	return nil, ErrNotImplemented

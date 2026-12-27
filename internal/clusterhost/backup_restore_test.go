@@ -22,6 +22,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/pki"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -379,7 +380,13 @@ func TestRestoreIntoFreshMultiNodeCluster(t *testing.T) {
 	}
 	eventually(t, "target leader", 10*time.Second, target.host.Node.IsLeader)
 	writeNodeIDFile(t, target.dir, target.id)
-	waitCommandLevel(ctx, t, target, cluster.BackupCommandLevel)
+	// From this level on the node replaces its first certificate once and
+	// records it, which changes the state too.
+	waitCommandLevel(ctx, t, target, cluster.CARotationCommandLevel)
+	eventually(t, "recorded certificate of the target", 10*time.Second, func() bool {
+		_, err := target.state.GetIssuedCert(ctx, pki.SerialString(target.host.Cert.Leaf()))
+		return err == nil
+	})
 	before := fingerprintOf(ctx, t, target)
 
 	code, out, errOut := runAdmin(t, restoreVars(target), "", "restore", "--in", backupFile, "--identity-file", idFile)

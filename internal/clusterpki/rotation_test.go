@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 The Pulsequorum Authors
+
+package clusterpki
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/joinsider/pulsequorum/internal/cluster"
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/pki"
+)
+
+var testActor = &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli:test"}
+
+func (e *env) apply(t *testing.T, cmd *pb.Command) {
+	t.Helper()
+	res, err := e.node.Apply(e.ctx, cmd)
+	if err == nil {
+		err = res.Err
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *env) raiseLevel(t *testing.T) {
+	t.Helper()
+	e.apply(t, cluster.NewSetFeatureLevel(uuid.NewString(), cluster.CARotationCommandLevel))
+}
+
+// currentCA returns the signing CA with its key, as an attacker who stole it has it.
+func (e *env) currentCA(t *testing.T) *pki.CA {
+	t.Helper()
+	ca, err := e.auth.signer(e.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ca
+}
+
+func (e *env) addCA(t *testing.T, emergency bool) *pki.CA {
+	t.Helper()
+	ca, err := pki.NewCA(e.currentCA(t).ClusterID(), e.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := ca.MarshalKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp := pki.Fingerprint(ca.Cert)
+	enc, err := e.auth.Keyring.Encrypt(der, caKeyAAD(fp))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.apply(t, cluster.NewAddClusterCA(uuid.NewString(), testActor, cluster.AddClusterCADocument{
+		Fingerprint: fp, CertDER: ca.Cert.Raw, KeyEnc: enc, Emergency: emergency}))
+	return ca
+}
+
+func (e *env) verify(t *testing.T, leaf *x509.Certificate) error {
+	t.Helper()
+	v := e.verifier(t, nil)
+	v.Now = e.auth.Now
+	v.Accept = func(l *x509.Certificate) error { return e.auth.AcceptLeaf(e.ctx, l) }
+	_, err := v.Verify([]*x509.Certificate{leaf}, x509.ExtKeyUsageClientAuth)
+	return err
+}
+
+// Certificates are recorded from the command level on, not before.
+func TestIssuedCertificatesAreRecorded(t *testing.T) {
+	e := newEnv(t)
+	node := uuid.NewString()
+	if _, err := e.auth.IssueSelf(e.ctx, node, csr(t)); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.state.ListIssuedCerts(e.ctx); len(got) != 0 {
+		t.Fatalf("recorded below the level: %+v", got)
+	}
+	e.raiseLevel(t)
+	issued, err := e.auth.IssueSelf(e.ctx, node, csr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec, err := e.state.GetIssuedCert(e.ctx, pki.SerialString(issued.Leaf))
+	if err != nil || rec.NodeID != node || rec.CAFingerprint != pki.Fingerprint(e.currentCA(t).Cert) {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+}
+
+// failingApplier fails the commands that match, before they reach the cluster.
+type failingApplier struct {
+	Applier
+	fail func(cmd *pb.Command) error
+}
+
+func (f failingApplier) Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error) {
+	if err := f.fail(cmd); err != nil {
+		return cluster.ApplyResult{}, err
+	}
+	return f.Applier.Apply(ctx, cmd)
+}
+
+// A leader change during a join must not cost the node its single-use token
+// (FA-PKI-02), and no certificate leaves without a redeemed token.
+func TestRedeemKeepsTheTokenOnPassingErrors(t *testing.T) {
+	isRecord := func(cmd *pb.Command) bool { return cmd.GetRecordIssuedCertificate() != nil }
+	isRedeem := func(cmd *pb.Command) bool { return cmd.GetRedeemJoinToken() != nil }
+	for _, tt := range []struct {
+		name  string
+		match func(*pb.Command) bool
+		err   error
+		kept  bool
+	}{
+		{"record not applied", isRecord, cluster.ErrNotApplied, true},
+		{"record outcome unknown", isRecord, cluster.ErrUnknownOutcome, true},
+		{"redeem not applied", isRedeem, cluster.ErrNotApplied, true},
+		{"redeem outcome unknown", isRedeem, cluster.ErrUnknownOutcome, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.raiseLevel(t)
+			token, _, err := e.auth.CreateJoinToken(e.ctx, pki.RoleVoter, "", 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			node := uuid.NewString()
+			e.auth.Cluster = failingApplier{e.node, func(cmd *pb.Command) error {
+				if tt.match(cmd) {
+					return tt.err
+				}
+				return nil
+			}}
+			issued, err := e.auth.Redeem(e.ctx, token, node, csr(t))
+			if err == nil || issued.Leaf != nil {
+				t.Fatalf("redeem = %+v, %v, want an error and no certificate", issued, err)
+			}
+			if got := errors.Is(err, ErrTokenNotSpent); got != tt.kept {
+				t.Fatalf("err = %v, token kept = %v, want %v", err, got, tt.kept)
+			}
+			if !tt.kept {
+				return
+			}
+			e.auth.Cluster = e.node
+			if _, err := e.auth.Redeem(e.ctx, token, node, csr(t)); err != nil {
+				t.Fatalf("retry with the same token: %v", err)
+			}
+		})
+	}
+}
+
+// FA-PKI-05, ADR 0039 section 7: who holds the old CA key gets neither a
+// connection nor a renewal in an emergency rotation, in both phases.
+func TestRotationTrustsOldCA(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		emergency bool
+	}{{"regular", false}, {"emergency", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.raiseLevel(t)
+			old := e.currentCA(t)
+			node := uuid.NewString()
+			good, err := e.auth.IssueSelf(e.ctx, node, csr(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			forged, err := old.Issue(csr(t), good.Identity, e.clock)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := e.verify(t, forged); err != nil {
+				t.Fatalf("without a rotation: %v", err)
+			}
+
+			check := func(phase string) {
+				t.Helper()
+				if err := e.verify(t, good.Leaf); err != nil {
+					t.Errorf("%s: recorded leaf: %v", phase, err)
+				}
+				wantForged := error(nil)
+				if tt.emergency {
+					wantForged = ErrUntrustedLeaf
+				}
+				if err := e.verify(t, forged); !errors.Is(err, wantForged) {
+					t.Errorf("%s: unrecorded leaf: err = %v, want %v", phase, err, wantForged)
+				}
+				if _, err := e.auth.Renew(e.ctx, good.Identity, forged, csr(t)); !errors.Is(err, wantForged) {
+					t.Errorf("%s: renewal of the unrecorded leaf: err = %v, want %v", phase, err, wantForged)
+				}
+				if _, err := e.auth.Renew(e.ctx, good.Identity, nil, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+					t.Errorf("%s: renewal without certificate: err = %v", phase, err)
+				}
+			}
+			next := e.addCA(t, tt.emergency)
+			check("trust")
+			fp := pki.Fingerprint(next.Cert)
+			e.apply(t, cluster.NewActivateClusterCA(uuid.NewString(), testActor, fp))
+			check("issue")
+
+			renewed, err := e.auth.Renew(e.ctx, good.Identity, good.Leaf, csr(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if renewed.Leaf.CheckSignatureFrom(next.Cert) != nil {
+				t.Error("the renewed leaf is not from the new CA")
+			}
+			// A record belongs to one node.
+			other := good.Identity
+			other.NodeID = uuid.NewString()
+			if _, err := e.auth.Renew(e.ctx, other, good.Leaf, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+				t.Errorf("renewal for another node: err = %v", err)
+			}
+
+			e.apply(t, cluster.NewRemoveClusterCA(uuid.NewString(), testActor, pki.Fingerprint(old.Cert)))
+			if err := e.verify(t, good.Leaf); err == nil {
+				t.Error("old leaf accepted after the old CA was removed")
+			}
+			if _, err := e.auth.Renew(e.ctx, good.Identity, good.Leaf, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+				t.Errorf("renewal of an old leaf after removal: err = %v", err)
+			}
+			if err := e.verify(t, renewed.Leaf); err != nil {
+				t.Errorf("new leaf after removal: %v", err)
+			}
+		})
+	}
+}
+
+func TestReissueReplacesACertificateThatIsNotDue(t *testing.T) {
+	e := newEnv(t)
+	nc := &NodeCert{DataDir: e.dir, NodeID: uuid.NewString(), Now: e.auth.Now}
+	if err := nc.EnsureSelf(e.ctx, e.auth, true, e.clock); err != nil {
+		t.Fatal(err)
+	}
+	first := pki.SerialString(nc.Leaf())
+	e.raiseLevel(t)
+	e.addCA(t, false)
+	issue := func(ctx context.Context, der []byte) (Issued, error) { return e.auth.IssueSelf(ctx, nc.NodeID, der) }
+	if err := nc.Renew(e.ctx, e.clock, issue); err != nil || pki.SerialString(nc.Leaf()) != first {
+		t.Fatalf("Renew replaced a certificate that is not due (err %v)", err)
+	}
+	if err := nc.Reissue(e.ctx, issue); err != nil || pki.SerialString(nc.Leaf()) == first {
+		t.Fatalf("Reissue kept the certificate (err %v)", err)
+	}
+	if len(nc.BundleFingerprints()) != 2 {
+		t.Errorf("bundle after Reissue = %v, want both CAs", nc.BundleFingerprints())
+	}
+}
