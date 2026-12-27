@@ -124,3 +124,55 @@ func TestCheckpointerWarnsWhenCheckpointFails(t *testing.T) {
 	cancel()
 	<-done
 }
+
+// TestOpenReadOnlyNeedsExistingFile: a read-only open of a missing file is an
+// error and creates no file, so the directory stays empty.
+func TestOpenReadOnlyNeedsExistingFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Open(t.Context(), Options{Path: filepath.Join(dir, "missing.db"), Synchronous: SyncFull, ReadConns: 1, ReadOnly: true})
+	if err == nil {
+		_ = db.Close()
+		t.Fatal("read-only Open of a missing file succeeded; want error")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("directory has %d entries after a failed read-only Open; want none", len(entries))
+	}
+}
+
+// TestOpenReadOnlyReadsButRefusesWrites: an existing database opened read-only
+// can be read through the reader pool, and a write through either pool fails.
+func TestOpenReadOnlyReadsButRefusesWrites(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "existing.db")
+	rw, err := Open(t.Context(), Options{Path: path, Synchronous: SyncFull, ReadConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rw.writer.ExecContext(t.Context(), "CREATE TABLE probe (x INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := rw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	ro, err := Open(t.Context(), Options{Path: path, Synchronous: SyncFull, ReadConns: 1, ReadOnly: true})
+	if err != nil {
+		t.Fatalf("read-only Open of an existing database: %v", err)
+	}
+	t.Cleanup(func() { _ = ro.Close() })
+	var n int
+	if err := ro.reader.QueryRowContext(t.Context(), "SELECT count(*) FROM sqlite_master WHERE name = 'probe'").Scan(&n); err != nil || n != 1 {
+		t.Fatalf("read through the read-only reader: n=%d, err=%v; want 1, nil", n, err)
+	}
+	if _, err := ro.writer.ExecContext(t.Context(), "INSERT INTO probe (x) VALUES (1)"); err == nil {
+		t.Error("write through the read-only writer succeeded")
+	}
+	if _, err := ro.reader.ExecContext(t.Context(), "INSERT INTO probe (x) VALUES (1)"); err == nil {
+		t.Error("write through the read-only reader succeeded")
+	}
+}
