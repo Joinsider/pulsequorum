@@ -728,7 +728,8 @@ func (c *Collector) fingerprints(ctx context.Context, persist bool, r round) {
 	sort.Slice(indexes, func(i, j int) bool { return indexes[i] < indexes[j] })
 	for _, idx := range indexes {
 		nodes := byIndex[idx]
-		if !differ(nodes) {
+		groups := groupByFingerprint(nodes)
+		if len(groups) < 2 {
 			continue
 		}
 		k := key{KindFingerprint, strconv.FormatUint(idx, 10)}
@@ -740,24 +741,37 @@ func (c *Collector) fingerprints(ctx context.Context, persist bool, r round) {
 			ids = append(ids, id)
 		}
 		sort.Strings(ids)
-		v := verdict{key: k, active: true, details: map[string]any{"index": idx, "nodes": ids}}
+		// groups names the nodes that agree, so an operator can see which
+		// node deviates; the fingerprints themselves stay out of the details.
+		v := verdict{key: k, active: true, details: map[string]any{"index": idx, "nodes": ids, "groups": groups}}
 		if err := c.write(ctx, persist, v); err != nil {
 			c.opts.Logger.Warn("fingerprint mismatch not recorded, retrying", "index", idx, "err", err)
+			continue
 		}
+		c.opts.Logger.Warn("fsm fingerprints differ", "index", idx, "groups", groups)
 	}
 }
 
-// differ reports whether the nodes report more than one fingerprint.
-func differ(nodes map[string]string) bool {
-	var first string
-	for _, fp := range nodes {
-		if first == "" {
-			first = fp
-		} else if fp != first {
-			return true
-		}
+// groupByFingerprint partitions the nodes by the fingerprint they report. Each
+// group is sorted by node ID; the groups are ordered by size, largest first,
+// then by their first ID, so the result is the same for every call.
+func groupByFingerprint(nodes map[string]string) [][]string {
+	byFP := map[string][]string{}
+	for id, fp := range nodes {
+		byFP[fp] = append(byFP[fp], id)
 	}
-	return false
+	groups := make([][]string, 0, len(byFP))
+	for _, ids := range byFP {
+		sort.Strings(ids)
+		groups = append(groups, ids)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if len(groups[i]) != len(groups[j]) {
+			return len(groups[i]) > len(groups[j])
+		}
+		return groups[i][0] < groups[j][0]
+	})
+	return groups
 }
 
 // detailsJSON encodes the details of an alert. They hold numbers and node IDs
