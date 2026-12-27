@@ -148,6 +148,15 @@ func (s *SQLiteSource) Each(ctx context.Context, typ string, fn func(d any) erro
 			})
 	case TypeMonitor:
 		return s.eachMonitor(ctx, fn)
+	case TypePushMonitor:
+		return stateEachRows(ctx, s.db, `SELECT tenant_id, monitor_id, token_hash, token_ms, last_ms,
+			last_down, last_message FROM push_monitors ORDER BY tenant_id, monitor_id`, fn,
+			func(r *sql.Rows) (PushMonitor, error) {
+				var v PushMonitor
+				err := r.Scan(&v.TenantID, &v.MonitorID, &v.TokenHash, &v.TokenMs, &v.LastMs,
+					&v.LastDown, &v.LastMessage)
+				return v, err
+			})
 	case TypeMonitorChannel:
 		return stateEachRows(ctx, s.db, `SELECT tenant_id, monitor_id, channel_id FROM monitor_channels
 			ORDER BY tenant_id, monitor_id, channel_id`, fn, func(r *sql.Rows) (MonitorChannel, error) {

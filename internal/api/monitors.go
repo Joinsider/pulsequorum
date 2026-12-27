@@ -412,7 +412,10 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 		return nil, fmt.Errorf("resolve secrets of monitor %s: %w", m.ID, err)
 	}
 	started := h.deps.Now()
-	res := c.Check(checkCtx, h.deps.CheckEnv, cfg)
+	res := c.Check(checker.WithMonitor(checkCtx, m.TenantID, m.ID), h.deps.CheckEnv, cfg)
+	if res.Status == checker.StatusNone {
+		return nil, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: res.Message}
+	}
 	return gen.TestMonitor200JSONResponse(toAPICheckResult(res, h.deps.NodeID, started)), nil
 }
 

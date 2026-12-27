@@ -26,6 +26,7 @@ var srcRecords = map[string]any{
 	"users":                  User{},
 	"notification_channels":  NotificationChannel{},
 	"monitors":               Monitor{},
+	"push_monitors":          PushMonitor{},
 	"monitor_channels":       MonitorChannel{},
 	"maintenance_windows":    MaintenanceWindow{},
 	"api_tokens":             APIToken{},
@@ -201,6 +202,9 @@ func srcSeed(t *testing.T, db *sql.DB) {
 			        2, 62, 63, 'ct:secrets')`,
 		`INSERT INTO monitor_tags (tenant_id, monitor_id, tag)
 			VALUES ('t-a', 'm-1', 'zeta'), ('t-a', 'm-1', 'alpha')`,
+		`INSERT INTO push_monitors (tenant_id, monitor_id, token_hash, token_ms, last_ms, last_down, last_message)
+			VALUES ('t-a', 'm-1', 'hash-push-1', 120, 130, 1, 'disk full'),
+			       ('t-a', 'm-2', 'hash-push-2', 121, NULL, 0, '')`,
 		`INSERT INTO monitor_channels (tenant_id, monitor_id, channel_id) VALUES ('t-a', 'm-1', 'ch-1')`,
 		`INSERT INTO maintenance_windows (tenant_id, id, name, description, monitor_ids_json, schedule_json,
 			active, revision, created_ms, updated_ms)
@@ -296,7 +300,7 @@ func TestSQLiteSourceEach(t *testing.T) {
 	// counts are the baseline of the fresh copy plus the seeded rows.
 	seeded := map[string]int{
 		TypePlan: 1, TypeTenant: 2, TypeDeletedTenant: 1, TypeUser: 1, TypeNotificationChannel: 1,
-		TypeMonitor: 2, TypeMonitorChannel: 1, TypeMaintenanceWindow: 1, TypeAPIToken: 1,
+		TypeMonitor: 2, TypePushMonitor: 2, TypeMonitorChannel: 1, TypeMaintenanceWindow: 1, TypeAPIToken: 1,
 		TypeIncident: 1, TypeStatusHistory: 1, TypeAudit: 1,
 	}
 	baseline := map[string]int{}
@@ -343,6 +347,15 @@ func TestSQLiteSourceEach(t *testing.T) {
 	m2 := monitors[1].(Monitor)
 	if m2.ID != "m-2" || m2.Tags == nil || len(m2.Tags) != 0 {
 		t.Errorf("monitor m-2 = id %q tags %#v, want empty non-nil tags", m2.ID, m2.Tags)
+	}
+
+	pushes := srcCollect(t, src, TypePushMonitor)
+	if p := pushes[0].(PushMonitor); p.MonitorID != "m-1" || p.LastMs == nil || *p.LastMs != 130 ||
+		!p.LastDown || p.LastMessage != "disk full" || p.TokenMs != 120 {
+		t.Errorf("push monitor m-1 = %+v", p)
+	}
+	if p := pushes[1].(PushMonitor); p.MonitorID != "m-2" || p.LastMs != nil || p.LastDown {
+		t.Errorf("push monitor m-2 = %+v, want nil last_ms and up", p)
 	}
 
 	users := srcCollect(t, src, TypeUser)

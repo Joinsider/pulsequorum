@@ -263,6 +263,16 @@
         "label": "IP-Version",
         "options": { "auto": "Automatisch", "ipv4": "IPv4", "ipv6": "IPv6" }
       }
+    },
+    "push": {
+      "periodSeconds": {
+        "label": "Erwartetes Intervall (Sekunden)",
+        "hint": "Längste Zeit zwischen zwei Pings, 30 Sekunden bis 31 Tage"
+      },
+      "graceSeconds": {
+        "label": "Karenzzeit (Sekunden)",
+        "hint": "Zusätzliche Zeit nach dem erwarteten Ping, bevor der Monitor auf DOWN geht. 0 bis 86 400."
+      }
     }
   }
 }

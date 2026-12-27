@@ -228,6 +228,16 @@ type ProbeAlert struct {
 	UpdatedMs int64
 }
 
+type PushMonitor struct {
+	TenantID    string
+	MonitorID   string
+	TokenHash   string
+	TokenMs     int64
+	LastMs      sql.NullInt64
+	LastDown    int64
+	LastMessage string
+}
+
 type RefreshSession struct {
 	TokenHash string
 	FamilyID  string

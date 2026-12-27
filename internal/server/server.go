@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -68,7 +69,7 @@ func (s *Server) Handler() http.Handler {
 	deps.StreamClosing = s.closing
 	api.Register(mux, s.cfg, s.log, deps)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
-		api.WriteProblem(w, http.StatusNotFound, "Not Found", "no API endpoint "+r.Method+" "+r.URL.Path)
+		api.WriteProblem(w, http.StatusNotFound, "Not Found", "no API endpoint "+r.Method+" "+logPath(r))
 	})
 	mux.Handle("/", s.ui)
 
@@ -140,12 +141,21 @@ func (s *Server) recoverPanics(next http.Handler) http.Handler {
 				if err, ok := rec.(error); ok && errors.Is(err, http.ErrAbortHandler) {
 					panic(rec)
 				}
-				s.log.Error("panic in http handler", "panic", rec, "method", r.Method, "path", r.URL.Path)
+				s.log.Error("panic in http handler", "panic", rec, "method", r.Method, "path", logPath(r))
 				api.WriteProblem(w, http.StatusInternalServerError, "Internal Server Error", "")
 			}
 		}()
 		next.ServeHTTP(w, r)
 	})
+}
+
+// logPath is the request path for logs and error messages, without the push
+// token it may contain (ADR 0045).
+func logPath(r *http.Request) string {
+	if strings.HasPrefix(r.URL.Path, api.PushPathPrefix) {
+		return api.PushPathPrefix + "***"
+	}
+	return r.URL.Path
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

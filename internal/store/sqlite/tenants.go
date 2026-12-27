@@ -125,6 +125,7 @@ var tenantDeletes = []func(q *statedb.Queries, ctx context.Context, tenantID str
 	(*statedb.Queries).DeleteTenantIncidents,
 	(*statedb.Queries).DeleteTenantStatusHistory,
 	(*statedb.Queries).DeleteTenantMonitorStates,
+	(*statedb.Queries).DeleteTenantPushMonitors,
 	(*statedb.Queries).DeleteTenantMonitorTags,
 	(*statedb.Queries).DeleteTenantMonitors,
 	(*statedb.Queries).DeleteTenantUnconfirmedAlerts,

@@ -31,6 +31,7 @@ import (
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/icmpcheck"
+	"github.com/joinsider/pulsequorum/internal/checker/pushcheck"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusterhost"
 	"github.com/joinsider/pulsequorum/internal/config"
@@ -46,6 +47,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/pki"
 	"github.com/joinsider/pulsequorum/internal/proberun"
 	"github.com/joinsider/pulsequorum/internal/publicnodes"
+	"github.com/joinsider/pulsequorum/internal/push"
 	"github.com/joinsider/pulsequorum/internal/scheduler"
 	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
@@ -292,8 +294,9 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 	}
 	// Capabilities tell the other nodes which monitors this node can run (ADR 0017).
 	// http-client-cert tells the API that this binary understands client
-	// certificates in HTTP monitors (ADR 0042).
-	capabilities := []string{httpcheck.ClientCertCapability}
+	// certificates in HTTP monitors (ADR 0042). push-monitor marks a voter that
+	// judges push monitors (ADR 0045); probes never announce it.
+	capabilities := []string{httpcheck.ClientCertCapability, pushcheck.Capability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}
@@ -473,8 +476,15 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	}
 	// Stored heartbeats are pushed to the other voters without blocking the writer.
 	heartbeats.SetOnStored(deps.host.Replication.Publish)
+	// Pushes of monitored systems are collected here and stored through Raft (ADR 0045).
+	pushes := push.New(push.Options{
+		Cluster: coord, State: deps.state, Logger: deps.log, Now: deps.clock,
+		Stale: func() bool { return cluster.IsStale(deps.host.Node.Status()) },
+	})
+	bg.Go(func() { pushes.Run(ctx) })
 	checkEnv := &checker.Env{
 		Dialer: deps.prober.dialer, UserAgent: "Pulsequorum/" + version.Version, ICMPMode: deps.prober.icmpMode, Now: deps.clock,
+		Pushes: pushes,
 	}
 	sender := alert.NewSender(checkEnv.Dialer, deps.log).WithClock(deps.clock)
 	// nodeMetrics is set before any dispatcher runs; the outcome hooks read it.
@@ -615,7 +625,9 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 		systemJobs: systemJobs, judge: judge, assessor: assessor, dispatcher: dispatcher,
 		maint: maint, sched: sched, nodeMetrics: nodeMetrics, assigner: assigner,
 	})
-	return buildAPIDeps(deps, checkEnv, sender, detector), nodeMetrics, nil
+	apiDeps := buildAPIDeps(deps, checkEnv, sender, detector)
+	apiDeps.Pushes = pushes
+	return apiDeps, nodeMetrics, nil
 }
 
 func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voterRuntimeDeps, w voterWorkers) {

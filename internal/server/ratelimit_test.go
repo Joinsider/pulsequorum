@@ -6,7 +6,10 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/joinsider/pulsequorum/internal/api"
 )
 
 // FA-API-07: login and public endpoints are limited per client IP.
@@ -50,5 +53,15 @@ func TestRateLimit(t *testing.T) {
 	}
 	if got := count(http.MethodGet, "/api/v1/monitors", "192.0.2.3", publicBurst+3); got != 0 {
 		t.Errorf("monitors: %d limited", got)
+	}
+	// Senders of push monitors share the public budget per address, for both
+	// methods (ADR 0045). The token is well-formed but unknown: the refusal is
+	// fast and needs no state.
+	token := api.PushPathPrefix + "ucp_" + strings.Repeat("A", 43)
+	if got := count(http.MethodPost, token, "192.0.2.6", publicBurst+3); got != 3 {
+		t.Errorf("push POST: %d limited, want 3", got)
+	}
+	if got := count(http.MethodGet, token, "192.0.2.7", publicBurst+3); got != 3 {
+		t.Errorf("push GET: %d limited, want 3", got)
 	}
 }

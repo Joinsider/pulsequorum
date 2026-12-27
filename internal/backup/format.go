@@ -15,13 +15,18 @@ import (
 	"io"
 )
 
-// FormatName and FormatVersion identify the backup format (ADR 0038, 1).
-// The NDJSON stream is: one header line, one line per record in TypeOrder,
-// and a trailer line that carries the record counts and the SHA-256 over
-// all previous lines.
+// FormatName and FormatVersion identify the backup format (ADR 0038). The
+// NDJSON stream is: one header line, one line per record in TypeOrder, and a
+// trailer line that carries the record counts and the SHA-256 over all
+// previous lines. Version 2 added the push_monitor record type (ADR 0045), so
+// a reader accepts minFormatVersion..FormatVersion and a writer writes 2.
 const (
 	FormatName    = "pulsequorum-backup"
-	FormatVersion = 1
+	FormatVersion = 2
+
+	// minFormatVersion is the oldest format this binary reads. A version 1
+	// file has no push_monitor records; the reader needs nothing special for it.
+	minFormatVersion = 1
 )
 
 // maxLineBytes limits one line without its trailing newline.
@@ -36,6 +41,7 @@ const (
 	TypeUser                = "user"
 	TypeNotificationChannel = "notification_channel"
 	TypeMonitor             = "monitor"
+	TypePushMonitor         = "push_monitor"
 	TypeMonitorChannel      = "monitor_channel"
 	TypeMaintenanceWindow   = "maintenance_window"
 	TypeAPIToken            = "api_token"
@@ -59,6 +65,7 @@ var TypeOrder = []string{
 	TypeUser,
 	TypeNotificationChannel,
 	TypeMonitor,
+	TypePushMonitor,
 	TypeMonitorChannel,
 	TypeMaintenanceWindow,
 	TypeAPIToken,
@@ -79,6 +86,7 @@ var TypeVersions = map[string]int{
 	TypeUser:                1,
 	TypeNotificationChannel: 1,
 	TypeMonitor:             1,
+	TypePushMonitor:         1,
 	TypeMonitorChannel:      1,
 	TypeMaintenanceWindow:   1,
 	TypeAPIToken:            1,
@@ -335,7 +343,7 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if probe.Format != FormatName {
 		return nil, fmt.Errorf("line 1: %w: format %q", ErrNotBackup, probe.Format)
 	}
-	if probe.FormatVersion < 1 {
+	if probe.FormatVersion < minFormatVersion {
 		return nil, fmt.Errorf("line 1: %w: format_version %d", ErrInvalidHeader, probe.FormatVersion)
 	}
 	if probe.FormatVersion > FormatVersion {

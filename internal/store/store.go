@@ -566,6 +566,13 @@ type State interface {
 	GetIssuedCert(ctx context.Context, serial string) (IssuedCert, error)
 	// ListIssuedCerts returns the recorded certificates ordered by issue time.
 	ListIssuedCerts(ctx context.Context) ([]IssuedCert, error)
+	// GetPushMonitor returns the push state of a monitor, or ErrNotFound if it
+	// has no push token (ADR 0045).
+	GetPushMonitor(ctx context.Context, tenantID, monitorID string) (PushMonitor, error)
+	// GetPushMonitorByToken returns the push state of the monitor whose push
+	// token has the hash, or ErrNotFound. It looks across tenants: the token
+	// identifies the tenant.
+	GetPushMonitorByToken(ctx context.Context, tokenHash string) (PushMonitor, error)
 	// GetJoinToken returns the join token with the ID or ErrNotFound.
 	GetJoinToken(ctx context.Context, id string) (JoinToken, error)
 	// ListJoinTokens returns all join tokens ordered by creation and ID.
@@ -729,6 +736,12 @@ type StateTx interface {
 	PutIssuedCert(ctx context.Context, c IssuedCert) error
 	// PruneIssuedCerts deletes the certificates that expired before beforeMs.
 	PruneIssuedCerts(ctx context.Context, beforeMs int64) error
+	// SetPushToken sets or replaces the push token of a monitor and keeps its
+	// last push (ADR 0045). An unknown monitor is an error.
+	SetPushToken(ctx context.Context, tenantID, monitorID, tokenHash string, tokenMs int64) error
+	// RecordPush stores a push if it is newer than the stored one and reports
+	// whether it did. A monitor without push token is skipped.
+	RecordPush(ctx context.Context, p Push) (bool, error)
 	// DeleteUnusedJoinTokens deletes every join token that was not redeemed.
 	DeleteUnusedJoinTokens(ctx context.Context) error
 	// InsertJoinToken stores a join token; a duplicate ID is ErrConflict.
@@ -876,6 +889,29 @@ const (
 	CAStateNext     CAState = "next"
 	CAStatePrevious CAState = "previous"
 )
+
+// PushMonitor is the replicated push state of a monitor (ADR 0045).
+type PushMonitor struct {
+	TenantID  string
+	MonitorID string
+	// TokenHash is the SHA-256 of the push token in lower-case hex.
+	TokenHash string
+	TokenMs   int64
+	// LastMs is the time of the newest push, 0 before the first one.
+	LastMs      int64
+	LastDown    bool
+	LastMessage string
+}
+
+// Push is one push a sender delivered to a voter (ADR 0045).
+type Push struct {
+	TenantID   string
+	MonitorID  string
+	ReceivedMs int64
+	// Down is true if the sender reported a failure.
+	Down    bool
+	Message string
+}
 
 // IssuedCert is a node certificate the cluster has issued (ADR 0039).
 type IssuedCert struct {

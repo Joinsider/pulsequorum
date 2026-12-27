@@ -17,6 +17,10 @@ type Status int
 
 // Check outcomes; the values match store.CheckStatus and the protobuf enum.
 const (
+	// StatusNone means the check could not reach a verdict, e.g. because this
+	// node does not know the current pushes (ADR 0045). The scheduler records
+	// nothing then, so the run counts as missing and never as DOWN (FA-CON-05).
+	StatusNone     Status = 0
 	StatusUp       Status = 1
 	StatusDown     Status = 2
 	StatusDegraded Status = 3
@@ -89,6 +93,9 @@ type Env struct {
 	// Now is the wall clock of the node, used for certificate validity and
 	// expiry decisions; nil means time.Now. Latencies stay monotonic (ADR 0020).
 	Now func() time.Time
+	// Pushes is the push state of the cluster for push monitors (ADR 0045); nil
+	// on probes, which never run them.
+	Pushes PushSource
 }
 
 // Checker is a monitor type plugin.
