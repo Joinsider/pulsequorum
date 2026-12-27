@@ -35,6 +35,7 @@ export * from './checkResult';
 export * from './checkResultDetails';
 export * from './checkStatus';
 export * from './clusterCA';
+export * from './clusterCAAlgorithm';
 export * from './clusterCANode';
 export * from './clusterCANodeRole';
 export * from './clusterCAState';

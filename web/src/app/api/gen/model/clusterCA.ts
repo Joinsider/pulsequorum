@@ -10,6 +10,7 @@
  *
  * OpenAPI spec version: 0.1.0
  */
+import type { ClusterCAAlgorithm } from './clusterCAAlgorithm';
 import type { ClusterCAState } from './clusterCAState';
 
 export interface ClusterCA {
@@ -18,4 +19,6 @@ export interface ClusterCA {
   state: ClusterCAState;
   notAfter: string;
   createdAt: string;
+  /** Signature algorithm of the CA and of the certificates it issues; ml-dsa-65 withstands quantum computers (ADR 0048). Absent if unknown */
+  algorithm?: ClusterCAAlgorithm;
 }

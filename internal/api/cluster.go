@@ -469,6 +469,7 @@ func caStatusBody(st *pb.RotateCAResponse) (gen.ClusterCAStatus, error) {
 			State:       gen.ClusterCAState(ca.GetState()),
 			NotAfter:    time.UnixMilli(ca.GetNotAfterMs()).UTC(),
 			CreatedAt:   time.UnixMilli(ca.GetCreatedMs()).UTC(),
+			Algorithm:   caAlgorithm(ca.GetAlgorithm()),
 		})
 	}
 	for _, n := range st.GetNodes() {
@@ -486,6 +487,21 @@ func caStatusBody(st *pb.RotateCAResponse) (gen.ClusterCAStatus, error) {
 	}
 	body.Blockers = append(body.Blockers, st.GetBlockers()...)
 	return body, nil
+}
+
+// caAlgorithm maps the algorithm of a CA to the API schema. Unspecified or
+// unknown algorithms yield nil, so that the field is absent and the request is
+// never failed because of it.
+func caAlgorithm(alg pb.CAAlgorithm) *gen.ClusterCAAlgorithm {
+	name, err := clusterpki.AlgorithmFromProto(alg)
+	if err != nil || name == "" {
+		return nil
+	}
+	v := gen.ClusterCAAlgorithm(name)
+	if !v.Valid() {
+		return nil
+	}
+	return &v
 }
 
 // caPhase maps the phase of the rotation to the API enum. An unspecified phase
