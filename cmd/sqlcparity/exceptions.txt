@@ -1,0 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 The Pulsequorum Authors
+#
+# Query names that may exist in only one engine (cmd/sqlcparity), one per line.
+# Lines starting with # are comments. Keep this list empty unless a difference is intended.

@@ -31,7 +31,7 @@ func (n *Node) Ready() error {
 
 // EnsureDefaultTenant waits for a leader and, if this node leads and the
 // default tenant does not exist yet, creates it through Raft.
-func EnsureDefaultTenant(ctx context.Context, n *Node, state store.State) error {
+func EnsureDefaultTenant(ctx context.Context, n Coordinator, state store.State) error {
 	if err := n.WaitLeader(ctx); err != nil {
 		return err
 	}

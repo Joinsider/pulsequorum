@@ -22,7 +22,7 @@ const bootstrapSecretKeyRequestID = "bootstrap:secret-key"
 
 // EnsureSecretKey creates the first data key if none is active. Only the
 // leader proposes it; followers receive it through Raft.
-func EnsureSecretKey(ctx context.Context, n *Node, state store.State, kek *secrets.KEK) error {
+func EnsureSecretKey(ctx context.Context, n Coordinator, state store.State, kek *secrets.KEK) error {
 	if err := n.WaitLeader(ctx); err != nil {
 		return err
 	}
@@ -38,7 +38,7 @@ func EnsureSecretKey(ctx context.Context, n *Node, state store.State, kek *secre
 // RotateSecretKey generates a new data key on the leader, wraps it with the
 // master key and stores it through Raft. It becomes the active key; older keys
 // stay available for decryption.
-func RotateSecretKey(ctx context.Context, n *Node, kek *secrets.KEK, requestID string) error {
+func RotateSecretKey(ctx context.Context, n Coordinator, kek *secrets.KEK, requestID string) error {
 	keyID, err := uuid.NewV7()
 	if err != nil {
 		return fmt.Errorf("data key ID: %w", err)

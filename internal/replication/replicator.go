@@ -28,7 +28,7 @@ type Peer struct {
 // Options configure a Replicator. NodeID, Metrics, Peers and Dial are required.
 type Options struct {
 	NodeID  string
-	Metrics store.Metrics
+	Metrics store.Replicated
 	// Peers returns the current voters except this node (Raft configuration).
 	Peers func() []Peer
 	// Dial opens the connection that a peer worker owns (one per peer).

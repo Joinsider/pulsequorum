@@ -59,7 +59,7 @@ func (f *faultState) GetMonitor(ctx context.Context, tenantID, id string) (store
 
 // faultMetrics fails the named Metrics methods with the configured error.
 type faultMetrics struct {
-	store.Metrics
+	store.Replicated
 	errs map[string]error
 }
 
@@ -67,21 +67,21 @@ func (f *faultMetrics) InsertHeartbeats(ctx context.Context, hbs []store.Heartbe
 	if err := f.errs["InsertHeartbeats"]; err != nil {
 		return 0, err
 	}
-	return f.Metrics.InsertHeartbeats(ctx, hbs)
+	return f.Replicated.InsertHeartbeats(ctx, hbs)
 }
 
 func (f *faultMetrics) AdvanceStreamPosition(ctx context.Context, pos store.StreamPosition) error {
 	if err := f.errs["AdvanceStreamPosition"]; err != nil {
 		return err
 	}
-	return f.Metrics.AdvanceStreamPosition(ctx, pos)
+	return f.Replicated.AdvanceStreamPosition(ctx, pos)
 }
 
 func (f *faultMetrics) HeartbeatsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]store.Heartbeat, bool, error) {
 	if err := f.errs["HeartbeatsAfter"]; err != nil {
 		return nil, false, err
 	}
-	return f.Metrics.HeartbeatsAfter(ctx, nodeID, incarnation, afterSeq, untilSeq, limit)
+	return f.Replicated.HeartbeatsAfter(ctx, nodeID, incarnation, afterSeq, untilSeq, limit)
 }
 
 // gapSubStream records the responses sent on a Subscribe stream and fails
@@ -132,7 +132,7 @@ func newGapEnv(t *testing.T, keyring configsecret.Keyring) *gapEnv {
 		state:        state,
 		metrics:      metrics,
 		stateFault:   &faultState{State: state},
-		metricsFault: &faultMetrics{Metrics: metrics},
+		metricsFault: &faultMetrics{Replicated: metrics},
 		now:          time.Date(2026, time.June, 1, 12, 0, 0, 0, time.UTC),
 	}
 	fc := &fakeCluster{

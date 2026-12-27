@@ -428,11 +428,16 @@ func (n *Node) tryForwardOnce(ctx context.Context, addr string, cmd *pb.Command)
 	}
 }
 
-// ApplyLocal proposes a command on this node, which must be the leader; it
-// never forwards. The leader stamps issued_at_ms, so the FSM never reads the
-// clock (FA-CLU-07). The ClusterService uses it for forwarded commands, so
-// that a forwarded command is not forwarded again.
+// ApplyLocal is the Raft name of ApplyAsLeader. The ClusterService uses it
+// for forwarded commands, so that a forwarded command is not forwarded again.
 func (n *Node) ApplyLocal(ctx context.Context, cmd *pb.Command) (ApplyResult, error) {
+	return n.ApplyAsLeader(ctx, cmd)
+}
+
+// ApplyAsLeader proposes a command on this node, which must be the leader; it
+// never forwards. The leader stamps issued_at_ms, so the FSM never reads the
+// clock (FA-CLU-07).
+func (n *Node) ApplyAsLeader(ctx context.Context, cmd *pb.Command) (ApplyResult, error) {
 	if n.raft.State() != raft.Leader {
 		return ApplyResult{}, fmt.Errorf("%w: not the leader", ErrNotApplied)
 	}
@@ -636,6 +641,15 @@ func (n *Node) Leader() (address, id string) {
 
 // ID returns this node's ID.
 func (n *Node) ID() string { return n.cfg.NodeID }
+
+// AppliedIndex returns the index of the last command applied by the FSM.
+func (n *Node) AppliedIndex() uint64 { return n.fsm.AppliedIndex() }
+
+// Changes is signalled after every applied, non-duplicate command (see FSM.Changes).
+func (n *Node) Changes() <-chan struct{} { return n.fsm.Changes() }
+
+// OnStateChange registers the observer of committed status changes (see FSM.OnStateChange).
+func (n *Node) OnStateChange(fn func(StateEvent)) { n.fsm.OnStateChange(fn) }
 
 // Snapshot forces a Raft snapshot (used by tests and admin tooling).
 func (n *Node) Snapshot() error {

@@ -23,7 +23,7 @@ const (
 	maxExtensions = 100
 )
 
-// Applier proposes Raft commands. *cluster.Node satisfies it.
+// Applier proposes commands. cluster.Coordinator satisfies it.
 type Applier interface {
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
 }
