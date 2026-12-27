@@ -30,7 +30,7 @@ func TestNewReadIndexSourceLocalLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = state.Close() }()
-	src, closeConn, err := newReadIndexSource(addr, v.securityFor(), state)
+	src, closeConn, err := newReadIndexSource(v.at(addr), state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestReadIndexSourceRemoteLeader(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = state.Close() }()
-	src, closeConn, err := newReadIndexSource(followerAddr, v.securityFor(), state)
+	src, closeConn, err := newReadIndexSource(v.at(followerAddr), state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +101,7 @@ func TestLeaderCommitIndexErrors(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			local := tc.local(t)
-			_, err := leaderCommitIndex(context.Background(), local, v.securityFor())
+			_, err := leaderCommitIndex(context.Background(), v.at(local))
 			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
 			}
@@ -115,20 +115,20 @@ func TestStatusOfErrors(t *testing.T) {
 	v := newVoterDataDir(t)
 	addr := startFakeCluster(t, v, &fakeCluster{status: &pb.GetStatusResponse{NodeId: "n", RaftState: "Leader", CommitIndex: 5}})
 
-	st, err := statusOf(context.Background(), addr, v.securityFor())
+	st, err := statusOf(context.Background(), addr, "", v.securityFor())
 	if err != nil || st.GetCommitIndex() != 5 {
 		t.Fatalf("statusOf = %v, %v; want commit 5", st, err)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := statusOf(ctx, addr, v.securityFor()); err == nil || !strings.Contains(err.Error(), "context canceled") {
+	if _, err := statusOf(ctx, addr, "", v.securityFor()); err == nil || !strings.Contains(err.Error(), "context canceled") {
 		t.Errorf("canceled: err = %v, want the cancellation", err)
 	}
 
 	failing := &fakeCluster{statusErr: status.Error(codes.Unavailable, "busy")}
 	failAddr := startFakeCluster(t, v, failing)
-	if _, err := statusOf(context.Background(), failAddr, v.securityFor()); err == nil || !strings.Contains(err.Error(), "get status of") {
+	if _, err := statusOf(context.Background(), failAddr, "", v.securityFor()); err == nil || !strings.Contains(err.Error(), "get status of") {
 		t.Errorf("status error: err = %v", err)
 	}
 }
@@ -144,7 +144,7 @@ func TestNewReadIndexSourceNodeErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = state.Close() }()
-	src, closeConn, err := newReadIndexSource(addr, v.securityFor(), state)
+	src, closeConn, err := newReadIndexSource(v.at(addr), state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +168,7 @@ func TestWaitReadIndexAgainstCluster(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = state.Close() }()
-	src, closeConn, err := newReadIndexSource(addr, v.securityFor(), state)
+	src, closeConn, err := newReadIndexSource(v.at(addr), state)
 	if err != nil {
 		t.Fatal(err)
 	}

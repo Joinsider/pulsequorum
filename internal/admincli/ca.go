@@ -19,7 +19,6 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 
-	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	"github.com/joinsider/pulsequorum/internal/config"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
@@ -139,9 +138,9 @@ func runCA(ctx context.Context, cfg config.Config, args []string, env Env) error
 	if err != nil {
 		return err
 	}
-	conn, err := clusternet.DialVoter(cfg.ClusterAdvertise, sec)
+	conn, err := findLocalNode(ctx, cfg, id, sec).dial()
 	if err != nil {
-		return fmt.Errorf("connect to this node at %s: %w", cfg.ClusterAdvertise, err)
+		return err
 	}
 	defer func() { _ = conn.Close() }()
 	return callCA(ctx, pb.NewClusterServiceClient(conn), r, env.Stdout)

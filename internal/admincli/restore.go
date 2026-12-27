@@ -20,7 +20,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/joinsider/pulsequorum/internal/backup"
-	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/config"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/store/sqlite"
@@ -100,9 +99,9 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 	}
 	// The stream goes to the local node, never to the leader: the server only
 	// accepts the voter certificate of the node it runs on.
-	conn, err := clusternet.DialVoter(cfg.ClusterAdvertise, sec)
+	conn, err := findLocalNode(ctx, cfg, id, sec).dial()
 	if err != nil {
-		return fmt.Errorf("connect to this node at %s: %w", cfg.ClusterAdvertise, err)
+		return err
 	}
 	defer func() { _ = conn.Close() }()
 

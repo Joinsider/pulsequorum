@@ -115,7 +115,7 @@ func runResetPassword(ctx context.Context, cfg config.Config, args []string, env
 	if err != nil {
 		return err
 	}
-	if err := applyOnLeader(ctx, cfg.ClusterAdvertise, sec, cmd); err != nil {
+	if err := applyOnLeader(ctx, findLocalNode(ctx, cfg, id, sec), cmd); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(env.Stdout, "Password of %q reset; all sessions of the user ended.\n", u.Username)
@@ -205,23 +205,23 @@ func voterSecurity(ctx context.Context, dataDir, nodeID string, state store.Stat
 
 // applyOnLeader asks the local node for the leader and proposes cmd there.
 // Followers never forward commands they receive (AP-2.3), so the CLI does.
-func applyOnLeader(ctx context.Context, localAddr string, sec clusternet.Security, cmd *pb.Command) error {
-	local, err := clusternet.DialVoter(localAddr, sec)
+func applyOnLeader(ctx context.Context, node localNode, cmd *pb.Command) error {
+	local, err := node.dial()
 	if err != nil {
-		return fmt.Errorf("connect to this node at %s: %w", localAddr, err)
+		return err
 	}
 	defer func() { _ = local.Close() }()
 	st, err := pb.NewClusterServiceClient(local).GetStatus(ctx, &pb.GetStatusRequest{})
 	if err != nil {
-		return fmt.Errorf("this node at %s does not answer (is it running?): %w", localAddr, err)
+		return fmt.Errorf("this node at %s does not answer (is it running?): %w", node.addr, err)
 	}
 	leaderAddr := st.GetLeaderAddress()
 	if leaderAddr == "" {
 		return errNoLeader()
 	}
 	conn := local
-	if leaderAddr != localAddr {
-		conn, err = clusternet.DialVoter(leaderAddr, sec)
+	if !node.is(leaderAddr) {
+		conn, err = clusternet.DialVoter(leaderAddr, node.sec)
 		if err != nil {
 			return fmt.Errorf("connect to the leader at %s: %w", leaderAddr, err)
 		}

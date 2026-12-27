@@ -213,7 +213,7 @@ The CLI prefixes every message with `admin <command>: `, for example `admin rest
 | `this cluster was not restored from a backup; there are no restored metrics to import` | The cluster has no restore marker. | Do nothing. The command only applies to restored clusters. |
 | `warning: the backup was made with AUTH_MODE=…, this node runs with AUTH_MODE=…` (warning, not an abort) | `AUTH_MODE` differs from the backup. | Adjust `AUTH_MODE` and issuer before users sign in. |
 | `…: master key: …` | Export without a readable master key of the source cluster. | Provide `MASTER_KEY_FILE` or `DATA_DIR/master.key`. |
-| `…: connect to <addr>: …` or `…: connect to this node at <addr>: …` | The node is not running, or `CLUSTER_ADVERTISE` is wrong. | Start the node or check the configuration ([recovery.md](recovery.md)). |
+| `…: connect to <addr>: …` or `…: connect to this node at <addr>: …` | The node is not running, or neither `CLUSTER_ADDR` on this host nor `CLUSTER_ADVERTISE` leads to it. | Start the node or check the configuration ([recovery.md](recovery.md)). |
 | `the cluster has no leader: …` | Export or restore needs a leader. | Restore quorum ([recovery.md](recovery.md)). |
 | `passphrase must have at least 16 characters` | Passphrase too short. | Choose a longer passphrase. |
 | `the passphrases do not match` | The second entry differs. | Enter again. |

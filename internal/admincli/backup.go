@@ -23,7 +23,6 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/cluster"
-	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/config"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/secrets"
@@ -116,7 +115,7 @@ func runBackup(ctx context.Context, cfg config.Config, args []string, env Env) e
 		SourceAppliedIndex:    res.Header.AppliedIndex,
 		SourceNode:            src.id,
 	}
-	if err := auditBackup(ctx, src.state, cfg.ClusterAdvertise, src.sec, src.id, rb, logger); err != nil {
+	if err := auditBackup(ctx, src.state, src.node, rb, logger); err != nil {
 		_, _ = fmt.Fprintf(env.Stderr, "warning: backup %s was written to %s but is not in the cluster audit log\n", backupID, dest)
 		return fmt.Errorf("backup file is complete but unaudited: %w", err)
 	}
@@ -175,7 +174,7 @@ func parseBackupFlags(args []string, env Env) (*backupFlags, error) {
 type backupSource struct {
 	id        string
 	state     *sqlite.StateStore
-	sec       clusternet.Security
+	node      localNode
 	closeConn func()
 }
 
@@ -203,12 +202,13 @@ func openBackupSource(ctx context.Context, cfg config.Config, logger *slog.Logge
 	src := &backupSource{id: id, state: state, closeConn: func() {
 		// There is no connection yet; it is replaced below once one exists.
 	}}
-	src.sec, err = voterSecurity(ctx, cfg.DataDir, id, state)
+	sec, err := voterSecurity(ctx, cfg.DataDir, id, state)
 	if err != nil {
 		src.close()
 		return nil, err
 	}
-	conn, closeConn, err := newReadIndexSource(cfg.ClusterAdvertise, src.sec, state)
+	src.node = findLocalNode(ctx, cfg, id, sec)
+	conn, closeConn, err := newReadIndexSource(src.node, state)
 	if err != nil {
 		src.close()
 		return nil, err
@@ -334,7 +334,7 @@ func writeFileAtomic(path string, write func(io.Writer) error) (err error) {
 // auditBackup records the export in the cluster audit log (ADR 0038, 3). Below
 // BackupCommandLevel the cluster cannot store the record yet, so it is only
 // logged here.
-func auditBackup(ctx context.Context, state *sqlite.StateStore, localAddr string, sec clusternet.Security, nodeID string, rb *pb.RecordBackup, logger *slog.Logger) error {
+func auditBackup(ctx context.Context, state *sqlite.StateStore, node localNode, rb *pb.RecordBackup, logger *slog.Logger) error {
 	level, err := state.CommandLevel(ctx)
 	if err != nil {
 		return fmt.Errorf("read command level: %w", err)
@@ -352,8 +352,8 @@ func auditBackup(ctx context.Context, state *sqlite.StateStore, localAddr string
 	if err != nil {
 		return err
 	}
-	cmd.Actor = &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli:" + nodeID}
-	return applyOnLeader(ctx, localAddr, sec, cmd)
+	cmd.Actor = &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli:" + node.id}
+	return applyOnLeader(ctx, node, cmd)
 }
 
 // printBackupSummary reports the export on stderr: ID, place, applied index

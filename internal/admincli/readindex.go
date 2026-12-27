@@ -28,9 +28,10 @@ func errNoLeader() error {
 	return errors.New("the cluster has no leader: without quorum, see \"pulsequorum admin recover\" in docs/operations/recovery.md")
 }
 
-// statusOf dials addr as a voter and returns the status of that node.
-func statusOf(ctx context.Context, addr string, sec clusternet.Security) (*pb.GetStatusResponse, error) {
-	conn, err := clusternet.DialVoter(addr, sec)
+// statusOf dials addr as a voter and returns the status of that node. With
+// nodeID set, only this node may answer.
+func statusOf(ctx context.Context, addr, nodeID string, sec clusternet.Security) (*pb.GetStatusResponse, error) {
+	conn, err := clusternet.DialVoterNode(addr, nodeID, sec)
 	if err != nil {
 		return nil, fmt.Errorf("connect to %s: %w", addr, err)
 	}
@@ -44,8 +45,8 @@ func statusOf(ctx context.Context, addr string, sec clusternet.Security) (*pb.Ge
 
 // leaderCommitIndex returns the commit index of the leader, asked through the
 // local node. A local leader answers for itself.
-func leaderCommitIndex(ctx context.Context, localAddr string, sec clusternet.Security) (uint64, error) {
-	local, err := statusOf(ctx, localAddr, sec)
+func leaderCommitIndex(ctx context.Context, node localNode) (uint64, error) {
+	local, err := statusOf(ctx, node.addr, node.id, node.sec)
 	if err != nil {
 		return 0, err
 	}
@@ -53,10 +54,10 @@ func leaderCommitIndex(ctx context.Context, localAddr string, sec clusternet.Sec
 	if leaderAddr == "" {
 		return 0, errNoLeader()
 	}
-	if leaderAddr == localAddr {
+	if node.is(leaderAddr) {
 		return local.GetCommitIndex(), nil
 	}
-	leader, err := statusOf(ctx, leaderAddr, sec)
+	leader, err := statusOf(ctx, leaderAddr, "", node.sec)
 	if err != nil {
 		return 0, fmt.Errorf("leader: %w", err)
 	}
@@ -78,20 +79,20 @@ type readIndexSource struct {
 
 // newReadIndexSource dials the local voter once and returns the sources that
 // read through that connection. The returned func closes it.
-func newReadIndexSource(localAddr string, sec clusternet.Security, state *sqlite.StateStore) (readIndexSource, func(), error) {
-	conn, err := clusternet.DialVoter(localAddr, sec)
+func newReadIndexSource(node localNode, state *sqlite.StateStore) (readIndexSource, func(), error) {
+	conn, err := node.dial()
 	if err != nil {
-		return readIndexSource{}, nil, fmt.Errorf("connect to %s: %w", localAddr, err)
+		return readIndexSource{}, nil, err
 	}
 	client := pb.NewClusterServiceClient(conn)
 	src := readIndexSource{
 		Commit: func(ctx context.Context) (uint64, error) {
-			return leaderCommitIndex(ctx, localAddr, sec)
+			return leaderCommitIndex(ctx, node)
 		},
 		NodeApplied: func(ctx context.Context) (uint64, error) {
 			st, err := client.GetStatus(ctx, &pb.GetStatusRequest{})
 			if err != nil {
-				return 0, fmt.Errorf("get status of %s: %w", localAddr, err)
+				return 0, fmt.Errorf("get status of %s: %w", node.addr, err)
 			}
 			return st.GetAppliedIndex(), nil
 		},
