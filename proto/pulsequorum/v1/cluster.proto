@@ -243,6 +243,8 @@ message RotateCARequest {
   // Set by the follower that forwards the request: the node that called it, for
   // the audit log. Ignored on a direct call.
   string requested_by = 5;
+  // ACTION_ROTATE only: algorithm of the new CA; unspecified means ML-DSA-65.
+  CAAlgorithm algorithm = 6;
 }
 
 message RotateCAResponse {
@@ -273,6 +275,7 @@ message ClusterCAInfo {
   string state = 2;
   int64 not_after_ms = 3;
   int64 created_ms = 4;
+  CAAlgorithm algorithm = 5;
 }
 
 // NodeCertificateInfo says how far a node has followed the rotation.

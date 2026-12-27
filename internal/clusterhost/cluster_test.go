@@ -358,7 +358,7 @@ func TestThreeVotersJoinOverMTLS(t *testing.T) {
 
 	// A follower renews its certificate through the leader (FA-PKI-03).
 	first := pki.SerialString(n2.host.Cert.Leaf())
-	if err := n2.host.Cert.Renew(ctx, n2.host.Cert.Leaf().NotAfter, n2.host.issuer()); err != nil {
+	if err := n2.host.Cert.Renew(ctx, n2.host.Cert.Leaf().NotAfter, n2.host.Authority.Algorithm, n2.host.issuer()); err != nil {
 		t.Fatalf("renew via leader: %v", err)
 	}
 	if pki.SerialString(n2.host.Cert.Leaf()) == first {

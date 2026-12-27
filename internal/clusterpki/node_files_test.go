@@ -22,7 +22,7 @@ func TestInstallSurvivesACrash(t *testing.T) {
 	issue := e.auth.IssueSelf
 	install := func(n *NodeCert) {
 		t.Helper()
-		key, csrDER, err := n.NewCSR()
+		key, csrDER, err := n.NewCSR(pki.DefaultAlgorithm)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -103,7 +103,7 @@ func TestLoadDuringInstall(t *testing.T) {
 	e := newEnv(t)
 	n := &NodeCert{DataDir: t.TempDir(), NodeID: uuid.NewString()}
 	install := func() error {
-		key, csrDER, err := n.NewCSR()
+		key, csrDER, err := n.NewCSR(pki.DefaultAlgorithm)
 		if err != nil {
 			return err
 		}

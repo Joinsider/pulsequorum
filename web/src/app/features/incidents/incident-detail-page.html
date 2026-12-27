@@ -42,6 +42,11 @@
                   {{ t('incidents.chip.unconfirmed') }}
                 </span>
               }
+              @if (incident.restored) {
+                <span class="chip chip--restored" [attr.title]="t('incidents.chip.restoredHint')">
+                  {{ t('incidents.chip.restored') }}
+                </span>
+              }
             </div>
           </div>
 

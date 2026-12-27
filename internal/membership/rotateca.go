@@ -64,7 +64,7 @@ func (s *Service) forwardRotateCA(ctx context.Context, req *pb.RotateCARequest, 
 	defer done()
 	return client.RotateCA(metadata.AppendToOutgoingContext(ctx, forwardedKey, "1"), &pb.RotateCARequest{
 		Action: req.GetAction(), Force: req.GetForce(), Emergency: req.GetEmergency(), Manual: req.GetManual(),
-		RequestedBy: caller,
+		RequestedBy: caller, Algorithm: req.GetAlgorithm(),
 	})
 }
 
@@ -73,7 +73,7 @@ func rotateCAError(err error) error {
 	switch {
 	case errors.Is(err, ErrCARotationInvalid), errors.Is(err, ErrCARotationBlocked), errors.As(err, &cmdErr):
 		return status.Error(codes.FailedPrecondition, err.Error())
-	case errors.Is(err, ErrCARotationLevel), errors.Is(err, ErrNotLeader), errors.Is(err, clusterpki.ErrNoCA),
+	case errors.Is(err, ErrCARotationLevel), errors.Is(err, ErrMLDSALevel), errors.Is(err, ErrNotLeader), errors.Is(err, clusterpki.ErrNoCA),
 		errors.Is(err, cluster.ErrNotApplied), errors.Is(err, cluster.ErrUnknownOutcome):
 		return status.Error(codes.Unavailable, err.Error())
 	default:

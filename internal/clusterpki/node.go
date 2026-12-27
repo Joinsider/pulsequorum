@@ -5,7 +5,7 @@ package clusterpki
 
 import (
 	"context"
-	"crypto/ecdsa"
+	"crypto"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -120,7 +120,7 @@ type NodeCert struct {
 	// mu guards key, leaf, ca and bundle: handshakes read them while renewal
 	// replaces them.
 	mu     sync.RWMutex
-	key    *ecdsa.PrivateKey
+	key    crypto.Signer
 	leaf   *x509.Certificate
 	ca     *x509.Certificate
 	bundle []*x509.Certificate
@@ -164,7 +164,7 @@ const (
 // loadPair reads the certificate and the key that belongs to it, or a nil key
 // if there is none yet. An admin command may read while the node replaces the
 // files, so a mismatch counts only if it persists.
-func loadPair(dir string) (*ecdsa.PrivateKey, []*x509.Certificate, error) {
+func loadPair(dir string) (crypto.Signer, []*x509.Certificate, error) {
 	for attempt := 1; ; attempt++ {
 		key, chain, err := readPair(dir)
 		if !errors.Is(err, errKeyMismatch) || attempt == loadPairAttempts {
@@ -176,38 +176,50 @@ func loadPair(dir string) (*ecdsa.PrivateKey, []*x509.Certificate, error) {
 
 var errKeyMismatch = errors.New("node key does not match the node certificate")
 
-func readPair(dir string) (*ecdsa.PrivateKey, []*x509.Certificate, error) {
-	key, err := readKey(filepath.Join(dir, keyFile))
+// readPair reads the files in the opposite order of writePair: a key that is no
+// longer in the next file when that is read has already taken its place. Only
+// two installations during one call can still lead to a mismatch. Parsing comes
+// last, because it takes much longer than reading.
+func readPair(dir string) (crypto.Signer, []*x509.Certificate, error) {
+	certPEM, certErr := os.ReadFile(filepath.Join(dir, certFile)) //nolint:gosec // G304: fixed name in DATA_DIR
+	nextPEM, nextErr := readKeyFile(filepath.Join(dir, nextKeyFile))
+	keyPEM, err := readKeyFile(filepath.Join(dir, keyFile))
 	if err != nil {
 		return nil, nil, err
 	}
-	certPEM, err := os.ReadFile(filepath.Join(dir, certFile)) //nolint:gosec // G304: fixed name in DATA_DIR
-	if errors.Is(err, os.ErrNotExist) {
+	key, err := parseKey(keyPEM)
+	if err != nil {
+		return nil, nil, err
+	}
+	if errors.Is(certErr, os.ErrNotExist) {
 		return nil, nil, nil
 	}
-	if err != nil {
-		return nil, nil, fmt.Errorf("read node certificate: %w", err)
+	if certErr != nil {
+		return nil, nil, fmt.Errorf("read node certificate: %w", certErr)
 	}
 	chain, err := parseChain(certPEM)
 	if err != nil {
 		return nil, nil, err
 	}
-	if key != nil && key.PublicKey.Equal(chain[0].PublicKey) {
+	if key != nil && pki.SamePublicKey(key.Public(), chain[0].PublicKey) {
 		return key, chain, nil
 	}
 	// The node stopped, or is right now, between the certificate and its key.
-	next, err := readKey(filepath.Join(dir, nextKeyFile))
+	if nextErr != nil {
+		return nil, nil, nextErr
+	}
+	next, err := parseKey(nextPEM)
 	if err != nil {
 		return nil, nil, err
 	}
-	if next != nil && next.PublicKey.Equal(chain[0].PublicKey) {
+	if next != nil && pki.SamePublicKey(next.Public(), chain[0].PublicKey) {
 		return next, chain, nil
 	}
 	return nil, nil, errKeyMismatch
 }
 
-// readKey returns the key in path, or nil if the file does not exist.
-func readKey(path string) (*ecdsa.PrivateKey, error) {
+// readKeyFile returns the content of a key file, or nil if it does not exist.
+func readKeyFile(path string) ([]byte, error) {
 	data, err := os.ReadFile(path) //nolint:gosec // G304: fixed names in DATA_DIR
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -215,7 +227,7 @@ func readKey(path string) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read node key: %w", err)
 	}
-	return parseKey(data)
+	return data, nil
 }
 
 // writePair replaces key and certificate so that the key of the stored
@@ -243,7 +255,11 @@ func writePair(dir string, keyPEM, certPEM []byte) error {
 // belongs to the next key, that key must not be overwritten.
 func finishInstall(dir string) error {
 	next := filepath.Join(dir, nextKeyFile)
-	key, err := readKey(next)
+	keyPEM, err := readKeyFile(next)
+	if err != nil {
+		return nil // nothing usable is lost by overwriting it
+	}
+	key, err := parseKey(keyPEM)
 	if err != nil || key == nil {
 		return nil // nothing usable is lost by overwriting it
 	}
@@ -252,7 +268,7 @@ func finishInstall(dir string) error {
 		return nil // no certificate that needs the key
 	}
 	chain, err := parseChain(certPEM)
-	if err != nil || !key.PublicKey.Equal(chain[0].PublicKey) {
+	if err != nil || !pki.SamePublicKey(key.Public(), chain[0].PublicKey) {
 		return nil
 	}
 	if err := os.Rename(next, filepath.Join(dir, keyFile)); err != nil {
@@ -322,9 +338,10 @@ func (n *NodeCert) NeedsRenewal(now time.Time) bool {
 }
 
 // NewCSR creates a fresh key for the next certificate and returns its CSR;
-// Install activates key and certificate together.
-func (n *NodeCert) NewCSR() (*ecdsa.PrivateKey, []byte, error) {
-	key, err := pki.NewKey()
+// Install activates key and certificate together. alg is the algorithm of the
+// CA that will sign it; the CA rejects any other key (ADR 0048, 2).
+func (n *NodeCert) NewCSR(alg pki.Algorithm) (crypto.Signer, []byte, error) {
+	key, err := pki.NewKey(alg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -337,7 +354,7 @@ func (n *NodeCert) NewCSR() (*ecdsa.PrivateKey, []byte, error) {
 
 // Install stores key and certificate (key file 0600, written atomically) and
 // makes them the active certificate.
-func (n *NodeCert) Install(key *ecdsa.PrivateKey, issued Issued) error {
+func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 	chain := make([]*x509.Certificate, 0, len(issued.ChainDER))
 	for _, der := range issued.ChainDER {
 		c, err := x509.ParseCertificate(der)
@@ -346,7 +363,7 @@ func (n *NodeCert) Install(key *ecdsa.PrivateKey, issued Issued) error {
 		}
 		chain = append(chain, c)
 	}
-	if len(chain) < 2 || !key.PublicKey.Equal(chain[0].PublicKey) {
+	if len(chain) < 2 || !pki.SamePublicKey(key.Public(), chain[0].PublicKey) {
 		return errors.New("issued certificate does not match the node key")
 	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
@@ -388,7 +405,7 @@ func (n *NodeCert) Install(key *ecdsa.PrivateKey, issued Issued) error {
 	return nil
 }
 
-func (n *NodeCert) set(key *ecdsa.PrivateKey, chain, bundle []*x509.Certificate) {
+func (n *NodeCert) set(key crypto.Signer, chain, bundle []*x509.Certificate) {
 	if len(bundle) == 0 {
 		bundle = []*x509.Certificate{chain[1]}
 	}
@@ -451,7 +468,11 @@ func writeAtomic(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
-func parseKey(data []byte) (*ecdsa.PrivateKey, error) {
+// parseKey parses the content of a key file; nil, a missing file, is no key.
+func parseKey(data []byte) (crypto.Signer, error) {
+	if data == nil {
+		return nil, nil
+	}
 	block, _ := pem.Decode(data)
 	if block == nil || block.Type != "PRIVATE KEY" {
 		return nil, errors.New("node key: no PKCS#8 PEM block")
@@ -460,9 +481,12 @@ func parseKey(data []byte) (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, fmt.Errorf("node key: %w", err)
 	}
-	key, ok := k.(*ecdsa.PrivateKey)
+	key, ok := k.(crypto.Signer)
 	if !ok {
 		return nil, fmt.Errorf("node key: unsupported type %T", k)
+	}
+	if _, err := pki.AlgorithmOf(key.Public()); err != nil {
+		return nil, fmt.Errorf("node key: %w", err)
 	}
 	return key, nil
 }
@@ -494,10 +518,14 @@ func parseChain(data []byte) ([]*x509.Certificate, error) {
 // through RenewCertificate on the leader for followers.
 type IssueFunc func(ctx context.Context, csrDER []byte) (Issued, error)
 
+// AlgorithmFunc returns the algorithm of the active CA, which the next node key
+// has to use (ADR 0048, 2).
+type AlgorithmFunc func(ctx context.Context) (pki.Algorithm, error)
+
 // Renew loads the stored certificate if needed and, when there is none or it
 // is due (FA-PKI-03), obtains a new one with a fresh key through issue. A nil
 // issue only loads.
-func (n *NodeCert) Renew(ctx context.Context, now time.Time, issue IssueFunc) error {
+func (n *NodeCert) Renew(ctx context.Context, now time.Time, alg AlgorithmFunc, issue IssueFunc) error {
 	n.renewMu.Lock()
 	defer n.renewMu.Unlock()
 	if n.Leaf() == nil {
@@ -508,15 +536,15 @@ func (n *NodeCert) Renew(ctx context.Context, now time.Time, issue IssueFunc) er
 	if !n.NeedsRenewal(now) || issue == nil {
 		return nil
 	}
-	return n.reissue(ctx, issue)
+	return n.reissue(ctx, alg, issue)
 }
 
 // Reissue obtains a new certificate although the current one is not due: the
 // CA or the trust bundle changed (ADR 0039, 3).
-func (n *NodeCert) Reissue(ctx context.Context, issue IssueFunc) error {
+func (n *NodeCert) Reissue(ctx context.Context, alg AlgorithmFunc, issue IssueFunc) error {
 	n.renewMu.Lock()
 	defer n.renewMu.Unlock()
-	return n.reissue(ctx, issue)
+	return n.reissue(ctx, alg, issue)
 }
 
 // StoreBundle keeps the trust bundle on disk in step with the replicated
@@ -550,8 +578,12 @@ func (n *NodeCert) StoreBundle(bundle []*x509.Certificate) error {
 	return nil
 }
 
-func (n *NodeCert) reissue(ctx context.Context, issue IssueFunc) error {
-	key, csr, err := n.NewCSR()
+func (n *NodeCert) reissue(ctx context.Context, alg AlgorithmFunc, issue IssueFunc) error {
+	a, err := alg(ctx)
+	if err != nil {
+		return fmt.Errorf("algorithm of the cluster CA: %w", err)
+	}
+	key, csr, err := n.NewCSR(a)
 	if err != nil {
 		return err
 	}
@@ -569,7 +601,7 @@ func (n *NodeCert) EnsureSelf(ctx context.Context, a *Authority, isLeader bool, 
 	if isLeader {
 		issue = func(ctx context.Context, csr []byte) (Issued, error) { return a.IssueSelf(ctx, n.NodeID, csr) }
 	}
-	return n.Renew(ctx, now, issue)
+	return n.Renew(ctx, now, a.Algorithm, issue)
 }
 
 func (n *NodeCert) now() time.Time {
@@ -581,7 +613,7 @@ func (n *NodeCert) now() time.Time {
 
 // RunRenewal checks every interval whether the certificate is due and
 // renews it through the issuer chosen at that moment (FA-PKI-03).
-func (n *NodeCert) RunRenewal(ctx context.Context, issuer func() IssueFunc, interval time.Duration, log *slog.Logger) {
+func (n *NodeCert) RunRenewal(ctx context.Context, alg AlgorithmFunc, issuer func() IssueFunc, interval time.Duration, log *slog.Logger) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -590,7 +622,7 @@ func (n *NodeCert) RunRenewal(ctx context.Context, issuer func() IssueFunc, inte
 			return
 		case <-ticker.C:
 		}
-		if err := n.Renew(ctx, n.now(), issuer()); err != nil && ctx.Err() == nil {
+		if err := n.Renew(ctx, n.now(), alg, issuer()); err != nil && ctx.Err() == nil {
 			log.Warn("renewing the node certificate failed", "err", err)
 		}
 	}

@@ -724,6 +724,16 @@ func (n *Node) WaitReadIndex(ctx context.Context, timeout time.Duration) (uint64
 	if err != nil {
 		return 0, fmt.Errorf("read commit index of leader %s: %w", leader, err)
 	}
+	// The commit index may name entries this follower has not received yet:
+	// the leader can commit between the two calls. Their scan below needs them
+	// in the local log, so first wait until raft has applied up to commit. Raft
+	// sets its applied index only after the entries are stored, or covered by a
+	// snapshot when compacted, so this is enough.
+	if err := pollUntil(ctx, fmt.Sprintf("wait for raft log index %d", commit), func() bool {
+		return n.raft.AppliedIndex() >= commit
+	}); err != nil {
+		return 0, err
+	}
 	// The FSM sees only command entries; raft's applied index also moves past
 	// no-op and configuration entries, and it is set before the FSM has applied
 	// its batch. So the wait is for the FSM to reach the last command at or
@@ -732,24 +742,42 @@ func (n *Node) WaitReadIndex(ctx context.Context, timeout time.Duration) (uint64
 	if err != nil {
 		return 0, err
 	}
-	ticker := time.NewTicker(appliedPoll)
-	defer ticker.Stop()
-	for n.fsm.AppliedIndex() < want {
-		select {
-		case <-ctx.Done():
-			return 0, fmt.Errorf("wait for applied index %d: %w", want, ctx.Err())
-		case <-ticker.C:
-		}
+	if err := pollUntil(ctx, fmt.Sprintf("wait for applied index %d", want), func() bool {
+		return n.fsm.AppliedIndex() >= want
+	}); err != nil {
+		return 0, err
 	}
 	return commit, nil
 }
 
+// pollUntil checks cond every appliedPoll until it holds. If ctx ends first, it
+// returns an error that names what it waited for and wraps ctx's error.
+func pollUntil(ctx context.Context, what string, cond func() bool) error {
+	ticker := time.NewTicker(appliedPoll)
+	defer ticker.Stop()
+	for !cond() {
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s: %w", what, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
 // lastCommandIndex returns the highest index in (applied, commit] of a command
-// entry, or 0 if there is none. Only command entries reach the FSM.
+// entry, or 0 if there is none. Only command entries reach the FSM. The caller
+// must have waited until raft applied commit (see WaitReadIndex).
 func (n *Node) lastCommandIndex(applied, commit uint64) (uint64, error) {
 	var l raft.Log
 	for idx := commit; idx > applied; idx-- {
 		if err := n.bolt.GetLog(idx, &l); err != nil {
+			// After that wait, a missing entry was compacted into a snapshot.
+			// Raft compacts only entries the snapshot covers, and the FSM has
+			// already applied those, so no command is left to wait for.
+			if errors.Is(err, raft.ErrLogNotFound) {
+				return 0, nil
+			}
 			return 0, fmt.Errorf("read raft log entry %d: %w", idx, err)
 		}
 		if l.Type == raft.LogCommand {

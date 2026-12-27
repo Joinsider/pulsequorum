@@ -422,3 +422,4 @@ Präzisierungen aus der Umsetzung, die Entscheidung bleibt gleich:
 |------------|----------|--------|-----------|
 | 2026-11-19 | Proposed | Claude |           |
 | 2026-11-20 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |
+| 2026-12-26 | Präzisiert | Projektinhaber | im Chat: Nachtrag bestätigt; Option E ist als optionale Enterprise-Funktion für später vorgemerkt (Roadmap AP-6.7). Frage zu ML-KEM/ML-DSA: ADR 0048 |

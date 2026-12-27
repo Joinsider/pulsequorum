@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Datum**       | 2026-12-26                                                  |
 | **Entscheider** | Projektinhaber                                              |
 | **Bezug**       | FA-STP-01, FA-TEN-04, Z-K-01, E14, AP-6.1, ADR 0012, ADR 0018, ADR 0029, ADR 0036, ADR 0038 |
@@ -64,6 +64,29 @@ die nicht nach außen gehören. Außerdem steigt die Last genau dann, wenn etwas
 
 Vorgeschlagen: **1B, 2B, 3A**, danach 3C als zweite Stufe.
 
+**Was bringt 2B?** Der wichtigste Vorteil zeigt sich bei einer Störung: Viele Besucher rufen die Seite gleichzeitig auf,
+oft mobil und mit schlechter Verbindung. 2B liefert dann eine einzige fertige, kurz zwischenspeicherbare Antwort. 2A
+liefert erst die Hülle der Anwendung, danach Skripte, danach die Daten. Fällt einer der Schritte aus, bleibt die Seite
+leer. Dazu kommt die Sicherheit: Die einzige Seite ohne Anmeldung führt keine Skripte aus und teilt keinen Code mit der
+Verwaltungsoberfläche. Der Preis ist eine zweite, kleine Vorlage mit eigenen Übersetzungen.
+
+**Wie machen es andere?** Geprüft am 2026-12-26 am ausgelieferten HTML je einer öffentlichen Seite, ohne JavaScript
+auszuführen:
+
+| Produkt | Zustand schon im HTML? |
+|---------|------------------------|
+| Atlassian Statuspage (githubstatus.com) | ja |
+| Better Stack | ja |
+| Instatus | ja |
+| cState | ja |
+| Uptime Kuma | nein, leere Seite; die Daten liegen als Skript bei und werden im Browser gerendert |
+| Gatus | nein, „Enable JavaScript to view this page“ |
+
+Alle sechs laden zusätzlich Skripte für Bedienelemente. Die auf Statusseiten spezialisierten Dienste liefern den Inhalt
+also fertig aus, die selbst gehosteten Monitore mit eingebauter Statusseite nutzen ihre Browser-Anwendung mit. 2B folgt
+der ersten Gruppe. Ganz ohne Skripte ist strenger als alle geprüften Seiten. Reicht das später nicht, kann ein kleines
+Skript dazukommen, ohne die Entscheidung umzuwerfen.
+
 1. **Modell.** Eine Statusseite gehört einem Mandanten und hat Slug, Titel, Beschreibung, Sprache (`de`, `en`),
    Veröffentlicht ja/nein und geordnete Gruppen. Jede Gruppe enthält Einträge mit Monitor-ID und öffentlichem Namen.
 2. **Slug** ist clusterweit eindeutig, 3 bis 63 Zeichen aus `a-z`, `0-9` und `-`. Eine unveröffentlichte, unbekannte oder
@@ -82,6 +105,17 @@ Vorgeschlagen: **1B, 2B, 3A**, danach 3C als zweite Stufe.
 7. **Rechte.** Anlegen und Ändern wie bei Monitoren, Veröffentlichen nur `tenant-admin`. Beides steht im Audit-Log.
 8. **Daten.** Tabelle `status_pages` mit dem Dokument als JSON, Befehle `PutStatusPage` und `DeleteStatusPage` in der
    nächsten freien Befehlsstufe. Wird ein Monitor gelöscht, entfallen seine Einträge beim Lesen. Im Backup enthalten.
+
+**Bedingungen des Projektinhabers zu 2B (2026-12-26):** Der Eigenbau bleibt klein, und die Seite sieht nicht wesentlich
+schlechter aus als eine Seite mit JavaScript. Daraus folgt:
+
+- **Aufwand.** Nur `html/template` aus der Standardbibliothek, eine Vorlage, eine CSS-Datei und Texte für zwei Sprachen.
+  Kein eigenes Framework, keine neue Abhängigkeit. Modell, Rechte, Zwischenspeicher und Editor fallen bei 2A genauso an.
+- **Aussehen.** Farben, Abstände und Schrift kommen aus denselben CSS-Variablen wie die SPA, mit hellem und dunklem
+  Modus. Tagesbalken, Zustände und auf- und zuklappbare Gruppen brauchen nur HTML und CSS. Es fehlen fließende Live-Updates;
+  die Seite lädt sich stattdessen alle 60 s neu.
+- **Prüfpunkt.** Die Umsetzung beginnt mit einem Entwurf der fertigen Seite, den der Projektinhaber freigibt. Überzeugt er
+  nicht, gilt 2A.
 
 ### Offene Fragen an den Projektinhaber
 
@@ -106,3 +140,4 @@ Vorgeschlagen: **1B, 2B, 3A**, danach 3C als zweite Stufe.
 | Datum      | Status   | Durch  | Anmerkung |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen, 2B mit den genannten Bedingungen |

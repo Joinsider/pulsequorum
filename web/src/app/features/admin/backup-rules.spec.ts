@@ -16,6 +16,9 @@ import {
 /** A syntactically valid age public key (age1 plus 58 bech32 characters). */
 const KEY_A = 'age1' + 'q'.repeat(58);
 const KEY_B = 'age1' + 'p'.repeat(58);
+/** A syntactically valid hybrid post-quantum public key (age1pq1 plus 1952 characters). */
+const HYBRID_A = 'age1pq1' + 'q'.repeat(1952);
+const HYBRID_B = 'age1pq1' + 'p'.repeat(1952);
 
 describe('parseRecipients', () => {
   it('splits on line breaks, trims and drops blank lines', () => {
@@ -30,6 +33,43 @@ describe('parseRecipients', () => {
 describe('recipientIssue', () => {
   it('accepts one or more age public keys', () => {
     expect(recipientIssue(`${KEY_A}\n${KEY_B}`)).toBeNull();
+  });
+
+  it('accepts a hybrid post-quantum key', () => {
+    expect(recipientIssue(HYBRID_A)).toBeNull();
+  });
+
+  it('accepts two hybrid keys', () => {
+    expect(recipientIssue(`${HYBRID_A}\n${HYBRID_B}`)).toBeNull();
+  });
+
+  it('rejects a hybrid key one character too short or too long', () => {
+    const short = 'age1pq1' + 'q'.repeat(1951);
+    const long = 'age1pq1' + 'q'.repeat(1953);
+    expect(recipientIssue(short)).toEqual({
+      key: 'admin.backup.recipients.invalid',
+      params: { line: 1 },
+    });
+    expect(recipientIssue(long)).toEqual({
+      key: 'admin.backup.recipients.invalid',
+      params: { line: 1 },
+    });
+  });
+
+  it('rejects classic and hybrid keys mixed in one list', () => {
+    expect(recipientIssue(`${KEY_A}\n${HYBRID_A}`)).toEqual({
+      key: 'admin.backup.recipients.mixed',
+    });
+    expect(recipientIssue(`${HYBRID_A}\n${KEY_A}`)).toEqual({
+      key: 'admin.backup.recipients.mixed',
+    });
+  });
+
+  it('reports an invalid line before a mix of kinds', () => {
+    expect(recipientIssue(`${KEY_A}\n${HYBRID_A}\nnot-a-key`)).toEqual({
+      key: 'admin.backup.recipients.invalid',
+      params: { line: 3 },
+    });
   });
 
   it('requires at least one recipient', () => {

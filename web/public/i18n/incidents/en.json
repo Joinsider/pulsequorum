@@ -39,7 +39,9 @@
     "ongoing": "Ongoing",
     "resolved": "Resolved",
     "unconfirmed": "Unconfirmed",
-    "unconfirmedHint": "Raised in degraded mode without quorum and not yet confirmed."
+    "unconfirmedHint": "Raised in degraded mode without quorum and not yet confirmed.",
+    "restored": "Closed on restore",
+    "restoredHint": "Was still open in the backup and was closed at the time of the backup. The actual end is unknown."
   },
   "list": {
     "monitor": "Monitor",

@@ -115,6 +115,9 @@ type Client struct {
 	// reissuedAt is the last renewal because of a changed CA; only the receive
 	// loop of the session uses it.
 	reissuedAt time.Time
+	// caAlgorithm is the algorithm of the active CA as the voter last reported
+	// it (a pb.CAAlgorithm).
+	caAlgorithm atomic.Int32
 }
 
 const msgUploadStreamEnded = "heartbeat upload stream ended"
@@ -530,6 +533,9 @@ func (c *Client) maybeRenew(ctx context.Context, conn *grpc.ClientConn, resp *pb
 	// A new CA or trust bundle needs a new certificate long before the current
 	// one is due (ADR 0039, 6).
 	force := false
+	if alg := resp.GetActiveCaAlgorithm(); alg != pb.CAAlgorithm_CA_ALGORITHM_UNSPECIFIED {
+		c.caAlgorithm.Store(int32(alg))
+	}
 	if activeCA := resp.GetActiveCaFingerprint(); activeCA != "" && activeCA != c.opts.Cert.IssuerFingerprint() {
 		force = true
 	}
@@ -579,9 +585,9 @@ func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn, force boo
 	defer cancel()
 	var err error
 	if force {
-		err = c.opts.Cert.Reissue(callCtx, issue)
+		err = c.opts.Cert.Reissue(callCtx, c.nextAlgorithm, issue)
 	} else {
-		err = c.opts.Cert.Renew(callCtx, c.now(), issue)
+		err = c.opts.Cert.Renew(callCtx, c.now(), c.nextAlgorithm, issue)
 	}
 	if err != nil {
 		if ctx.Err() == nil {
@@ -591,6 +597,16 @@ func (c *Client) renewCert(ctx context.Context, conn *grpc.ClientConn, force boo
 	}
 	c.log.Info("probe certificate renewed")
 	return true
+}
+
+// nextAlgorithm returns the algorithm of the next key: that of the active CA,
+// or of the CA of the current certificate until a voter reported one.
+func (c *Client) nextAlgorithm(ctx context.Context) (pki.Algorithm, error) {
+	alg, err := clusterpki.AlgorithmFromProto(pb.CAAlgorithm(c.caAlgorithm.Load()))
+	if err != nil || alg != "" {
+		return alg, err
+	}
+	return c.opts.Cert.IssuerAlgorithm(ctx)
 }
 
 func (c *Client) runUploadLoop(ctx context.Context, client pb.ProbeServiceClient, voterPos uint64, cancelSession context.CancelFunc) {

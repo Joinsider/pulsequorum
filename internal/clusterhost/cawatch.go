@@ -119,7 +119,7 @@ func (h *Host) followActiveCA(ctx context.Context, w *caWatch) {
 	}
 	callCtx, cancel := context.WithTimeout(ctx, reissueTimeout)
 	defer cancel()
-	if err := h.Cert.Reissue(callCtx, h.issuer()); err != nil {
+	if err := h.Cert.Reissue(callCtx, h.Authority.Algorithm, h.issuer()); err != nil {
 		if ctx.Err() == nil {
 			h.log.Warn("renewing the node certificate for the active CA failed, retrying", "err", err)
 		}

@@ -20,6 +20,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/pki"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -43,6 +44,8 @@ const (
 var (
 	// ErrCARotationLevel means that not all voters support the rotation yet.
 	ErrCARotationLevel = errors.New("the cluster is being updated: a CA rotation needs all voters on the new version")
+	// ErrMLDSALevel means that not all voters support an ML-DSA CA yet.
+	ErrMLDSALevel = errors.New("the cluster is being updated: a CA with ml-dsa-65 needs all voters on the new version; ecdsa-p256 is possible now")
 	// ErrCARotationInvalid rejects an action that does not fit the phase.
 	ErrCARotationInvalid = errors.New("not possible in this phase of the CA rotation")
 	// ErrCARotationBlocked means that preconditions are not met.
@@ -303,12 +306,40 @@ func (c *CARotator) start(ctx context.Context, r caRotation, req *pb.RotateCAReq
 			return err
 		}
 	}
-	fp, err := c.Authority.AddNext(ctx, actor, req.GetEmergency(), req.GetManual())
+	alg, err := c.newAlgorithm(ctx, req)
 	if err != nil {
 		return err
 	}
-	c.Log.Info("CA rotation started", "fingerprint", fp, "emergency", req.GetEmergency(), "manual", req.GetManual(), "actor", actor.GetId())
+	fp, err := c.Authority.AddNext(ctx, actor, alg, req.GetEmergency(), req.GetManual())
+	if err != nil {
+		return err
+	}
+	c.Log.Info("CA rotation started", "fingerprint", fp, "algorithm", alg, "emergency", req.GetEmergency(), "manual", req.GetManual(), "actor", actor.GetId())
 	return nil
+}
+
+// newAlgorithm returns the algorithm of the CA to create, by default
+// pki.DefaultAlgorithm. ML-DSA needs all voters on a version that knows it. A
+// probe that cannot follow blocks the end of the rotation, which can be aborted.
+func (c *CARotator) newAlgorithm(ctx context.Context, req *pb.RotateCARequest) (pki.Algorithm, error) {
+	alg, err := clusterpki.AlgorithmFromProto(req.GetAlgorithm())
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCARotationInvalid, err)
+	}
+	if alg == "" {
+		alg = pki.DefaultAlgorithm
+	}
+	if alg != pki.MLDSA65 {
+		return alg, nil
+	}
+	level, err := c.State.CommandLevel(ctx)
+	if err != nil {
+		return "", fmt.Errorf("read command level: %w", err)
+	}
+	if level < cluster.MLDSACommandLevel {
+		return "", ErrMLDSALevel
+	}
+	return alg, nil
 }
 
 // checkRecorded makes sure that an emergency rotation does not lock out a
@@ -412,7 +443,12 @@ func (c *CARotator) evaluate(ctx context.Context) (*pb.RotateCAResponse, caRotat
 		if err != nil {
 			return nil, r, fmt.Errorf("parse cluster CA: %w", err)
 		}
+		alg, err := pki.AlgorithmOf(cert.PublicKey)
+		if err != nil {
+			return nil, r, fmt.Errorf("cluster CA: %w", err)
+		}
 		st.Cas = append(st.Cas, &pb.ClusterCAInfo{
+			Algorithm:   clusterpki.AlgorithmToProto(alg),
 			Fingerprint: ca.Fingerprint, State: string(ca.State), NotAfterMs: cert.NotAfter.UnixMilli(), CreatedMs: ca.CreatedMs,
 		})
 	}

@@ -55,7 +55,7 @@ func (s *restoreStream) SendAndClose(r *pb.RestoreBackupResponse) error {
 // issued for nodeID by the cluster authority.
 func restoreCertCtx(t *testing.T, e *probeJoinEnv, nodeID string) context.Context {
 	t.Helper()
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}

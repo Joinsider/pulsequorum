@@ -5,8 +5,6 @@ package cluster
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -118,6 +116,9 @@ func applyAddClusterCA(ctx context.Context, tx store.StateTx, cmd *pb.Command, a
 	if err := validateNextCA(add, active); err != nil {
 		return nil, err
 	}
+	if err := requireCommandLevel(ctx, tx, "ML-DSA cluster CA", addClusterCALevel(add)); err != nil {
+		return nil, err
+	}
 	err = tx.PutClusterCA(ctx, store.ClusterCA{
 		Fingerprint: add.GetFingerprint(), ClusterID: active.ClusterID, CertDER: add.GetCertDer(),
 		KeyEnc: add.GetKeyEnc(), CreatedMs: cmd.GetIssuedAtMs(), State: store.CAStateNext,
@@ -127,6 +128,18 @@ func applyAddClusterCA(ctx context.Context, tx store.StateTx, cmd *pb.Command, a
 		return nil, storeError(err)
 	}
 	return json.Marshal(PutResult{ID: add.GetFingerprint()})
+}
+
+// addClusterCALevel returns the command level add needs. It depends on the key,
+// because voters below MLDSACommandLevel accept only ECDSA P-256 and would
+// otherwise reject what newer ones apply (ADR 0048, 4).
+func addClusterCALevel(add *pb.AddClusterCA) uint32 {
+	if cert, err := x509.ParseCertificate(add.GetCertDer()); err == nil {
+		if alg, err := pki.AlgorithmOf(cert.PublicKey); err == nil && alg == pki.MLDSA65 {
+			return MLDSACommandLevel
+		}
+	}
+	return CARotationCommandLevel
 }
 
 // validateNextCA checks the certificate of a new CA against the active one.
@@ -144,12 +157,12 @@ func validateNextCA(add *pb.AddClusterCA, active store.ClusterCA) error {
 	if err != nil {
 		return invalid("cluster CA certificate: %v", err)
 	}
-	key, isECDSA := cert.PublicKey.(*ecdsa.PublicKey)
+	if _, err := pki.AlgorithmOf(cert.PublicKey); err != nil {
+		return invalid("cluster CA key: %v", err)
+	}
 	switch {
 	case !cert.IsCA || !cert.MaxPathLenZero:
 		return invalid("cluster CA certificate must be a CA without intermediates")
-	case !isECDSA || key.Curve != elliptic.P256():
-		return invalid("cluster CA key must be ECDSA P-256")
 	case pki.Fingerprint(cert) != add.GetFingerprint():
 		return invalid("cluster CA certificate does not match its fingerprint")
 	case pki.ClusterIDOfCA(cert) != active.ClusterID:

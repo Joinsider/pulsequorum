@@ -718,7 +718,7 @@ func (q *Queries) GetFSMMeta(ctx context.Context, key string) (int64, error) {
 }
 
 const getIncident = `-- name: GetIncident :one
-SELECT i.tenant_id, i.id, i.monitor_id, i.started_ms, i.resolved_ms, i.cause, i.error_class, i.affected_nodes_json, i.confirmed, i.reevaluated, m.name AS monitor_name
+SELECT i.tenant_id, i.id, i.monitor_id, i.started_ms, i.resolved_ms, i.cause, i.error_class, i.affected_nodes_json, i.confirmed, i.reevaluated, i.restored, m.name AS monitor_name
 FROM incidents i
 JOIN monitors m ON m.tenant_id = i.tenant_id AND m.id = i.monitor_id
 WHERE i.tenant_id = ?1 AND i.id = ?2
@@ -748,6 +748,7 @@ func (q *Queries) GetIncident(ctx context.Context, arg GetIncidentParams) (GetIn
 		&i.Incident.AffectedNodesJson,
 		&i.Incident.Confirmed,
 		&i.Incident.Reevaluated,
+		&i.Incident.Restored,
 		&i.MonitorName,
 	)
 	return i, err
@@ -1434,8 +1435,8 @@ func (q *Queries) InsertDeletedTenant(ctx context.Context, arg InsertDeletedTena
 }
 
 const insertIncident = `-- name: InsertIncident :exec
-INSERT INTO incidents (tenant_id, id, monitor_id, started_ms, resolved_ms, cause, error_class, affected_nodes_json, confirmed, reevaluated)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO incidents (tenant_id, id, monitor_id, started_ms, resolved_ms, cause, error_class, affected_nodes_json, confirmed, reevaluated, restored)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertIncidentParams struct {
@@ -1449,6 +1450,7 @@ type InsertIncidentParams struct {
 	AffectedNodesJson string
 	Confirmed         int64
 	Reevaluated       int64
+	Restored          int64
 }
 
 // resolved_ms is 0 for an open incident; a re-evaluated gap is stored closed.
@@ -1464,6 +1466,7 @@ func (q *Queries) InsertIncident(ctx context.Context, arg InsertIncidentParams) 
 		arg.AffectedNodesJson,
 		arg.Confirmed,
 		arg.Reevaluated,
+		arg.Restored,
 	)
 	return err
 }
@@ -2053,7 +2056,7 @@ func (q *Queries) ListDeletedTenants(ctx context.Context) ([]DeletedTenant, erro
 }
 
 const listIncidents = `-- name: ListIncidents :many
-SELECT i.tenant_id, i.id, i.monitor_id, i.started_ms, i.resolved_ms, i.cause, i.error_class, i.affected_nodes_json, i.confirmed, i.reevaluated, m.name AS monitor_name
+SELECT i.tenant_id, i.id, i.monitor_id, i.started_ms, i.resolved_ms, i.cause, i.error_class, i.affected_nodes_json, i.confirmed, i.reevaluated, i.restored, m.name AS monitor_name
 FROM incidents i
 JOIN monitors m ON m.tenant_id = i.tenant_id AND m.id = i.monitor_id
 WHERE i.tenant_id = ?1
@@ -2114,6 +2117,7 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 			&i.Incident.AffectedNodesJson,
 			&i.Incident.Confirmed,
 			&i.Incident.Reevaluated,
+			&i.Incident.Restored,
 			&i.MonitorName,
 		); err != nil {
 			return nil, err

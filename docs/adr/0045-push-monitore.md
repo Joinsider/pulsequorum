@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Datum**       | 2026-12-26                                                  |
 | **Entscheider** | Projektinhaber                                              |
 | **Bezug**       | Z-K-02, AP-6.2, FA-CHK-01, FA-CON-01/05, FA-API-07, E3, ADR 0004, ADR 0015, ADR 0017, ADR 0018, ADR 0021, ADR 0031, ADR 0038 |
@@ -82,6 +82,19 @@ Der Erwartungszeitraum kann eine Minute oder eine Woche sein. Das Prüfintervall
 
 Vorgeschlagen: **1B, 2B, 3A, 4A.**
 
+**Warum 1B und nicht 1C?** Der einzige Vorteil von 1C ist der gesparte Raft-Schreibvorgang. Der ist durch die Bündelung
+(Punkt 5) ohnehin auf einen Befehl je Sekunde und Voter begrenzt, gleich wie viele Pings eintreffen. Dafür müsste 1C
+nachbauen, was Raft schon leistet:
+
+- **Nachholen:** Ein Voter, der beim Ping neu startet oder getrennt ist, verpasst den Broadcast. Er hielte den Monitor
+  danach für DOWN, während die anderen UP melden.
+- **Persistenz:** Nach einem Neustart aller Voter wäre der letzte Ping weg. Bei einem Wochen-Cronjob fehlte er bis zu
+  sieben Tage.
+- **Reihenfolge und Löschen:** Veraltete Pings, ersetzte Tokens und gelöschte Monitore bräuchten eigene Regeln. In der
+  FSM ergibt sich das aus der Log-Reihenfolge.
+
+1C würde sich erst lohnen, wenn dauerhaft mehr als 500 verschiedene Monitore je Sekunde und Voter pingen.
+
 1. **Typ `push`** als Checker-Plugin mit der Konfiguration
    - `periodSeconds`: erwarteter Abstand der Pings, 30 bis 2 678 400 (31 Tage), Standard 3600;
    - `graceSeconds`: Karenz, 0 bis 86 400, Standard 300.
@@ -156,3 +169,5 @@ Vorgeschlagen: **1B, 2B, 3A, 4A.**
 | Datum      | Status   | Durch  | Anmerkung |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude | Nachtarbeit auf Anweisung des Projektinhabers; Umsetzung liegt in einem eigenen, obersten Branch des Stacks |
+| 2026-12-26 | Zustimmung | Projektinhaber | im Chat: mit den Entscheidungen einschließlich 1B einverstanden; Status noch nicht gesetzt |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |

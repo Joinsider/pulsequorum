@@ -166,7 +166,7 @@ func (v *fakeProbeVoter) SubscribeCount() int {
 func newTestNodeCert(t *testing.T, nodeID, tenantID string) *clusterpki.NodeCert {
 	t.Helper()
 	now := time.Now()
-	ca, err := pki.NewCA("cluster-test", now)
+	ca, err := pki.NewCA("cluster-test", pki.DefaultAlgorithm, now)
 	if err != nil {
 		t.Fatalf("NewCA: %v", err)
 	}
@@ -174,7 +174,7 @@ func newTestNodeCert(t *testing.T, nodeID, tenantID string) *clusterpki.NodeCert
 		DataDir: t.TempDir(),
 		NodeID:  nodeID,
 	}
-	key, csr, err := nc.NewCSR()
+	key, csr, err := nc.NewCSR(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatalf("NewCSR: %v", err)
 	}

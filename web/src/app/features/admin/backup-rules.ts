@@ -9,10 +9,12 @@ import { problemOf } from '../../shared/problem';
 export const MAX_RECIPIENTS = 16;
 
 /**
- * Shape of an age X25519 public key: `age1` plus 58 bech32 characters
- * (lowercase; the bech32 alphabet has no 1, b, i or o).
+ * Shapes of an age public key (lowercase bech32; the alphabet has no 1, b, i or o):
+ * a classic X25519 key is `age1` plus 58 characters (62 in total), a hybrid
+ * post-quantum key is `age1pq1` plus 1952 characters (1959 in total).
  */
-const AGE_PUBLIC_KEY = /^age1[02-9ac-hj-np-z]{58}$/;
+const AGE_CLASSIC_KEY = /^age1[02-9ac-hj-np-z]{58}$/;
+const AGE_HYBRID_KEY = /^age1pq1[02-9ac-hj-np-z]{1952}$/;
 
 /** Go durations offered for `metricsSince`; an empty value means all metrics. */
 export const METRICS_PERIODS = [
@@ -38,7 +40,9 @@ export function parseRecipients(text: string): string[] {
 
 /**
  * Checks the recipient text. Returns null when it is usable. Line numbers in
- * the message count the lines of the text, blank lines included.
+ * the message count the lines of the text, blank lines included. Classic and
+ * hybrid keys are both valid, but the age library refuses to mix them in one
+ * backup, so a list holding both kinds is reported as mixed.
  */
 export function recipientIssue(text: string): RecipientIssue | null {
   const keys = parseRecipients(text);
@@ -49,11 +53,23 @@ export function recipientIssue(text: string): RecipientIssue | null {
     return { key: 'admin.backup.recipients.tooMany', params: { max: MAX_RECIPIENTS } };
   }
   const lines = text.split(/\r?\n/);
+  let hasClassic = false;
+  let hasHybrid = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i].trim();
-    if (line !== '' && !AGE_PUBLIC_KEY.test(line)) {
+    if (line === '') {
+      continue;
+    }
+    if (AGE_HYBRID_KEY.test(line)) {
+      hasHybrid = true;
+    } else if (AGE_CLASSIC_KEY.test(line)) {
+      hasClassic = true;
+    } else {
       return { key: 'admin.backup.recipients.invalid', params: { line: i + 1 } };
     }
+  }
+  if (hasClassic && hasHybrid) {
+    return { key: 'admin.backup.recipients.mixed' };
   }
   return null;
 }

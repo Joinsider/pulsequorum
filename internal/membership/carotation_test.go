@@ -57,7 +57,7 @@ func newCAFixture(t *testing.T) *caFixture {
 		leader:   true,
 		answers:  map[string]*pb.GetStatusResponse{},
 		sessions: map[string]ProbeSessionInfo{},
-		level:    cluster.CARotationCommandLevel,
+		level:    cluster.CommandVersion,
 		issued:   map[string]store.IssuedCert{},
 	}
 	for _, id := range []string{caSelf, "v2", "v3"} {
@@ -84,7 +84,7 @@ func newCAFixture(t *testing.T) *caFixture {
 // caTestCA returns an active CA created at now, with a real certificate.
 func caTestCA(t *testing.T, now time.Time) store.ClusterCA {
 	t.Helper()
-	ca, err := pki.NewCA(caTestClusterID, now)
+	ca, err := pki.NewCA(caTestClusterID, pki.DefaultAlgorithm, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,6 +779,25 @@ func TestDo(t *testing.T) {
 			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE})
 			return err
 		}, want: ErrCARotationLevel},
+		{name: "ML-DSA is the default and needs its command level", run: func(t *testing.T, f *caFixture) error {
+			f.level = cluster.MLDSACommandLevel - 1
+			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE})
+			return err
+		}, want: ErrMLDSALevel},
+		{name: "ECDSA below the command level of ML-DSA", run: func(t *testing.T, f *caFixture) error {
+			f.level = cluster.MLDSACommandLevel - 1
+			st, err := f.rotate(t, &pb.RotateCARequest{
+				Action: pb.RotateCARequest_ACTION_ROTATE, Algorithm: pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256,
+			})
+			if err == nil && (len(st.GetCas()) != 2 || st.GetCas()[1].GetAlgorithm() != pb.CAAlgorithm_CA_ALGORITHM_ECDSA_P256) {
+				t.Errorf("CAs = %v, want a second one with ECDSA", st.GetCas())
+			}
+			return err
+		}},
+		{name: "unknown algorithm", run: func(t *testing.T, f *caFixture) error {
+			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Algorithm: 99})
+			return err
+		}, want: ErrCARotationInvalid},
 		{name: "status below the command level works", run: func(t *testing.T, f *caFixture) error {
 			f.level = cluster.CARotationCommandLevel - 1
 			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS})

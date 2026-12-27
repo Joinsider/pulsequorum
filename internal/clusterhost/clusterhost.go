@@ -277,6 +277,19 @@ type Host struct {
 	leaderClient pb.ClusterServiceClient
 }
 
+// newRaftTransport returns the Raft transport on top of the mTLS cluster port.
+//
+// MaxRPCsInFlight 1 turns pipelined replication off. With it on, a rejected
+// append can leave the sender blocked for ever (hashicorp/raft#612, open in
+// v1.8.0): the follower gets no more log entries although heartbeats go on, and
+// Shutdown of the leader never returns. Raft pipelines only two requests by
+// default, so little throughput is lost. Remove this once a release has the fix.
+func newRaftTransport(layer raft.StreamLayer) *raft.NetworkTransport {
+	return raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
+		Stream: layer, MaxPool: 3, Timeout: 10 * time.Second, MaxRPCsInFlight: 1,
+	})
+}
+
 // Start opens the cluster port and starts Raft on it with mTLS.
 func Start(ctx context.Context, opts Options) (*Host, error) {
 	clock := opts.Clock
@@ -323,9 +336,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	}
 	h.mux = mux
 
-	transport := raft.NewNetworkTransportWithConfig(&raft.NetworkTransportConfig{
-		Stream: mux.RaftLayer(), MaxPool: 3, Timeout: 10 * time.Second,
-	})
+	transport := newRaftTransport(mux.RaftLayer())
 	node, err := cluster.Start(ctx, cluster.Config{
 		NodeID: opts.NodeID, Advertise: opts.Advertise, DataDir: opts.DataDir, Timeout: opts.Timeout,
 		Transport: transport, Join: opts.Prepared.Joining, Logger: opts.Log,
@@ -450,7 +461,7 @@ func (h *Host) Run(ctx context.Context) {
 	wg.Go(func() { h.Revocations.Run(ctx, h.Authority.State, h.revocationReload, h.log) })
 	wg.Go(func() { h.watchCA(ctx) })
 	wg.Go(func() { h.CARotator.Run(ctx) })
-	wg.Go(func() { h.Cert.RunRenewal(ctx, h.issuer, renewalCheck, h.log) })
+	wg.Go(func() { h.Cert.RunRenewal(ctx, h.Authority.Algorithm, h.issuer, renewalCheck, h.log) })
 	wg.Go(func() { h.Manager.Run(ctx, leaderWatch) })
 	wg.Go(func() { h.announceAddress(ctx) })
 	wg.Go(func() { h.Replication.Run(ctx) })

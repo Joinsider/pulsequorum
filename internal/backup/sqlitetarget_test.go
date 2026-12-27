@@ -53,8 +53,8 @@ var tgtSeedAStmts = []string{
 		created_by_kind, created_by_id, created_by_name)
 		VALUES ('tok-1', 't-a', 'tenant', 'ci', 'viewer', 'sha256-hex', 70, 0, 'user', 'u-1', 'alice')`,
 	`INSERT INTO incidents (tenant_id, id, monitor_id, started_ms, resolved_ms, cause, error_class,
-		affected_nodes_json, confirmed, reevaluated)
-		VALUES ('t-a', 'inc-1', 'm-1', 1699999000000, 0, 'timeout', 'connect', '["n1"]', 1, 0)`,
+		affected_nodes_json, confirmed, reevaluated, restored)
+		VALUES ('t-a', 'inc-1', 'm-1', 1699999000000, 0, 'timeout', 'connect', '["n1"]', 1, 0, 0)`,
 	`INSERT INTO monitor_status_history (tenant_id, monitor_id, since_ms, status)
 		VALUES ('t-a', 'm-1', 80, 'up')`,
 	`INSERT INTO audit_log (raft_index, sub, at_ms, tenant_id, actor_kind, actor_id, actor_name, action,
@@ -302,6 +302,7 @@ func TestTgtRoundTrip(t *testing.T) {
 				inc := v.(Incident)
 				if inc.ResolvedMs == 0 {
 					inc.ResolvedMs = max(inc.StartedMs, cutoff)
+					inc.Restored = true
 					wantRecs[i] = inc
 				}
 			}
@@ -311,8 +312,8 @@ func TestTgtRoundTrip(t *testing.T) {
 			t.Errorf("%s records differ:\n got  %+v\n want %+v", typ, gotRecs, wantRecs)
 		}
 	}
-	if inc := tgtRecords(t, res, TypeIncident); len(inc) != 1 || inc[0].(Incident).ResolvedMs != cutoff {
-		t.Errorf("open incident not closed at the cutoff: %+v", inc)
+	if inc := tgtRecords(t, res, TypeIncident); len(inc) != 1 || inc[0].(Incident).ResolvedMs != cutoff || !inc[0].(Incident).Restored {
+		t.Errorf("open incident not closed at the cutoff or not marked restored: %+v", inc)
 	}
 
 	keys, err := res.SecretKeys(ctx)

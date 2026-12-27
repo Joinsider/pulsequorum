@@ -99,7 +99,7 @@ func (a *Authority) Ensure(ctx context.Context, isLeader bool) error {
 	if err != nil {
 		return fmt.Errorf("cluster ID: %w", err)
 	}
-	fp, certDER, keyEnc, err := a.newCA(clusterID.String())
+	fp, certDER, keyEnc, err := a.newCA(clusterID.String(), pki.DefaultAlgorithm)
 	if err != nil {
 		return err
 	}
@@ -125,8 +125,8 @@ func (a *Authority) Ensure(ctx context.Context, isLeader bool) error {
 
 // newCA creates a CA and encrypts its key, which leaves this function only as
 // ciphertext bound to the CA (ADR 0011).
-func (a *Authority) newCA(clusterID string) (fingerprint string, certDER []byte, keyEnc string, err error) {
-	ca, err := pki.NewCA(clusterID, a.now())
+func (a *Authority) newCA(clusterID string, alg pki.Algorithm) (fingerprint string, certDER []byte, keyEnc string, err error) {
+	ca, err := pki.NewCA(clusterID, alg, a.now())
 	if err != nil {
 		return "", nil, "", err
 	}
@@ -145,13 +145,14 @@ func (a *Authority) newCA(clusterID string) (fingerprint string, certDER []byte,
 
 // AddNext creates a new CA for the same cluster and starts its rotation
 // (ADR 0039, 2). It runs on the leader. The FSM rejects it while another
-// rotation is in progress.
-func (a *Authority) AddNext(ctx context.Context, actor *pb.Actor, emergency, manual bool) (string, error) {
+// rotation is in progress. The algorithm may differ from the active CA's
+// (ADR 0048, 3).
+func (a *Authority) AddNext(ctx context.Context, actor *pb.Actor, alg pki.Algorithm, emergency, manual bool) (string, error) {
 	active, err := a.current(ctx)
 	if err != nil {
 		return "", err
 	}
-	fp, certDER, keyEnc, err := a.newCA(active.ClusterID)
+	fp, certDER, keyEnc, err := a.newCA(active.ClusterID, alg)
 	if err != nil {
 		return "", err
 	}
@@ -186,7 +187,17 @@ func (a *Authority) current(ctx context.Context) (store.ClusterCA, error) {
 	return cas[0], nil
 }
 
-// Bundle returns the trusted CA certificates and the cluster ID.
+// Algorithm returns the algorithm of the active CA; it is an AlgorithmFunc.
+func (a *Authority) Algorithm(ctx context.Context) (pki.Algorithm, error) {
+	bundle, _, err := a.Bundle(ctx)
+	if err != nil {
+		return "", err
+	}
+	return pki.AlgorithmOf(bundle[0].PublicKey)
+}
+
+// Bundle returns the trusted CA certificates, the active one first, and the
+// cluster ID.
 func (a *Authority) Bundle(ctx context.Context) ([]*x509.Certificate, string, error) {
 	cas, err := a.State.ListClusterCAs(ctx)
 	if err != nil {
@@ -413,7 +424,7 @@ func (a *Authority) Redeem(ctx context.Context, token, nodeID string, csrDER []b
 	}
 	// Validate the node ID and CSR before the token is spent.
 	id := pki.Identity{ClusterID: clusterID, NodeID: nodeID, Role: pki.Role(stored.Role), TenantID: stored.TenantID}
-	if err := checkCSR(csrDER); err != nil {
+	if err := checkCSR(bundle[0], csrDER); err != nil {
 		return Issued{}, err
 	}
 	if _, err := uuid.Parse(nodeID); err != nil {
@@ -517,12 +528,16 @@ func pinned(bundle []*x509.Certificate, fingerprint string) bool {
 	return false
 }
 
-func checkCSR(der []byte) error {
+// checkCSR checks a certificate request against the active CA.
+func checkCSR(ca *x509.Certificate, der []byte) error {
 	csr, err := x509.ParseCertificateRequest(der)
 	if err != nil {
 		return fmt.Errorf("invalid certificate request: %w", err)
 	}
 	if err := csr.CheckSignature(); err != nil {
+		return fmt.Errorf("invalid certificate request: %w", err)
+	}
+	if err := pki.CheckLeafKey(ca, csr.PublicKey); err != nil {
 		return fmt.Errorf("invalid certificate request: %w", err)
 	}
 	return nil

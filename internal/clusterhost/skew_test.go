@@ -177,7 +177,7 @@ func TestClockSkewAcrossVoters(t *testing.T) {
 
 	// A new certificate of n3 issued by the leader n1 (renewal through the
 	// leader, FA-PKI-03). n1 backdates by 5 min on its own clock.
-	_, csr, err := n3.host.Cert.NewCSR()
+	_, csr, err := n3.host.Cert.NewCSR(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}

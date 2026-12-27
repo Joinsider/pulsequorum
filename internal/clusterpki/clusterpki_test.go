@@ -80,7 +80,7 @@ func newEnv(t *testing.T) *env {
 
 func csr(t *testing.T) []byte {
 	t.Helper()
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +158,7 @@ func TestJoinTokenRedeem(t *testing.T) {
 	nodeID := uuid.NewString()
 	// Failures before the token is spent.
 	wrongSecret := strings.Replace(token, tok.Secret, strings.Repeat("A", len(tok.Secret)), 1)
-	otherCA, _ := pki.NewCA("other", time.Now())
+	otherCA, _ := pki.NewCA("other", pki.DefaultAlgorithm, time.Now())
 	wrongCA := strings.Replace(token, tok.Fingerprint, pki.Fingerprint(otherCA.Cert), 1)
 	for name, bad := range map[string]string{"wrong secret": wrongSecret, "wrong CA": wrongCA, "garbage": "uc1.x.y.z"} {
 		if _, err := e.auth.Redeem(e.ctx, bad, nodeID, csr(t)); !errors.Is(err, ErrInvalidToken) {
@@ -288,16 +288,16 @@ func TestNodeCertificateLifecycle(t *testing.T) {
 
 func TestNodeCertBundlePersistence(t *testing.T) {
 	dir := t.TempDir()
-	ca1, err := pki.NewCA("c1", time.Now())
+	ca1, err := pki.NewCA("c1", pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	ca2, err := pki.NewCA("c1", time.Now())
+	ca2, err := pki.NewCA("c1", pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
 	nc := &NodeCert{DataDir: dir, NodeID: "p1"}
-	key, csrDER, err := nc.NewCSR()
+	key, csrDER, err := nc.NewCSR(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -336,7 +336,7 @@ func TestNodeCertBundlePersistence(t *testing.T) {
 
 func handshake(t *testing.T, server, client *tls.Config) (srvErr, cliErr error) {
 	t.Helper()
-	a, b := net.Pipe()
+	a, b := tcpPair(t)
 	defer func() { _ = a.Close() }()
 	defer func() { _ = b.Close() }()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -356,4 +356,25 @@ func handshake(t *testing.T, server, client *tls.Config) (srvErr, cliErr error) 
 	}
 	wg.Wait()
 	return srvErr, cliErr
+}
+
+// tcpPair returns both ends of a loopback connection. net.Pipe would deadlock:
+// it has no buffer, and a peer that rejects a certificate sends its alert while
+// the other side is still writing a flight of several records.
+func tcpPair(t *testing.T) (server, client net.Conn) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	client, err = net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server, err = ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, client
 }

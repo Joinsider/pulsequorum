@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Datum**       | 2026-12-26                                                  |
 | **Entscheider** | Projektinhaber                                              |
 | **Bezug**       | Z-K-02, FA-CHK-01/03/04/14, AP-6.3, ADR 0017, ADR 0030, ADR 0042, ADR 0044 |
@@ -122,3 +122,4 @@ Vorgeschlagen: **1B, 2A, 3A, 4C**.
 | Datum      | Status   | Durch  | Anmerkung |
 |------------|----------|--------|-----------|
 | 2026-12-26 | Proposed | Claude |           |
+| 2026-12-26 | Accepted | Projektinhaber | im Chat; offene Fragen wie vorgeschlagen |

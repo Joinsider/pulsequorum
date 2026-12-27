@@ -318,12 +318,13 @@
     "title": "Create backup",
     "intro": "Exports the whole cluster state as one encrypted file. The file is encrypted to the age public keys below. The server keeps no passphrase and cannot read the file.",
     "recipientsLabel": "age public keys (one per line)",
-    "recipientsPlaceholder": "age1…",
-    "recipientsHint": "Public keys start with age1. Keep the matching private keys offline.",
+    "recipientsPlaceholder": "age1pq1…",
+    "recipientsHint": "Hybrid keys (age1pq1…, created with age-keygen -pq) are recommended; they also protect against quantum computers. Classic keys (age1…) work too. Keep the matching private keys offline.",
     "recipients": {
       "required": "Enter at least one age public key.",
       "tooMany": "At most {{ max }} recipients are allowed.",
-      "invalid": "Line {{ line }} is not an age public key (age1…)."
+      "invalid": "Line {{ line }} is not an age public key (age1…).",
+      "mixed": "Hybrid (age1pq1…) and classic keys (age1…) cannot be mixed. Use only one kind."
     },
     "includeMetrics": "Include metrics",
     "metricsSince": "Period",

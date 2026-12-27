@@ -30,8 +30,13 @@ import (
 // (ADR 0031), version 10 RegisterProbe and the probe registry columns (ADR 0034, 0035),
 // version 11 the public node URL of voters (ADR 0036), version 12 RecordBackup
 // (ADR 0038), version 13 the CA rotation and the record of issued certificates
-// (ADR 0039), version 14 push monitors (ADR 0045).
-const CommandVersion = 14
+// (ADR 0039), version 14 push monitors (ADR 0045), version 15 cluster CAs with
+// ML-DSA-65 (ADR 0048).
+const CommandVersion = 15
+
+// MLDSACommandLevel is the command level of AddClusterCA with an ML-DSA-65 CA
+// (ADR 0048). Older voters reject such a CA.
+const MLDSACommandLevel = 15
 
 // PushCommandLevel is the command level of SetPushToken and RecordPushes
 // (ADR 0045).

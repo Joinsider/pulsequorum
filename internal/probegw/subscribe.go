@@ -17,6 +17,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
+	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	"github.com/joinsider/pulsequorum/internal/configsecret"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/pki"
@@ -366,7 +367,7 @@ func (s *Server) sendSnapshot(
 	stream pb.ProbeService_SubscribeServer,
 ) error {
 	pos := s.streamPositionFor(ctx, nodeID, incarnation)
-	activeCA, bundleFPs := s.caInfo(ctx)
+	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
 	nowMs := s.now().UnixMilli()
 
 	if len(upserts) == 0 {
@@ -377,6 +378,7 @@ func (s *Server) sendSnapshot(
 			Voters:                  voters,
 			ServerTimeMs:            nowMs,
 			ActiveCaFingerprint:     activeCA,
+			ActiveCaAlgorithm:       algorithm,
 			TrustBundleFingerprints: bundleFPs,
 		})
 	}
@@ -392,6 +394,7 @@ func (s *Server) sendSnapshot(
 			resp.Voters = voters
 			resp.ServerTimeMs = nowMs
 			resp.ActiveCaFingerprint = activeCA
+			resp.ActiveCaAlgorithm = algorithm
 			resp.TrustBundleFingerprints = bundleFPs
 		}
 		if err := stream.Send(resp); err != nil {
@@ -409,7 +412,7 @@ func (s *Server) sendDeltas(
 	voters []*pb.NodeInfo,
 	stream pb.ProbeService_SubscribeServer,
 ) error {
-	activeCA, bundleFPs := s.caInfo(ctx)
+	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
 	nowMs := s.now().UnixMilli()
 	if len(upserts) == 0 {
 		return stream.Send(&pb.SubscribeResponse{
@@ -418,6 +421,7 @@ func (s *Server) sendDeltas(
 			Voters:                  voters,
 			ServerTimeMs:            nowMs,
 			ActiveCaFingerprint:     activeCA,
+			ActiveCaAlgorithm:       algorithm,
 			TrustBundleFingerprints: bundleFPs,
 		})
 	}
@@ -432,6 +436,7 @@ func (s *Server) sendDeltas(
 			resp.Voters = voters
 			resp.ServerTimeMs = nowMs
 			resp.ActiveCaFingerprint = activeCA
+			resp.ActiveCaAlgorithm = algorithm
 			resp.TrustBundleFingerprints = bundleFPs
 		}
 		if err := stream.Send(resp); err != nil {
@@ -442,11 +447,12 @@ func (s *Server) sendDeltas(
 }
 
 func (s *Server) tickResponse(ctx context.Context, voters []*pb.NodeInfo) *pb.SubscribeResponse {
-	activeCA, bundleFPs := s.caInfo(ctx)
+	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
 	return &pb.SubscribeResponse{
 		Voters:                  voters,
 		ServerTimeMs:            s.now().UnixMilli(),
 		ActiveCaFingerprint:     activeCA,
+		ActiveCaAlgorithm:       algorithm,
 		TrustBundleFingerprints: bundleFPs,
 	}
 }
@@ -493,21 +499,24 @@ func (s *Server) currentVoters() []*pb.NodeInfo {
 	return out
 }
 
-func (s *Server) caInfo(ctx context.Context) (active string, bundle []string) {
+func (s *Server) caInfo(ctx context.Context) (active string, algorithm pb.CAAlgorithm, bundle []string) {
 	if s.opts.Bundle == nil {
-		return "", nil
+		return "", 0, nil
 	}
 	certs, _, err := s.opts.Bundle(ctx)
 	if err != nil || len(certs) == 0 {
-		return "", nil
+		return "", 0, nil
 	}
 	active = pki.Fingerprint(certs[0])
+	if alg, err := pki.AlgorithmOf(certs[0].PublicKey); err == nil {
+		algorithm = clusterpki.AlgorithmToProto(alg)
+	}
 	bundle = make([]string, 0, len(certs))
 	for _, c := range certs {
 		bundle = append(bundle, pki.Fingerprint(c))
 	}
 	slices.Sort(bundle)
-	return active, slices.Compact(bundle)
+	return active, algorithm, slices.Compact(bundle)
 }
 
 func voterSignature(voters []*pb.NodeInfo) string {

@@ -110,7 +110,7 @@ func TestSetTrustAppearsInSessions(t *testing.T) {
 // the one pki.Fingerprint computes, so a real CA is recognised.
 func TestSetTrustKeepsCAOfProbeCertificate(t *testing.T) {
 	t.Parallel()
-	ca, err := pki.NewCA("00000000-0000-4000-8000-000000000002", time.Now())
+	ca, err := pki.NewCA("00000000-0000-4000-8000-000000000002", pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -65,6 +65,9 @@ message SubscribeResponse {
   int64 server_time_ms = 7;
   string active_ca_fingerprint = 8;
   repeated string trust_bundle_fingerprints = 9;
+  // Algorithm of the active CA, which the probe's next key has to use. Sent
+  // together with active_ca_fingerprint.
+  CAAlgorithm active_ca_algorithm = 10;
 }
 
 // ProbeMonitor is the subset of a monitor a probe needs to run its check.

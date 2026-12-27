@@ -174,6 +174,9 @@ type Incident struct {
 	AffectedNodesJSON string `json:"affected_nodes_json"`
 	Confirmed         bool   `json:"confirmed"`
 	Reevaluated       bool   `json:"reevaluated"`
+	// Restored is true if the incident was open in the backup it was restored
+	// from and was closed at the backup time (ADR 0038).
+	Restored bool `json:"restored"`
 }
 
 // StatusHistory is one record of the monitor_status_history table.

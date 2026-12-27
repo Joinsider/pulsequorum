@@ -39,7 +39,9 @@
     "ongoing": "Laufend",
     "resolved": "Behoben",
     "unconfirmed": "Unbestätigt",
-    "unconfirmedHint": "Im Degraded-Modus ohne Quorum ausgelöst und noch nicht bestätigt."
+    "unconfirmedHint": "Im Degraded-Modus ohne Quorum ausgelöst und noch nicht bestätigt.",
+    "restored": "Beim Restore geschlossen",
+    "restoredHint": "War im Backup noch offen und wurde auf den Zeitpunkt des Backups geschlossen. Das tatsächliche Ende ist unbekannt."
   },
   "list": {
     "monitor": "Monitor",

@@ -116,7 +116,7 @@ func TestProbeJoinRenewAndRemove(t *testing.T) {
 	}
 
 	probeID := uuid.NewString()
-	key, err := pki.NewKey()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +179,7 @@ func TestProbeJoinRenewAndRemove(t *testing.T) {
 	}
 
 	// RenewCertificate directly on the leader succeeds for registered probe.
-	newKey, _ := pki.NewKey()
+	newKey, _ := pki.NewKey(pki.DefaultAlgorithm)
 	newCSR, _ := pki.NewCSR(newKey)
 	renewResp, err := e.svc.RenewCertificate(peerCtxWithCert(e.ctx, leaf), &pb.RenewCertificateRequest{CsrDer: newCSR})
 	if err != nil {
@@ -199,7 +199,7 @@ func TestProbeJoinRenewAndRemove(t *testing.T) {
 	}
 
 	// Forwarded renewal from a voter certificate succeeds on the leader.
-	voterKey, _ := pki.NewKey()
+	voterKey, _ := pki.NewKey(pki.DefaultAlgorithm)
 	voterCSR, _ := pki.NewCSR(voterKey)
 	voterIssued, err := e.auth.IssueSelf(e.ctx, e.node.ID(), voterCSR)
 	if err != nil {
@@ -256,11 +256,11 @@ func (f *fakeRenewClient) RenewCertificate(_ context.Context, req *pb.RenewCerti
 }
 
 func TestProbeRenewForwardedByFollower(t *testing.T) {
-	ca, err := pki.NewCA("c1", time.Now())
+	ca, err := pki.NewCA("c1", pki.DefaultAlgorithm, time.Now())
 	if err != nil {
 		t.Fatal(err)
 	}
-	key, _ := pki.NewKey()
+	key, _ := pki.NewKey(pki.DefaultAlgorithm)
 	csr, _ := pki.NewCSR(key)
 	probeID := uuid.NewString()
 	leaf, err := ca.Issue(csr, pki.Identity{ClusterID: "c1", NodeID: probeID, Role: pki.RoleProbe, TenantID: "t1"}, time.Now())

@@ -253,8 +253,11 @@ type SubscribeResponse struct {
 	ServerTimeMs            int64       `protobuf:"varint,7,opt,name=server_time_ms,json=serverTimeMs,proto3" json:"server_time_ms,omitempty"`
 	ActiveCaFingerprint     string      `protobuf:"bytes,8,opt,name=active_ca_fingerprint,json=activeCaFingerprint,proto3" json:"active_ca_fingerprint,omitempty"`
 	TrustBundleFingerprints []string    `protobuf:"bytes,9,rep,name=trust_bundle_fingerprints,json=trustBundleFingerprints,proto3" json:"trust_bundle_fingerprints,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Algorithm of the active CA, which the probe's next key has to use. Sent
+	// together with active_ca_fingerprint.
+	ActiveCaAlgorithm CAAlgorithm `protobuf:"varint,10,opt,name=active_ca_algorithm,json=activeCaAlgorithm,proto3,enum=pulsequorum.v1.CAAlgorithm" json:"active_ca_algorithm,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SubscribeResponse) Reset() {
@@ -348,6 +351,13 @@ func (x *SubscribeResponse) GetTrustBundleFingerprints() []string {
 		return x.TrustBundleFingerprints
 	}
 	return nil
+}
+
+func (x *SubscribeResponse) GetActiveCaAlgorithm() CAAlgorithm {
+	if x != nil {
+		return x.ActiveCaAlgorithm
+	}
+	return CAAlgorithm_CA_ALGORITHM_UNSPECIFIED
 }
 
 // ProbeMonitor is the subset of a monitor a probe needs to run its check.
@@ -569,7 +579,7 @@ const file_pulsequorum_v1_probe_proto_rawDesc = "" +
 	"\x05bytes\x18\x01 \x01(\x03R\x05bytes\x12\x18\n" +
 	"\aunacked\x18\x02 \x01(\x04R\aunacked\x12*\n" +
 	"\x11oldest_unacked_ms\x18\x03 \x01(\x03R\x0foldestUnackedMs\x12#\n" +
-	"\rdropped_total\x18\x04 \x01(\x04R\fdroppedTotal\"\xcd\x03\n" +
+	"\rdropped_total\x18\x04 \x01(\x04R\fdroppedTotal\"\x9a\x04\n" +
 	"\x11SubscribeResponse\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x12#\n" +
 	"\rfull_snapshot\x18\x02 \x01(\bR\ffullSnapshot\x126\n" +
@@ -579,7 +589,9 @@ const file_pulsequorum_v1_probe_proto_rawDesc = "" +
 	"\x06voters\x18\x06 \x03(\v2\x18.pulsequorum.v1.NodeInfoR\x06voters\x12$\n" +
 	"\x0eserver_time_ms\x18\a \x01(\x03R\fserverTimeMs\x122\n" +
 	"\x15active_ca_fingerprint\x18\b \x01(\tR\x13activeCaFingerprint\x12:\n" +
-	"\x19trust_bundle_fingerprints\x18\t \x03(\tR\x17trustBundleFingerprints\"\xed\x01\n" +
+	"\x19trust_bundle_fingerprints\x18\t \x03(\tR\x17trustBundleFingerprints\x12K\n" +
+	"\x13active_ca_algorithm\x18\n" +
+	" \x01(\x0e2\x1b.pulsequorum.v1.CAAlgorithmR\x11activeCaAlgorithm\"\xed\x01\n" +
 	"\fProbeMonitor\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x12\n" +
@@ -624,25 +636,27 @@ var file_pulsequorum_v1_probe_proto_goTypes = []any{
 	nil,                              // 6: pulsequorum.v1.SubscribeRequest.LabelsEntry
 	(*StreamPosition)(nil),           // 7: pulsequorum.v1.StreamPosition
 	(*NodeInfo)(nil),                 // 8: pulsequorum.v1.NodeInfo
-	(*Heartbeat)(nil),                // 9: pulsequorum.v1.Heartbeat
+	(CAAlgorithm)(0),                 // 9: pulsequorum.v1.CAAlgorithm
+	(*Heartbeat)(nil),                // 10: pulsequorum.v1.Heartbeat
 }
 var file_pulsequorum_v1_probe_proto_depIdxs = []int32{
-	6, // 0: pulsequorum.v1.SubscribeRequest.labels:type_name -> pulsequorum.v1.SubscribeRequest.LabelsEntry
-	1, // 1: pulsequorum.v1.SubscribeRequest.buffer:type_name -> pulsequorum.v1.ProbeBufferStatus
-	3, // 2: pulsequorum.v1.SubscribeResponse.upserts:type_name -> pulsequorum.v1.ProbeMonitor
-	7, // 3: pulsequorum.v1.SubscribeResponse.stream_position:type_name -> pulsequorum.v1.StreamPosition
-	8, // 4: pulsequorum.v1.SubscribeResponse.voters:type_name -> pulsequorum.v1.NodeInfo
-	9, // 5: pulsequorum.v1.UploadHeartbeatsRequest.heartbeats:type_name -> pulsequorum.v1.Heartbeat
-	7, // 6: pulsequorum.v1.UploadHeartbeatsResponse.persisted:type_name -> pulsequorum.v1.StreamPosition
-	0, // 7: pulsequorum.v1.ProbeService.Subscribe:input_type -> pulsequorum.v1.SubscribeRequest
-	4, // 8: pulsequorum.v1.ProbeService.UploadHeartbeats:input_type -> pulsequorum.v1.UploadHeartbeatsRequest
-	2, // 9: pulsequorum.v1.ProbeService.Subscribe:output_type -> pulsequorum.v1.SubscribeResponse
-	5, // 10: pulsequorum.v1.ProbeService.UploadHeartbeats:output_type -> pulsequorum.v1.UploadHeartbeatsResponse
-	9, // [9:11] is the sub-list for method output_type
-	7, // [7:9] is the sub-list for method input_type
-	7, // [7:7] is the sub-list for extension type_name
-	7, // [7:7] is the sub-list for extension extendee
-	0, // [0:7] is the sub-list for field type_name
+	6,  // 0: pulsequorum.v1.SubscribeRequest.labels:type_name -> pulsequorum.v1.SubscribeRequest.LabelsEntry
+	1,  // 1: pulsequorum.v1.SubscribeRequest.buffer:type_name -> pulsequorum.v1.ProbeBufferStatus
+	3,  // 2: pulsequorum.v1.SubscribeResponse.upserts:type_name -> pulsequorum.v1.ProbeMonitor
+	7,  // 3: pulsequorum.v1.SubscribeResponse.stream_position:type_name -> pulsequorum.v1.StreamPosition
+	8,  // 4: pulsequorum.v1.SubscribeResponse.voters:type_name -> pulsequorum.v1.NodeInfo
+	9,  // 5: pulsequorum.v1.SubscribeResponse.active_ca_algorithm:type_name -> pulsequorum.v1.CAAlgorithm
+	10, // 6: pulsequorum.v1.UploadHeartbeatsRequest.heartbeats:type_name -> pulsequorum.v1.Heartbeat
+	7,  // 7: pulsequorum.v1.UploadHeartbeatsResponse.persisted:type_name -> pulsequorum.v1.StreamPosition
+	0,  // 8: pulsequorum.v1.ProbeService.Subscribe:input_type -> pulsequorum.v1.SubscribeRequest
+	4,  // 9: pulsequorum.v1.ProbeService.UploadHeartbeats:input_type -> pulsequorum.v1.UploadHeartbeatsRequest
+	2,  // 10: pulsequorum.v1.ProbeService.Subscribe:output_type -> pulsequorum.v1.SubscribeResponse
+	5,  // 11: pulsequorum.v1.ProbeService.UploadHeartbeats:output_type -> pulsequorum.v1.UploadHeartbeatsResponse
+	10, // [10:12] is the sub-list for method output_type
+	8,  // [8:10] is the sub-list for method input_type
+	8,  // [8:8] is the sub-list for extension type_name
+	8,  // [8:8] is the sub-list for extension extendee
+	0,  // [0:8] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_probe_proto_init() }

@@ -65,10 +65,18 @@ type consensusNode struct {
 	downEvents      atomic.Int32
 	upEvents        atomic.Int32
 	incidentsOpened atomic.Int32
+
+	// reported holds the IDs of the voters whose heartbeats this voter has stored.
+	reported sync.Map
 }
 
-// observeStored hands stored heartbeats to the aggregator once it exists.
+// observeStored records the reporters of the stored heartbeats and hands them
+// to the aggregator once it exists. The record is taken first, so waitReports
+// also sees heartbeats that arrive before the aggregator is started.
 func (cn *consensusNode) observeStored(hbs []store.Heartbeat) {
+	for _, hb := range hbs {
+		cn.reported.Store(hb.NodeID, struct{}{})
+	}
 	if a := cn.agg.Load(); a != nil {
 		a.Observe(hbs)
 	}
@@ -166,6 +174,12 @@ func (c *consensusCluster) start(seeds []string, token string) *consensusNode {
 // setup creates the monitor (all voters responsible, majority, no retries) and
 // starts the aggregator and the feed of every voter. statuses holds the
 // reported status per voter, in the order of c.nodes.
+//
+// The voters first report UP, and the scenario status is set only after the
+// monitor is UP on every voter and the counters are reset. Otherwise a replication
+// push from a voter that has just joined may still be in dial backoff (seen:
+// 2.3 s). The leader would then decide the first rounds on its own DOWN report
+// alone, and one of one reporting node is DOWN.
 func (c *consensusCluster) setup(statuses ...store.CheckStatus) {
 	c.t.Helper()
 	doc := cluster.MonitorDocument{Name: consensusMonitorID, Type: "http", IntervalSeconds: 1, TimeoutSeconds: 1,
@@ -177,8 +191,8 @@ func (c *consensusCluster) setup(statuses ...store.CheckStatus) {
 	if _, err := c.nodes[0].host.Node.Apply(c.ctx, cmd); err != nil {
 		c.t.Fatal(err)
 	}
-	for i, cn := range c.nodes {
-		cn.status.Store(statusWord(statuses[i]))
+	for _, cn := range c.nodes {
+		cn.status.Store(statusWord(store.CheckUp))
 		c.startAggregator(cn)
 	}
 	for _, cn := range c.nodes {
@@ -191,6 +205,32 @@ func (c *consensusCluster) setup(statuses ...store.CheckStatus) {
 			c.t.Fatal(err)
 		}
 		cn.agg.Load().Sync([]store.Monitor{m})
+	}
+	c.waitReports(30 * time.Second)
+	c.waitStatus(store.StatusUp, 15*time.Second)
+	for _, cn := range c.nodes {
+		cn.resetCounters()
+	}
+	for i, cn := range c.nodes {
+		cn.status.Store(statusWord(statuses[i]))
+	}
+}
+
+// waitReports waits until every live voter has stored a heartbeat of every live
+// voter. Until then the replication push of a voter that has just joined may
+// still be in dial backoff (seen: 2.3 s). The leader would decide the first
+// rounds on its own DOWN report alone, since the majority counts only the
+// reporting nodes. Once the reports are stored, the streams are open.
+func (c *consensusCluster) waitReports(timeout time.Duration) {
+	c.t.Helper()
+	live := c.live()
+	for _, cn := range live {
+		for _, src := range live {
+			eventually(c.t, fmt.Sprintf("heartbeats of %s stored on %s", src.id, cn.id), timeout, func() bool {
+				_, ok := cn.reported.Load(src.id)
+				return ok
+			})
+		}
 	}
 }
 
@@ -363,10 +403,10 @@ func TestConsensusAcrossVoters(t *testing.T) {
 	})
 
 	t.Run("all DOWN is one DOWN change with one incident", func(t *testing.T) {
-		c.report(store.CheckDown)
 		for _, cn := range c.live() {
 			cn.resetCounters()
 		}
+		c.report(store.CheckDown)
 		c.waitStatus(store.StatusDown, 15*time.Second)
 		time.Sleep(consensusSettle)
 		c.waitStatus(store.StatusDown, 0)
@@ -399,10 +439,10 @@ func TestConsensusAcrossVoters(t *testing.T) {
 
 	t.Run("leader stops while DOWN, the others report UP: one UP change", func(t *testing.T) {
 		old := c.leader()
-		c.report(store.CheckUp)
 		for _, cn := range c.live() {
 			cn.resetCounters()
 		}
+		c.report(store.CheckUp)
 		c.stop(old)
 		if len(c.live()) != 2 {
 			t.Fatalf("live voters = %d, want 2", len(c.live()))

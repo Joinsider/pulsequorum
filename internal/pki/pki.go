@@ -2,7 +2,7 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 // Package pki implements the cluster's own certificate authority (ADR 0006,
-// FA-PKI-01..04): an ECDSA P-256 CA created at bootstrap, node certificates
+// FA-PKI-01..04): an ML-DSA-65 or ECDSA P-256 CA (ADR 0048), node certificates
 // issued from CSRs, peer verification against the CA bundle and the
 // revocation list, and one-time join tokens that pin the CA fingerprint.
 //
@@ -12,9 +12,7 @@
 package pki
 
 import (
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
+	"crypto"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -146,15 +144,15 @@ func SerialString(cert *x509.Certificate) string { return cert.SerialNumber.Text
 // CA is the cluster certificate authority.
 type CA struct {
 	Cert *x509.Certificate
-	Key  *ecdsa.PrivateKey
+	Key  crypto.Signer
 }
 
-// NewCA creates the CA of a new cluster.
-func NewCA(clusterID string, now time.Time) (*CA, error) {
+// NewCA creates a CA with a new key of the given algorithm.
+func NewCA(clusterID string, alg Algorithm, now time.Time) (*CA, error) {
 	if !validName(clusterID) {
 		return nil, errors.New("new CA: invalid cluster ID")
 	}
-	key, err := NewKey()
+	key, err := NewKey(alg)
 	if err != nil {
 		return nil, err
 	}
@@ -173,7 +171,7 @@ func NewCA(clusterID string, now time.Time) (*CA, error) {
 		MaxPathLenZero:        true,
 		URIs:                  []*url.URL{{Scheme: uriScheme, Host: clusterID, Path: "/ca"}},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
 		return nil, fmt.Errorf("new CA: %w", err)
 	}
@@ -194,9 +192,12 @@ func ParseCA(certDER, keyDER []byte) (*CA, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse CA key: %w", err)
 	}
-	key, ok := k.(*ecdsa.PrivateKey)
-	if !ok || !cert.IsCA || !key.PublicKey.Equal(cert.PublicKey) {
+	key, ok := k.(crypto.Signer)
+	if !ok || !cert.IsCA || !SamePublicKey(key.Public(), cert.PublicKey) {
 		return nil, errors.New("CA key does not match the CA certificate")
+	}
+	if _, err := AlgorithmOf(cert.PublicKey); err != nil {
+		return nil, fmt.Errorf("parse CA key: %w", err)
 	}
 	return &CA{Cert: cert, Key: key}, nil
 }
@@ -224,7 +225,7 @@ func (ca *CA) Issue(csrDER []byte, id Identity, now time.Time) (*x509.Certificat
 	if err := csr.CheckSignature(); err != nil {
 		return nil, fmt.Errorf("issue: CSR signature: %w", err)
 	}
-	if err := checkLeafKey(csr.PublicKey); err != nil {
+	if err := ca.CheckLeafKey(csr.PublicKey); err != nil {
 		return nil, fmt.Errorf("issue: %w", err)
 	}
 	serial, err := newSerial()
@@ -251,32 +252,14 @@ func (ca *CA) Issue(csrDER []byte, id Identity, now time.Time) (*x509.Certificat
 	return x509.ParseCertificate(der)
 }
 
-// checkLeafKey accepts the key types nodes generate.
-func checkLeafKey(pub any) error {
-	switch k := pub.(type) {
-	case *ecdsa.PublicKey:
-		if k.Curve != elliptic.P256() {
-			return errors.New("ECDSA keys must use P-256")
-		}
-		return nil
-	case ed25519.PublicKey:
-		return nil
-	}
-	return fmt.Errorf("unsupported key type %T", pub)
-}
-
-// NewKey creates a node or CA key (ECDSA P-256).
-func NewKey() (*ecdsa.PrivateKey, error) {
-	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, fmt.Errorf("generate key: %w", err)
-	}
-	return k, nil
-}
+// CheckLeafKey accepts only keys of the CA's own algorithm (ADR 0048, 2): a
+// weaker leaf would leave the node's identity open to the attack the CA was
+// chosen against.
+func (ca *CA) CheckLeafKey(pub crypto.PublicKey) error { return CheckLeafKey(ca.Cert, pub) }
 
 // NewCSR creates a certificate signing request for key. The private key
 // never leaves the node.
-func NewCSR(key *ecdsa.PrivateKey) ([]byte, error) {
+func NewCSR(key crypto.Signer) ([]byte, error) {
 	der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
 	if err != nil {
 		return nil, fmt.Errorf("create CSR: %w", err)

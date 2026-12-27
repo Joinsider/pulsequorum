@@ -333,7 +333,7 @@ func TestCAAddRejects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p256, err := pki.NewKey()
+	p256, err := pki.NewKey(pki.ECDSAP256)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,11 +341,11 @@ func TestCAAddRejects(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	notCA := makeCert(t, caTemplate(false, false), &p256.PublicKey, nil, p256)
-	noPathZero := makeCert(t, caTemplate(true, false), &p256.PublicKey, nil, p256)
+	notCA := makeCert(t, caTemplate(false, false), p256.Public(), nil, p256)
+	noPathZero := makeCert(t, caTemplate(true, false), p256.Public(), nil, p256)
 	p384CA := makeCert(t, caTemplate(true, true), &p384.PublicKey, nil, p384)
 	// Signed by the active CA: the certificate is not self-signed.
-	foreign := makeCert(t, caTemplate(true, true), &p256.PublicKey, f.ca1.Cert, f.ca1.Key)
+	foreign := makeCert(t, caTemplate(true, true), p256.Public(), f.ca1.Cert, f.ca1.Key)
 
 	addDoc := func(fp string, certDER []byte, keyEnc string) *pb.Command {
 		return NewAddClusterCA("add-bad", cliActor, AddClusterCADocument{Fingerprint: fp, CertDER: certDER, KeyEnc: keyEnc})

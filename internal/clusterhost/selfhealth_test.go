@@ -173,6 +173,8 @@ func TestSelfHealExcludesDeviatingVoter(t *testing.T) {
 
 	waitMonitor(ctx, t, nodes, selfhealMajority, store.StatusUp, 20*time.Second)
 	waitMonitor(ctx, t, nodes, selfhealAny, store.StatusUp, 20*time.Second)
+	// The replication streams must be open before the fault: see waitReports.
+	c.waitReports(30 * time.Second)
 
 	// Fault: one follower reports DOWN for all monitors, the others UP.
 	leader := c.leader()
@@ -183,11 +185,11 @@ func TestSelfHealExcludesDeviatingVoter(t *testing.T) {
 			break
 		}
 	}
-	for _, id := range []string{selfhealMajority, selfhealAny} {
-		faulty.status[id].Store(int32(store.CheckDown))
-	}
 	for _, cn := range c.nodes {
 		cn.resetCounters()
+	}
+	for _, id := range []string{selfhealMajority, selfhealAny} {
+		faulty.status[id].Store(int32(store.CheckDown))
 	}
 
 	// Without exclusion the policy "any" monitor goes DOWN; then the leader

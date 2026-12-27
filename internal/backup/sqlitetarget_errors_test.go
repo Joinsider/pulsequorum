@@ -228,6 +228,17 @@ func TestSQLiteTargetFinishSetsMarkers(t *testing.T) {
 		StartedMs: 500, Cause: "timeout", ErrorClass: "connect", AffectedNodesJSON: "[]"}); err != nil {
 		t.Fatal(err)
 	}
+	// Closed in the backup before the cutoff: keeps its end and its flag.
+	if err := tgt.Put(ctx, TypeIncident, Incident{TenantID: "t-a", ID: "closed", MonitorID: "m-1",
+		StartedMs: 100, ResolvedMs: 300, Cause: "timeout", ErrorClass: "connect", AffectedNodesJSON: "[]"}); err != nil {
+		t.Fatal(err)
+	}
+	// Closed in the backup and already flagged as restored: stays flagged.
+	if err := tgt.Put(ctx, TypeIncident, Incident{TenantID: "t-a", ID: "closed-restored", MonitorID: "m-2",
+		StartedMs: 100, ResolvedMs: 400, Cause: "timeout", ErrorClass: "connect", AffectedNodesJSON: "[]",
+		Restored: true}); err != nil {
+		t.Fatal(err)
+	}
 	h := Header{BackupID: "b-42", Scope: Scope{Metrics: true, CutoffMs: cutoff}}
 	if err := tgt.Finish(ctx, h); err != nil {
 		t.Fatalf("Finish: %v", err)
@@ -249,6 +260,22 @@ func TestSQLiteTargetFinishSetsMarkers(t *testing.T) {
 	}
 	if got := resolved("open-early"); got != cutoff {
 		t.Errorf("incident open at the cutoff resolved at %d, want the cutoff %d", got, cutoff)
+	}
+	restoredFlag := func(id string) int64 {
+		t.Helper()
+		var v int64
+		if err := db.QueryRowContext(ctx, `SELECT restored FROM incidents WHERE id = ?`, id).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for id, want := range map[string]int64{"open-late": 1, "open-early": 1, "closed": 0, "closed-restored": 1} {
+		if got := restoredFlag(id); got != want {
+			t.Errorf("incident %s restored = %d, want %d", id, got, want)
+		}
+	}
+	if got := resolved("closed"); got != 300 {
+		t.Errorf("closed incident resolved at %d, want its own end 300", got)
 	}
 	var restored, withMetrics string
 	if err := db.QueryRowContext(ctx, `SELECT CAST(value AS TEXT) FROM fsm_meta WHERE key = ?`,

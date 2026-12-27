@@ -23,7 +23,7 @@ Dieses Runbook beschreibt, wie der Zustand eines Clusters verschlüsselt exporti
 
 **Verschlüsselung:** Es gibt zwei Arten von Empfängern.
 
-- **age-Public-Keys** (`age1…`, X25519, oder hybrid mit Post-Quantum-Anteil `age1pq1…`). Empfohlen. Der Cluster kann solche Backups erzeugen, aber nicht lesen. Bis zu 16 Empfänger je Backup.
+- **age-Public-Keys.** Empfohlen, und zwar hybride Schlüssel mit Post-Quantum-Anteil (`age1pq1…`). Klassische X25519-Schlüssel (`age1…`) gehen weiterhin. Der Cluster kann solche Backups erzeugen, aber nicht lesen. Bis zu 16 Empfänger je Backup.
 - **Passphrase** (scrypt). Nur in der CLI, nie über HTTP. Mindestens 16 Zeichen. Beim Entschlüsseln ist der scrypt-Work-Factor auf 20 begrenzt.
 
 ## 2. Schlüssel vorbereiten
@@ -31,13 +31,16 @@ Dieses Runbook beschreibt, wie der Zustand eines Clusters verschlüsselt exporti
 Die Schlüssel erzeugt man außerhalb des Clusters mit dem Werkzeug `age-keygen` aus dem Projekt [age](https://age-encryption.org) (nicht Teil von Pulsequorum):
 
 ```bash
-age-keygen -o pq-backup-identity.txt          # X25519, Datei enthält den privaten Schlüssel
-age-keygen -pq -o pq-backup-identity-pq.txt   # hybrid, Post-Quantum
-age-keygen -y pq-backup-identity.txt          # gibt den Public-Key (age1…) zur Identität aus
+age-keygen -pq -o pq-backup-identity.txt   # hybrid, Post-Quantum; Datei enthält den privaten Schlüssel
+age-keygen -y pq-backup-identity.txt       # gibt den Public-Key (age1pq1…) zur Identität aus
 ```
 
-- Der **Public-Key** (`age1…`) geht an den Cluster, beim Export mit `--recipient` oder in die Datei für `--recipients-file` (eine Zeile je Schlüssel, `#` leitet einen Kommentar ein).
-- Die **Identitätsdatei** (`AGE-SECRET-KEY-…`) gehört offline, z. B. in einen Passwortmanager oder Tresor, **nicht** auf denselben Host und in dasselbe Volume wie `DATA_DIR`. Wer sie verliert, kann das Backup nicht mehr öffnen. Das ist beabsichtigt.
+- **Warum hybrid:** Eine Backup-Datei lässt sich heute kopieren und später mit einem Quantencomputer entschlüsseln. Der hybride Schlüssel bleibt sicher, solange eines der beiden Verfahren hält (ADR 0048).
+- **Voraussetzung:** age ab Version 1.3. Kennt `age-keygen` die Option `-pq` nicht, erst age aktualisieren. Ohne `-pq` entsteht ein klassischer X25519-Schlüssel (`age1…`).
+- **Nicht mischen:** Alle Empfänger eines Backups müssen vom selben Typ sein. Hybride und klassische Schlüssel zusammen werden abgelehnt, weil der klassische den Schutz aufheben würde. Beim Wechsel alle Empfänger zusammen ersetzen. Die alten Identitäten aufheben, solange es Backups gibt, die nur sie öffnen.
+
+- Der **Public-Key** (`age1pq1…`) geht an den Cluster, beim Export mit `--recipient` oder in die Datei für `--recipients-file` (eine Zeile je Schlüssel, `#` leitet einen Kommentar ein).
+- Die **Identitätsdatei** (`AGE-SECRET-KEY-PQ-…`, klassisch `AGE-SECRET-KEY-…`) gehört offline, z. B. in einen Passwortmanager oder Tresor, **nicht** auf denselben Host und in dasselbe Volume wie `DATA_DIR`. Wer sie verliert, kann das Backup nicht mehr öffnen. Das ist beabsichtigt.
 - Empfehlung: zwei Schlüssel an getrennten Orten. Jede der Identitäten öffnet die Datei; beide Public-Keys als Empfänger angeben.
 - Für Skripte und Automatisierung ist eine Passphrase schlechter geeignet; sie liegt dann in einer Datei auf dem Host. Wenn eine Passphrase, dann mit `--passphrase-file` aus einer geschützten Datei.
 
@@ -73,7 +76,7 @@ Dasselbe über die API: `POST /api/v1/admin/backups` mit JSON:
 |--------|-----------|---------|
 | 401 | Keine Anmeldung | Neu anmelden. |
 | 403 | API-Token oder keine Plattform-Administrator-Rolle | Mit Admin-Sitzung exportieren. |
-| 422 | Ungültige Empfänger (kein `age1…`, mehr als 16), `metricsSince` ohne `includeMetrics` oder ungültige Dauer | Feldfehler in der Antwort prüfen. |
+| 422 | Ungültige Empfänger (kein `age1…`, hybride und klassische gemischt, mehr als 16), `metricsSince` ohne `includeMetrics` oder ungültige Dauer | Feldfehler in der Antwort prüfen. |
 | 429 | Auf diesem Node läuft bereits ein Export; `Retry-After: 30` | Warten und wiederholen. |
 | 503 | Node ist noch nicht mit dem Leader synchron; `Retry-After: 5` | Wiederholen. Bleibt es, Quorum und Netz prüfen ([cluster.md](cluster.md)). |
 
@@ -159,7 +162,7 @@ Der Server:
 5. schreibt den Audit-Eintrag `backup.restore`,
 6. importiert auf dem Leader die Messdaten, falls das Backup welche enthält (Abschnitt 6).
 
-Offene Incidents werden auf den Stichtag `cutoff_ms` des Backups geschlossen. Monitore starten in `pending`. Die CLI endet mit `restored backup <id> from …` und den nächsten Schritten.
+Offene Incidents werden auf den Stichtag `cutoff_ms` des Backups geschlossen und in der Oberfläche als „Beim Restore geschlossen“ gekennzeichnet (API-Feld `restored`), denn ihr tatsächliches Ende ist unbekannt. Monitore starten in `pending`. Die CLI endet mit `restored backup <id> from …` und den nächsten Schritten.
 
 **4. Prüfen.** Anmelden als Administrator (die Passwörter stammen aus dem Backup), dann in der Node-Liste (`GET /api/v1/admin/nodes`) prüfen, dass nur dieser Node Mitglied ist. Stichproben: Mandanten, Monitore, Kanäle, Audit-Log.
 

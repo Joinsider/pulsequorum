@@ -164,4 +164,12 @@ describe('IncidentsListPage', () => {
     );
     expect(text(fixture)).toContain('incidents.chip.unconfirmed');
   });
+
+  it('marks restored incidents only when the flag is set', () => {
+    const { fixture } = setup(() =>
+      of({ items: [incident('a', { restored: true }), incident('b')], nextCursor: null }),
+    );
+    expect(text(fixture)).toContain('incidents.chip.restored');
+    expect(text(fixture).split('incidents.chip.restored').length).toBe(2);
+  });
 });
