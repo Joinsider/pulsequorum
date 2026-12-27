@@ -91,21 +91,7 @@ func runResetPassword(ctx context.Context, cfg config.Config, args []string, env
 		return fmt.Errorf("read user: %w", err)
 	}
 
-	password, err := readNewPassword(env, *passwordFile)
-	if err != nil {
-		return err
-	}
-	if err := auth.CheckPassword(password); err != nil {
-		return err
-	}
-	hash, err := auth.HashPassword(password)
-	if err != nil {
-		return err
-	}
-	cmd, err := cluster.NewPutUser(uuid.NewString(), u.TenantID, u.ID, cluster.UserDocument{
-		Username: u.Username, DisplayName: u.DisplayName, PasswordHash: hash, Role: u.Role,
-		Disabled: u.Disabled && !*enable,
-	}, u.Revision)
+	cmd, err := newPasswordCommand(env, *passwordFile, u, *enable)
 	if err != nil {
 		return err
 	}
@@ -118,15 +104,38 @@ func runResetPassword(ctx context.Context, cfg config.Config, args []string, env
 	if err := applyOnLeader(ctx, findLocalNode(ctx, cfg, id, sec), cmd); err != nil {
 		return err
 	}
-	_, _ = fmt.Fprintf(env.Stdout, "Password of %q reset; all sessions of the user ended.\n", u.Username)
-	if u.Disabled {
-		if *enable {
-			_, _ = fmt.Fprintln(env.Stdout, "The user is enabled again.")
-		} else {
-			_, _ = fmt.Fprintln(env.Stdout, "The user is still disabled; use --enable to enable it.")
-		}
-	}
+	printPasswordReset(env.Stdout, u, *enable)
 	return nil
+}
+
+// newPasswordCommand reads and checks the new password and returns the command
+// that stores its hash; everything else of the user stays as it is.
+func newPasswordCommand(env Env, passwordFile string, u store.User, enable bool) (*pb.Command, error) {
+	password, err := readNewPassword(env, passwordFile)
+	if err != nil {
+		return nil, err
+	}
+	if err := auth.CheckPassword(password); err != nil {
+		return nil, err
+	}
+	hash, err := auth.HashPassword(password)
+	if err != nil {
+		return nil, err
+	}
+	return cluster.NewPutUser(uuid.NewString(), u.TenantID, u.ID, cluster.UserDocument{
+		Username: u.Username, DisplayName: u.DisplayName, PasswordHash: hash, Role: u.Role,
+		Disabled: u.Disabled && !enable,
+	}, u.Revision)
+}
+
+func printPasswordReset(out io.Writer, u store.User, enabled bool) {
+	_, _ = fmt.Fprintf(out, "Password of %q reset; all sessions of the user ended.\n", u.Username)
+	switch {
+	case u.Disabled && enabled:
+		_, _ = fmt.Fprintln(out, "The user is enabled again.")
+	case u.Disabled:
+		_, _ = fmt.Fprintln(out, "The user is still disabled; use --enable to enable it.")
+	}
 }
 
 // readNewPassword reads the new password from file, or from stdin: twice

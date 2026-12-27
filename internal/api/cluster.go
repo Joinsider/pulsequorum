@@ -185,29 +185,14 @@ func (h *Handlers) ListClusterNodes(ctx context.Context, _ gen.ListClusterNodesR
 	if err != nil {
 		return nil, err
 	}
-	var offsets map[string]int64
-	if h.deps.ClockOffsets != nil {
-		offsets = h.deps.ClockOffsets()
-	}
-	var ssrf map[string]bool
-	if h.deps.SSRFProtectionByNode != nil {
-		ssrf = h.deps.SSRFProtectionByNode()
-	}
-	var metricsPending map[string]bool
-	if h.deps.MetricsImportPendingByNode != nil {
-		metricsPending = h.deps.MetricsImportPendingByNode()
-	}
-	var probeSessions map[string]ProbeSessionView
-	if h.deps.ProbeSessions != nil {
-		probeSessions = h.deps.ProbeSessions()
-	}
+	probeSessions := callOptional(h.deps.ProbeSessions)
 	view := clusterNodeView{
 		leaderID:       leaderID,
 		self:           self,
 		registered:     registeredNodesByID(registry),
-		offsets:        offsets,
-		ssrf:           ssrf,
-		metricsPending: metricsPending,
+		offsets:        callOptional(h.deps.ClockOffsets),
+		ssrf:           callOptional(h.deps.SSRFProtectionByNode),
+		metricsPending: callOptional(h.deps.MetricsImportPendingByNode),
 		peers:          peers,
 		now:            h.deps.Now(),
 	}
@@ -241,6 +226,14 @@ func (h *Handlers) ListClusterNodes(ctx context.Context, _ gen.ListClusterNodesR
 		Nodes: nodes, LeaderId: leaderID, Warnings: warnings,
 		CommandLevel: &level, UpgradePending: &upgradePending,
 	}, nil
+}
+
+// callOptional calls an optional dependency; without it the map is nil.
+func callOptional[V any](f func() map[string]V) map[string]V {
+	if f == nil {
+		return nil
+	}
+	return f()
 }
 
 type clusterNodeView struct {
