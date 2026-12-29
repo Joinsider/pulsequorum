@@ -99,6 +99,11 @@ func (t *stateTx) DeleteAPIToken(ctx context.Context, tenantID, id string) error
 	return nil
 }
 
+// DeleteTenantAPITokens removes all API tokens of tenantID.
+func (t *stateTx) DeleteTenantAPITokens(ctx context.Context, tenantID string) error {
+	return mapErr(t.q.DeleteTenantAPITokens(ctx, tenantID))
+}
+
 // PruneAPITokens deletes the API tokens that expired before beforeMs.
 func (t *stateTx) PruneAPITokens(ctx context.Context, beforeMs int64) error {
 	return mapErr(t.q.PruneAPITokens(ctx, beforeMs))

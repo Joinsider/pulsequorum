@@ -170,6 +170,26 @@ func (t *stateTx) DeleteUser(ctx context.Context, tenantID, id string) error {
 	return nil
 }
 
+func (t *stateTx) DeleteUserAtRevision(ctx context.Context, tenantID, id string, expectedRevision uint64) error {
+	expected, err := toInt64(expectedRevision)
+	if err != nil {
+		return err
+	}
+	n, err := t.q.DeleteUserAtRevision(ctx, statedb.DeleteUserAtRevisionParams{
+		TenantID: tenantID, ID: id, Revision: expected,
+	})
+	if err != nil {
+		return mapErr(err)
+	}
+	if n == 0 {
+		if _, err := t.q.UserRevision(ctx, statedb.UserRevisionParams{TenantID: tenantID, ID: id}); err != nil {
+			return mapErr(err)
+		}
+		return fmt.Errorf("user %s: revision is not %d: %w", id, expectedRevision, store.ErrConflict)
+	}
+	return nil
+}
+
 func (t *stateTx) SetLastLogin(ctx context.Context, tenantID, userID string, ms int64) error {
 	n, err := t.q.SetUserLastLogin(ctx, statedb.SetUserLastLoginParams{LastLoginMs: ms, TenantID: tenantID, ID: userID})
 	if err != nil {

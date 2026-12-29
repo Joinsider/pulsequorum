@@ -56,6 +56,11 @@ const pushCommandLevel = 14
 // status_pages is left out of the fingerprint.
 const statusPageCommandLevel = 16
 
+// hardeningCommandLevel is the command level of ADR 0049. Below it the new
+// security-hardening columns and status_page_slug_tombstones are left out of
+// the fingerprint so rolling updates do not diverge.
+const hardeningCommandLevel = 17
+
 const orderByTenantID = "tenant_id, id"
 
 // fingerprintTables lists the replicated tables with a total order. fsm_meta
@@ -97,6 +102,7 @@ var fingerprintTables = []struct {
 	{"issued_certs", "serial", caRotationCommandLevel},
 	{"push_monitors", "tenant_id, monitor_id", pushCommandLevel},
 	{"status_pages", orderByTenantID, statusPageCommandLevel},
+	{"status_page_slug_tombstones", "slug", hardeningCommandLevel},
 }
 
 // AppliedIndex returns the last applied Raft index stored in state.db.
@@ -316,6 +322,14 @@ func fingerprint(ctx context.Context, tx *sql.Tx) (string, error) {
 			// restore writes it, and it ships in the release of level 14 together
 			// with the push monitors. Voters of older releases lack the column.
 			skip = map[string]bool{"restored": true}
+		case t.name == "join_tokens" && level < hardeningCommandLevel:
+			skip = map[string]bool{"created_by_user_id": true}
+		case t.name == "revoked_nodes" && level < hardeningCommandLevel:
+			skip = map[string]bool{"not_after_ms": true, "role": true}
+		case t.name == "issued_certs" && level < hardeningCommandLevel:
+			skip = map[string]bool{"cert_fingerprint": true}
+		case t.name == "notification_channels" && level < hardeningCommandLevel:
+			skip = map[string]bool{"webhook_secrets_json": true}
 		}
 		if err := hashTable(ctx, tx, h, t.name, t.orderBy, skip); err != nil {
 			return "", fmt.Errorf("fingerprint %s: %w", t.name, err)

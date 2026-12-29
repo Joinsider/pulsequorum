@@ -38,24 +38,25 @@ const maxLineBytes = 16 << 20
 
 // Record types. Their order in a file is fixed by TypeOrder.
 const (
-	TypeSecretKey           = "secret_key"
-	TypePlan                = "plan"
-	TypeTenant              = "tenant"
-	TypeDeletedTenant       = "deleted_tenant"
-	TypeUser                = "user"
-	TypeNotificationChannel = "notification_channel"
-	TypeMonitor             = "monitor"
-	TypePushMonitor         = "push_monitor"
-	TypeStatusPage          = "status_page"
-	TypeMonitorChannel      = "monitor_channel"
-	TypeMaintenanceWindow   = "maintenance_window"
-	TypeAPIToken            = "api_token"
-	TypeIncident            = "incident"
-	TypeStatusHistory       = "status_history"
-	TypeAudit               = "audit"
-	TypeSeries              = "series"
-	TypeUptimeRollup        = "uptime_rollup"
-	TypeLatencyMinute       = "latency_minute"
+	TypeSecretKey               = "secret_key"
+	TypePlan                    = "plan"
+	TypeTenant                  = "tenant"
+	TypeDeletedTenant           = "deleted_tenant"
+	TypeUser                    = "user"
+	TypeNotificationChannel     = "notification_channel"
+	TypeMonitor                 = "monitor"
+	TypePushMonitor             = "push_monitor"
+	TypeStatusPage              = "status_page"
+	TypeStatusPageSlugTombstone = "status_page_slug_tombstone"
+	TypeMonitorChannel          = "monitor_channel"
+	TypeMaintenanceWindow       = "maintenance_window"
+	TypeAPIToken                = "api_token"
+	TypeIncident                = "incident"
+	TypeStatusHistory           = "status_history"
+	TypeAudit                   = "audit"
+	TypeSeries                  = "series"
+	TypeUptimeRollup            = "uptime_rollup"
+	TypeLatencyMinute           = "latency_minute"
 )
 
 // typeTrailer is the record type of the closing line.
@@ -72,6 +73,7 @@ var TypeOrder = []string{
 	TypeMonitor,
 	TypePushMonitor,
 	TypeStatusPage,
+	TypeStatusPageSlugTombstone,
 	TypeMonitorChannel,
 	TypeMaintenanceWindow,
 	TypeAPIToken,
@@ -85,24 +87,25 @@ var TypeOrder = []string{
 
 // TypeVersions gives the current version of each record type.
 var TypeVersions = map[string]int{
-	TypeSecretKey:           1,
-	TypePlan:                1,
-	TypeTenant:              1,
-	TypeDeletedTenant:       1,
-	TypeUser:                1,
-	TypeNotificationChannel: 1,
-	TypeMonitor:             1,
-	TypePushMonitor:         1,
-	TypeStatusPage:          1,
-	TypeMonitorChannel:      1,
-	TypeMaintenanceWindow:   1,
-	TypeAPIToken:            1,
-	TypeIncident:            1,
-	TypeStatusHistory:       1,
-	TypeAudit:               1,
-	TypeSeries:              1,
-	TypeUptimeRollup:        1,
-	TypeLatencyMinute:       1,
+	TypeSecretKey:               1,
+	TypePlan:                    1,
+	TypeTenant:                  1,
+	TypeDeletedTenant:           1,
+	TypeUser:                    1,
+	TypeNotificationChannel:     1,
+	TypeMonitor:                 1,
+	TypePushMonitor:             1,
+	TypeStatusPage:              1,
+	TypeStatusPageSlugTombstone: 1,
+	TypeMonitorChannel:          1,
+	TypeMaintenanceWindow:       1,
+	TypeAPIToken:                1,
+	TypeIncident:                1,
+	TypeStatusHistory:           1,
+	TypeAudit:                   1,
+	TypeSeries:                  1,
+	TypeUptimeRollup:            1,
+	TypeLatencyMinute:           1,
 }
 
 // Sentinel errors. Reader and Writer wrap them with %w.

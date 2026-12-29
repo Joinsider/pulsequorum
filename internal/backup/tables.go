@@ -31,21 +31,22 @@ const (
 // StateTables maps every table of state.db to its handling. The guard test
 // fails for any table that is missing here.
 var StateTables = map[string]Handling{
-	"tenants":                Exported,
-	"plans":                  Exported,
-	"deleted_tenants":        Exported,
-	"users":                  Exported,
-	"monitors":               Exported,
-	"monitor_tags":           Exported,
-	"notification_channels":  Exported, // includes system channels
-	"push_monitors":          Exported,
-	"monitor_channels":       Exported,
-	"maintenance_windows":    Exported,
-	"status_pages":           Exported,
-	"api_tokens":             Exported,
-	"incidents":              Exported,
-	"monitor_status_history": Exported,
-	"audit_log":              Exported,
+	"tenants":                     Exported,
+	"plans":                       Exported,
+	"deleted_tenants":             Exported,
+	"users":                       Exported,
+	"monitors":                    Exported,
+	"monitor_tags":                Exported,
+	"notification_channels":       Exported, // includes system channels
+	"push_monitors":               Exported,
+	"monitor_channels":            Exported,
+	"maintenance_windows":         Exported,
+	"status_pages":                Exported,
+	"status_page_slug_tombstones": Exported,
+	"api_tokens":                  Exported,
+	"incidents":                   Exported,
+	"monitor_status_history":      Exported,
+	"audit_log":                   Exported,
 
 	"secret_keys": KeysReencrypted,
 

@@ -94,6 +94,17 @@ func (q *Queries) CountTenantChannels(ctx context.Context, tenantID string) (int
 	return column_1, err
 }
 
+const countTenantMaintenanceWindows = `-- name: CountTenantMaintenanceWindows :one
+SELECT CAST(COUNT(*) AS INTEGER) FROM maintenance_windows WHERE tenant_id = ?
+`
+
+func (q *Queries) CountTenantMaintenanceWindows(ctx context.Context, tenantID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTenantMaintenanceWindows, tenantID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countTenantMonitors = `-- name: CountTenantMonitors :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM monitors WHERE tenant_id = ?
 `
@@ -144,6 +155,24 @@ SELECT CAST(COUNT(*) AS INTEGER) FROM tenants WHERE plan = ?
 
 func (q *Queries) CountTenantsWithPlan(ctx context.Context, plan string) (int64, error) {
 	row := q.db.QueryRowContext(ctx, countTenantsWithPlan, plan)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countUnregisteredRedeemedTenantJoinTokens = `-- name: CountUnregisteredRedeemedTenantJoinTokens :one
+SELECT CAST(COUNT(*) AS INTEGER) FROM join_tokens jt
+WHERE jt.tenant_id = ? AND jt.role = 'probe' AND jt.used_ms IS NOT NULL AND jt.expires_ms > ?
+  AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id = jt.used_by)
+`
+
+type CountUnregisteredRedeemedTenantJoinTokensParams struct {
+	TenantID  string
+	ExpiresMs int64
+}
+
+func (q *Queries) CountUnregisteredRedeemedTenantJoinTokens(ctx context.Context, arg CountUnregisteredRedeemedTenantJoinTokensParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countUnregisteredRedeemedTenantJoinTokens, arg.TenantID, arg.ExpiresMs)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err
@@ -301,6 +330,15 @@ func (q *Queries) DeleteNode(ctx context.Context, id string) (int64, error) {
 	return result.RowsAffected()
 }
 
+const deleteOpenJoinTokensByCreator = `-- name: DeleteOpenJoinTokensByCreator :exec
+DELETE FROM join_tokens WHERE used_ms IS NULL AND created_by_user_id = ?
+`
+
+func (q *Queries) DeleteOpenJoinTokensByCreator(ctx context.Context, createdByUserID string) error {
+	_, err := q.db.ExecContext(ctx, deleteOpenJoinTokensByCreator, createdByUserID)
+	return err
+}
+
 const deletePlan = `-- name: DeletePlan :execrows
 DELETE FROM plans WHERE id = ?
 `
@@ -361,6 +399,15 @@ func (q *Queries) DeleteStatusPage(ctx context.Context, arg DeleteStatusPagePara
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const deleteStatusPageSlugTombstone = `-- name: DeleteStatusPageSlugTombstone :exec
+DELETE FROM status_page_slug_tombstones WHERE slug = ?
+`
+
+func (q *Queries) DeleteStatusPageSlugTombstone(ctx context.Context, slug string) error {
+	_, err := q.db.ExecContext(ctx, deleteStatusPageSlugTombstone, slug)
+	return err
 }
 
 const deleteTenantAPITokens = `-- name: DeleteTenantAPITokens :exec
@@ -567,6 +614,24 @@ func (q *Queries) DeleteUser(ctx context.Context, arg DeleteUserParams) (int64, 
 	return result.RowsAffected()
 }
 
+const deleteUserAtRevision = `-- name: DeleteUserAtRevision :execrows
+DELETE FROM users WHERE tenant_id = ? AND id = ? AND revision = ?
+`
+
+type DeleteUserAtRevisionParams struct {
+	TenantID string
+	ID       string
+	Revision int64
+}
+
+func (q *Queries) DeleteUserAtRevision(ctx context.Context, arg DeleteUserAtRevisionParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteUserAtRevision, arg.TenantID, arg.ID, arg.Revision)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const dueAlerts = `-- name: DueAlerts :many
 SELECT tenant_id, alert_key, channel_id, monitor_id, payload_json, attempts, next_attempt_ms, state, last_error, created_ms, updated_ms FROM alert_outbox
 WHERE state = 'pending' AND next_attempt_ms <= ?1
@@ -694,7 +759,7 @@ func (q *Queries) GetAlert(ctx context.Context, arg GetAlertParams) (AlertOutbox
 }
 
 const getChannel = `-- name: GetChannel :one
-SELECT tenant_id, id, name, kind, url_enc, webhook_method, webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision, created_ms, updated_ms FROM notification_channels WHERE tenant_id = ? AND id = ?
+SELECT tenant_id, id, name, kind, url_enc, webhook_method, webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision, created_ms, updated_ms, webhook_secrets_json FROM notification_channels WHERE tenant_id = ? AND id = ?
 `
 
 type GetChannelParams struct {
@@ -721,6 +786,7 @@ func (q *Queries) GetChannel(ctx context.Context, arg GetChannelParams) (Notific
 		&i.Revision,
 		&i.CreatedMs,
 		&i.UpdatedMs,
+		&i.WebhookSecretsJson,
 	)
 	return i, err
 }
@@ -792,7 +858,7 @@ func (q *Queries) GetIncident(ctx context.Context, arg GetIncidentParams) (GetIn
 }
 
 const getIssuedCert = `-- name: GetIssuedCert :one
-SELECT serial, node_id, ca_fingerprint, not_after_ms, issued_ms FROM issued_certs WHERE serial = ?
+SELECT serial, node_id, ca_fingerprint, not_after_ms, issued_ms, cert_fingerprint FROM issued_certs WHERE serial = ?
 `
 
 func (q *Queries) GetIssuedCert(ctx context.Context, serial string) (IssuedCert, error) {
@@ -804,25 +870,27 @@ func (q *Queries) GetIssuedCert(ctx context.Context, serial string) (IssuedCert,
 		&i.CaFingerprint,
 		&i.NotAfterMs,
 		&i.IssuedMs,
+		&i.CertFingerprint,
 	)
 	return i, err
 }
 
 const getJoinToken = `-- name: GetJoinToken :one
 SELECT id, secret_hash, role, tenant_id, expires_ms, created_ms,
-       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by
+       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by, created_by_user_id
 FROM join_tokens WHERE id = ?
 `
 
 type GetJoinTokenRow struct {
-	ID         string
-	SecretHash string
-	Role       string
-	TenantID   string
-	ExpiresMs  int64
-	CreatedMs  int64
-	UsedMs     int64
-	UsedBy     string
+	ID              string
+	SecretHash      string
+	Role            string
+	TenantID        string
+	ExpiresMs       int64
+	CreatedMs       int64
+	UsedMs          int64
+	UsedBy          string
+	CreatedByUserID string
 }
 
 func (q *Queries) GetJoinToken(ctx context.Context, id string) (GetJoinTokenRow, error) {
@@ -837,6 +905,7 @@ func (q *Queries) GetJoinToken(ctx context.Context, id string) (GetJoinTokenRow,
 		&i.CreatedMs,
 		&i.UsedMs,
 		&i.UsedBy,
+		&i.CreatedByUserID,
 	)
 	return i, err
 }
@@ -1064,13 +1133,18 @@ func (q *Queries) GetPushMonitorByToken(ctx context.Context, tokenHash string) (
 }
 
 const getRevokedNode = `-- name: GetRevokedNode :one
-SELECT node_id, revoked_ms FROM revoked_nodes WHERE node_id = ?
+SELECT node_id, revoked_ms, not_after_ms, role FROM revoked_nodes WHERE node_id = ?
 `
 
 func (q *Queries) GetRevokedNode(ctx context.Context, nodeID string) (RevokedNode, error) {
 	row := q.db.QueryRowContext(ctx, getRevokedNode, nodeID)
 	var i RevokedNode
-	err := row.Scan(&i.NodeID, &i.RevokedMs)
+	err := row.Scan(
+		&i.NodeID,
+		&i.RevokedMs,
+		&i.NotAfterMs,
+		&i.Role,
+	)
 	return i, err
 }
 
@@ -1135,6 +1209,22 @@ func (q *Queries) GetStatusPageBySlug(ctx context.Context, slug string) (StatusP
 		&i.Revision,
 		&i.CreatedMs,
 		&i.UpdatedMs,
+	)
+	return i, err
+}
+
+const getStatusPageSlugTombstone = `-- name: GetStatusPageSlugTombstone :one
+SELECT slug, owner_tenant_id, deleted_ms, expires_ms FROM status_page_slug_tombstones WHERE slug = ?
+`
+
+func (q *Queries) GetStatusPageSlugTombstone(ctx context.Context, slug string) (StatusPageSlugTombstone, error) {
+	row := q.db.QueryRowContext(ctx, getStatusPageSlugTombstone, slug)
+	var i StatusPageSlugTombstone
+	err := row.Scan(
+		&i.Slug,
+		&i.OwnerTenantID,
+		&i.DeletedMs,
+		&i.ExpiresMs,
 	)
 	return i, err
 }
@@ -1405,8 +1495,8 @@ func (q *Queries) InsertAuditEntry(ctx context.Context, arg InsertAuditEntryPara
 const insertChannel = `-- name: InsertChannel :exec
 INSERT INTO notification_channels (
     tenant_id, id, name, kind, url_enc, webhook_method, webhook_headers_json, webhook_template,
-    events_json, is_default, state, last_error, revision, created_ms, updated_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', '', ?, ?, ?)
+    webhook_secrets_json, events_json, is_default, state, last_error, revision, created_ms, updated_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', '', ?, ?, ?)
 `
 
 type InsertChannelParams struct {
@@ -1418,6 +1508,7 @@ type InsertChannelParams struct {
 	WebhookMethod      string
 	WebhookHeadersJson string
 	WebhookTemplate    string
+	WebhookSecretsJson string
 	EventsJson         string
 	IsDefault          int64
 	Revision           int64
@@ -1435,6 +1526,7 @@ func (q *Queries) InsertChannel(ctx context.Context, arg InsertChannelParams) er
 		arg.WebhookMethod,
 		arg.WebhookHeadersJson,
 		arg.WebhookTemplate,
+		arg.WebhookSecretsJson,
 		arg.EventsJson,
 		arg.IsDefault,
 		arg.Revision,
@@ -1554,17 +1646,18 @@ func (q *Queries) InsertIncident(ctx context.Context, arg InsertIncidentParams) 
 }
 
 const insertJoinToken = `-- name: InsertJoinToken :exec
-INSERT INTO join_tokens (id, secret_hash, role, tenant_id, expires_ms, created_ms)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO join_tokens (id, secret_hash, role, tenant_id, expires_ms, created_ms, created_by_user_id)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertJoinTokenParams struct {
-	ID         string
-	SecretHash string
-	Role       string
-	TenantID   string
-	ExpiresMs  int64
-	CreatedMs  int64
+	ID              string
+	SecretHash      string
+	Role            string
+	TenantID        string
+	ExpiresMs       int64
+	CreatedMs       int64
+	CreatedByUserID string
 }
 
 func (q *Queries) InsertJoinToken(ctx context.Context, arg InsertJoinTokenParams) error {
@@ -1575,6 +1668,7 @@ func (q *Queries) InsertJoinToken(ctx context.Context, arg InsertJoinTokenParams
 		arg.TenantID,
 		arg.ExpiresMs,
 		arg.CreatedMs,
+		arg.CreatedByUserID,
 	)
 	return err
 }
@@ -2070,7 +2164,7 @@ func (q *Queries) ListAllProbeAlerts(ctx context.Context) ([]ProbeAlert, error) 
 }
 
 const listChannels = `-- name: ListChannels :many
-SELECT tenant_id, id, name, kind, url_enc, webhook_method, webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision, created_ms, updated_ms FROM notification_channels WHERE tenant_id = ? ORDER BY name, id
+SELECT tenant_id, id, name, kind, url_enc, webhook_method, webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision, created_ms, updated_ms, webhook_secrets_json FROM notification_channels WHERE tenant_id = ? ORDER BY name, id
 `
 
 func (q *Queries) ListChannels(ctx context.Context, tenantID string) ([]NotificationChannel, error) {
@@ -2098,6 +2192,7 @@ func (q *Queries) ListChannels(ctx context.Context, tenantID string) ([]Notifica
 			&i.Revision,
 			&i.CreatedMs,
 			&i.UpdatedMs,
+			&i.WebhookSecretsJson,
 		); err != nil {
 			return nil, err
 		}
@@ -2256,7 +2351,7 @@ func (q *Queries) ListIncidents(ctx context.Context, arg ListIncidentsParams) ([
 }
 
 const listIssuedCerts = `-- name: ListIssuedCerts :many
-SELECT serial, node_id, ca_fingerprint, not_after_ms, issued_ms FROM issued_certs ORDER BY issued_ms, serial
+SELECT serial, node_id, ca_fingerprint, not_after_ms, issued_ms, cert_fingerprint FROM issued_certs ORDER BY issued_ms, serial
 `
 
 func (q *Queries) ListIssuedCerts(ctx context.Context) ([]IssuedCert, error) {
@@ -2274,6 +2369,7 @@ func (q *Queries) ListIssuedCerts(ctx context.Context) ([]IssuedCert, error) {
 			&i.CaFingerprint,
 			&i.NotAfterMs,
 			&i.IssuedMs,
+			&i.CertFingerprint,
 		); err != nil {
 			return nil, err
 		}
@@ -2290,19 +2386,20 @@ func (q *Queries) ListIssuedCerts(ctx context.Context) ([]IssuedCert, error) {
 
 const listJoinTokens = `-- name: ListJoinTokens :many
 SELECT id, secret_hash, role, tenant_id, expires_ms, created_ms,
-       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by
+       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by, created_by_user_id
 FROM join_tokens ORDER BY created_ms, id
 `
 
 type ListJoinTokensRow struct {
-	ID         string
-	SecretHash string
-	Role       string
-	TenantID   string
-	ExpiresMs  int64
-	CreatedMs  int64
-	UsedMs     int64
-	UsedBy     string
+	ID              string
+	SecretHash      string
+	Role            string
+	TenantID        string
+	ExpiresMs       int64
+	CreatedMs       int64
+	UsedMs          int64
+	UsedBy          string
+	CreatedByUserID string
 }
 
 func (q *Queries) ListJoinTokens(ctx context.Context) ([]ListJoinTokensRow, error) {
@@ -2323,6 +2420,7 @@ func (q *Queries) ListJoinTokens(ctx context.Context) ([]ListJoinTokensRow, erro
 			&i.CreatedMs,
 			&i.UsedMs,
 			&i.UsedBy,
+			&i.CreatedByUserID,
 		); err != nil {
 			return nil, err
 		}
@@ -2715,7 +2813,7 @@ func (q *Queries) ListRevokedCerts(ctx context.Context) ([]RevokedCert, error) {
 }
 
 const listRevokedNodes = `-- name: ListRevokedNodes :many
-SELECT node_id, revoked_ms FROM revoked_nodes ORDER BY node_id
+SELECT node_id, revoked_ms, not_after_ms, role FROM revoked_nodes ORDER BY node_id
 `
 
 func (q *Queries) ListRevokedNodes(ctx context.Context) ([]RevokedNode, error) {
@@ -2727,7 +2825,12 @@ func (q *Queries) ListRevokedNodes(ctx context.Context) ([]RevokedNode, error) {
 	items := []RevokedNode{}
 	for rows.Next() {
 		var i RevokedNode
-		if err := rows.Scan(&i.NodeID, &i.RevokedMs); err != nil {
+		if err := rows.Scan(
+			&i.NodeID,
+			&i.RevokedMs,
+			&i.NotAfterMs,
+			&i.Role,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -3076,6 +3179,17 @@ func (q *Queries) MarkSessionUsed(ctx context.Context, arg MarkSessionUsedParams
 	return result.RowsAffected()
 }
 
+const maxIssuedCertNotAfter = `-- name: MaxIssuedCertNotAfter :one
+SELECT CAST(COALESCE(MAX(not_after_ms), 0) AS INTEGER) FROM issued_certs WHERE node_id = ?
+`
+
+func (q *Queries) MaxIssuedCertNotAfter(ctx context.Context, nodeID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, maxIssuedCertNotAfter, nodeID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const minTenantMonitorInterval = `-- name: MinTenantMonitorInterval :one
 SELECT CAST(COALESCE(MIN(interval_s), 0) AS INTEGER) FROM monitors WHERE tenant_id = ?
 `
@@ -3170,6 +3284,15 @@ func (q *Queries) PruneRevokedCerts(ctx context.Context, notAfterMs int64) error
 	return err
 }
 
+const pruneRevokedNodes = `-- name: PruneRevokedNodes :exec
+DELETE FROM revoked_nodes WHERE role = 'probe' AND not_after_ms > 0 AND not_after_ms <= ?
+`
+
+func (q *Queries) PruneRevokedNodes(ctx context.Context, notAfterMs int64) error {
+	_, err := q.db.ExecContext(ctx, pruneRevokedNodes, notAfterMs)
+	return err
+}
+
 const pruneSessions = `-- name: PruneSessions :exec
 DELETE FROM refresh_sessions WHERE expires_ms < ?
 `
@@ -3202,17 +3325,27 @@ func (q *Queries) PruneStatusHistory(ctx context.Context, arg PruneStatusHistory
 	return err
 }
 
+const pruneStatusPageSlugTombstones = `-- name: PruneStatusPageSlugTombstones :exec
+DELETE FROM status_page_slug_tombstones WHERE expires_ms <= ?
+`
+
+func (q *Queries) PruneStatusPageSlugTombstones(ctx context.Context, expiresMs int64) error {
+	_, err := q.db.ExecContext(ctx, pruneStatusPageSlugTombstones, expiresMs)
+	return err
+}
+
 const putIssuedCert = `-- name: PutIssuedCert :exec
-INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms, cert_fingerprint)
+VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type PutIssuedCertParams struct {
-	Serial        string
-	NodeID        string
-	CaFingerprint string
-	NotAfterMs    int64
-	IssuedMs      int64
+	Serial          string
+	NodeID          string
+	CaFingerprint   string
+	NotAfterMs      int64
+	IssuedMs        int64
+	CertFingerprint string
 }
 
 func (q *Queries) PutIssuedCert(ctx context.Context, arg PutIssuedCertParams) error {
@@ -3222,6 +3355,7 @@ func (q *Queries) PutIssuedCert(ctx context.Context, arg PutIssuedCertParams) er
 		arg.CaFingerprint,
 		arg.NotAfterMs,
 		arg.IssuedMs,
+		arg.CertFingerprint,
 	)
 	return err
 }
@@ -3322,27 +3456,65 @@ func (q *Queries) PutRevokedCert(ctx context.Context, arg PutRevokedCertParams) 
 }
 
 const putRevokedNode = `-- name: PutRevokedNode :exec
-INSERT INTO revoked_nodes (node_id, revoked_ms)
-VALUES (?, ?)
-ON CONFLICT (node_id) DO UPDATE SET revoked_ms = MAX(revoked_nodes.revoked_ms, excluded.revoked_ms)
+INSERT INTO revoked_nodes (node_id, revoked_ms, not_after_ms, role)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (node_id) DO UPDATE SET
+    revoked_ms   = MAX(revoked_nodes.revoked_ms, excluded.revoked_ms),
+    not_after_ms = MAX(revoked_nodes.not_after_ms, excluded.not_after_ms),
+    role         = CASE WHEN excluded.role != '' THEN excluded.role ELSE revoked_nodes.role END
 `
 
 type PutRevokedNodeParams struct {
-	NodeID    string
-	RevokedMs int64
+	NodeID     string
+	RevokedMs  int64
+	NotAfterMs int64
+	Role       string
 }
 
-// A repeated revocation keeps the later time: a node revoked again stays
-// revoked for everything issued before the newer revocation.
+// A repeated revocation keeps the later time and expiry: a node revoked again
+// stays revoked for everything issued before the newer revocation.
 func (q *Queries) PutRevokedNode(ctx context.Context, arg PutRevokedNodeParams) error {
-	_, err := q.db.ExecContext(ctx, putRevokedNode, arg.NodeID, arg.RevokedMs)
+	_, err := q.db.ExecContext(ctx, putRevokedNode,
+		arg.NodeID,
+		arg.RevokedMs,
+		arg.NotAfterMs,
+		arg.Role,
+	)
+	return err
+}
+
+const putStatusPageSlugTombstone = `-- name: PutStatusPageSlugTombstone :exec
+INSERT INTO status_page_slug_tombstones (slug, owner_tenant_id, deleted_ms, expires_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (slug) DO UPDATE SET
+    owner_tenant_id = excluded.owner_tenant_id,
+    deleted_ms      = excluded.deleted_ms,
+    expires_ms      = excluded.expires_ms
+`
+
+type PutStatusPageSlugTombstoneParams struct {
+	Slug          string
+	OwnerTenantID string
+	DeletedMs     int64
+	ExpiresMs     int64
+}
+
+func (q *Queries) PutStatusPageSlugTombstone(ctx context.Context, arg PutStatusPageSlugTombstoneParams) error {
+	_, err := q.db.ExecContext(ctx, putStatusPageSlugTombstone,
+		arg.Slug,
+		arg.OwnerTenantID,
+		arg.DeletedMs,
+		arg.ExpiresMs,
+	)
 	return err
 }
 
 const recordPush = `-- name: RecordPush :execrows
 UPDATE push_monitors
 SET last_ms = ?1, last_down = ?2, last_message = ?3
-WHERE tenant_id = ?4 AND monitor_id = ?5 AND (last_ms IS NULL OR last_ms < ?1)
+WHERE tenant_id = ?4 AND monitor_id = ?5
+  AND (?6 = '' OR token_hash = ?6)
+  AND (last_ms IS NULL OR last_ms < ?1)
 `
 
 type RecordPushParams struct {
@@ -3351,10 +3523,12 @@ type RecordPushParams struct {
 	LastMessage string
 	TenantID    string
 	MonitorID   string
+	TokenHash   interface{}
 }
 
 // Only a newer push replaces the stored one; pushes may arrive out of order
-// because every voter collects its own (ADR 0045, section 5).
+// because every voter collects its own (ADR 0045, section 5). When token_hash
+// is set (Command Level 17), stale pushes queued before token rotation are skipped.
 func (q *Queries) RecordPush(ctx context.Context, arg RecordPushParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, recordPush,
 		arg.LastMs,
@@ -3362,6 +3536,7 @@ func (q *Queries) RecordPush(ctx context.Context, arg RecordPushParams) (int64, 
 		arg.LastMessage,
 		arg.TenantID,
 		arg.MonitorID,
+		arg.TokenHash,
 	)
 	if err != nil {
 		return 0, err
@@ -3849,13 +4024,14 @@ UPDATE notification_channels SET
     webhook_method       = ?4,
     webhook_headers_json = ?5,
     webhook_template     = ?6,
-    events_json          = ?7,
-    is_default           = ?8,
+    webhook_secrets_json = ?7,
+    events_json          = ?8,
+    is_default           = ?9,
     state                = 'ok',
     last_error           = '',
-    revision             = ?9,
-    updated_ms           = ?10
-WHERE tenant_id = ?11 AND id = ?12 AND revision = ?13
+    revision             = ?10,
+    updated_ms           = ?11
+WHERE tenant_id = ?12 AND id = ?13 AND revision = ?14
 `
 
 type UpdateChannelParams struct {
@@ -3865,6 +4041,7 @@ type UpdateChannelParams struct {
 	WebhookMethod      string
 	WebhookHeadersJson string
 	WebhookTemplate    string
+	WebhookSecretsJson string
 	EventsJson         string
 	IsDefault          int64
 	Revision           int64
@@ -3883,6 +4060,7 @@ func (q *Queries) UpdateChannel(ctx context.Context, arg UpdateChannelParams) (i
 		arg.WebhookMethod,
 		arg.WebhookHeadersJson,
 		arg.WebhookTemplate,
+		arg.WebhookSecretsJson,
 		arg.EventsJson,
 		arg.IsDefault,
 		arg.Revision,

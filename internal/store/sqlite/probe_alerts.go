@@ -129,6 +129,19 @@ func (t *stateTx) CountOpenTenantJoinTokens(ctx context.Context, tenantID string
 	return int(n), nil
 }
 
+// CountUnregisteredRedeemedTenantJoinTokens returns the number of unexpired
+// redeemed probe join tokens of tenantID whose node has not registered yet (ADR 0049).
+func (t *stateTx) CountUnregisteredRedeemedTenantJoinTokens(ctx context.Context, tenantID string, nowMs int64) (int, error) {
+	n, err := t.q.CountUnregisteredRedeemedTenantJoinTokens(ctx, statedb.CountUnregisteredRedeemedTenantJoinTokensParams{
+		TenantID:  tenantID,
+		ExpiresMs: nowMs,
+	})
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return int(n), nil
+}
+
 func probeAlertFromRow(r statedb.ProbeAlert) store.ProbeAlert {
 	return store.ProbeAlert{
 		TenantID:  r.TenantID,

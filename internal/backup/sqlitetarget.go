@@ -33,20 +33,21 @@ const MetaRestoredMetrics = "restored_metrics"
 // typeTables maps every state record type to its table. monitor_tags has no
 // record type of its own: its rows are written with their monitor.
 var typeTables = map[string]string{
-	TypePlan:                "plans",
-	TypeTenant:              "tenants",
-	TypeDeletedTenant:       "deleted_tenants",
-	TypeUser:                "users",
-	TypeNotificationChannel: "notification_channels",
-	TypeMonitor:             "monitors",
-	TypePushMonitor:         "push_monitors",
-	TypeMonitorChannel:      "monitor_channels",
-	TypeMaintenanceWindow:   "maintenance_windows",
-	TypeStatusPage:          "status_pages",
-	TypeAPIToken:            "api_tokens",
-	TypeIncident:            "incidents",
-	TypeStatusHistory:       "monitor_status_history",
-	TypeAudit:               "audit_log",
+	TypePlan:                    "plans",
+	TypeTenant:                  "tenants",
+	TypeDeletedTenant:           "deleted_tenants",
+	TypeUser:                    "users",
+	TypeNotificationChannel:     "notification_channels",
+	TypeMonitor:                 "monitors",
+	TypePushMonitor:             "push_monitors",
+	TypeMonitorChannel:          "monitor_channels",
+	TypeMaintenanceWindow:       "maintenance_windows",
+	TypeStatusPage:              "status_pages",
+	TypeStatusPageSlugTombstone: "status_page_slug_tombstones",
+	TypeAPIToken:                "api_tokens",
+	TypeIncident:                "incidents",
+	TypeStatusHistory:           "monitor_status_history",
+	TypeAudit:                   "audit_log",
 }
 
 // restoreDeleteOrder lists the exported tables of StateTables, children before
@@ -61,6 +62,7 @@ var restoreDeleteOrder = []string{
 	"audit_log",
 	"maintenance_windows",
 	"status_pages",
+	"status_page_slug_tombstones",
 	"notification_channels",
 	"monitors",
 	"users",
@@ -80,7 +82,7 @@ var restoreColumns = map[string][]string{
 	"users": {"tenant_id", "id", "username", "display_name", "password_hash", "role",
 		"disabled", "revision", "created_ms", "updated_ms", "last_login_ms"},
 	"notification_channels": {"tenant_id", "id", "name", "kind", "url_enc", "webhook_method",
-		"webhook_headers_json", "webhook_template", "events_json", "is_default", "state",
+		"webhook_headers_json", "webhook_template", "webhook_secrets_json", "events_json", "is_default", "state",
 		"last_error", "revision", "created_ms", "updated_ms"},
 	"monitors": {"tenant_id", "id", "name", "description", "type", "config_json", "interval_s",
 		"timeout_s", "retries", "recovery_threshold", "resend_interval_min", "assignment_json",
@@ -93,6 +95,7 @@ var restoreColumns = map[string][]string{
 		"schedule_json", "active", "revision", "created_ms", "updated_ms"},
 	"status_pages": {"tenant_id", "id", "slug", "published", "document_json", "revision",
 		"created_ms", "updated_ms"},
+	"status_page_slug_tombstones": {"slug", "owner_tenant_id", "deleted_ms", "expires_ms"},
 	"api_tokens": {"id", "tenant_id", "scope", "name", "role", "secret_hash", "created_ms",
 		"expires_ms", "created_by_kind", "created_by_id", "created_by_name"},
 	"incidents": {"tenant_id", "id", "monitor_id", "started_ms", "resolved_ms", "cause",
@@ -191,8 +194,12 @@ func (t *SQLiteTarget) Put(ctx context.Context, typ string, rec any) error {
 		if err != nil {
 			return err
 		}
+		secretsJSON := v.WebhookSecretsJSON
+		if secretsJSON == "" {
+			secretsJSON = "{}"
+		}
 		return t.written(typ, t.insert(ctx, "notification_channels", v.TenantID, v.ID, v.Name, v.Kind,
-			v.URLEnc, v.WebhookMethod, v.WebhookHeadersJSON, v.WebhookTemplate, v.EventsJSON,
+			v.URLEnc, v.WebhookMethod, v.WebhookHeadersJSON, v.WebhookTemplate, secretsJSON, v.EventsJSON,
 			v.IsDefault, v.State, v.LastError, v.Revision, v.CreatedMs, v.UpdatedMs))
 	case TypeMonitor:
 		v, err := recordAs[Monitor](typ, rec)
@@ -238,6 +245,13 @@ func (t *SQLiteTarget) Put(ctx context.Context, typ string, rec any) error {
 		}
 		return t.written(typ, t.insert(ctx, "status_pages", v.TenantID, v.ID, v.Slug, v.Published,
 			v.DocumentJSON, v.Revision, v.CreatedMs, v.UpdatedMs))
+	case TypeStatusPageSlugTombstone:
+		v, err := recordAs[StatusPageSlugTombstone](typ, rec)
+		if err != nil {
+			return err
+		}
+		return t.written(typ, t.insert(ctx, "status_page_slug_tombstones", v.Slug, v.OwnerTenantID,
+			v.DeletedMs, v.ExpiresMs))
 	case TypeAPIToken:
 		v, err := recordAs[APIToken](typ, rec)
 		if err != nil {

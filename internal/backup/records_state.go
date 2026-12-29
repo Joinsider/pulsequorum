@@ -76,6 +76,7 @@ type NotificationChannel struct {
 	WebhookMethod      string `json:"webhook_method"`
 	WebhookHeadersJSON string `json:"webhook_headers_json"`
 	WebhookTemplate    string `json:"webhook_template"`
+	WebhookSecretsJSON string `json:"webhook_secrets_json,omitempty"`
 	EventsJSON         string `json:"events_json"`
 	IsDefault          bool   `json:"is_default"`
 	State              string `json:"state"`
@@ -143,6 +144,14 @@ type StatusPage struct {
 	Revision     int64  `json:"revision"`
 	CreatedMs    int64  `json:"created_ms"`
 	UpdatedMs    int64  `json:"updated_ms"`
+}
+
+// StatusPageSlugTombstone is one record of the status_page_slug_tombstones table (ADR 0049).
+type StatusPageSlugTombstone struct {
+	Slug          string `json:"slug"`
+	OwnerTenantID string `json:"owner_tenant_id"`
+	DeletedMs     int64  `json:"deleted_ms"`
+	ExpiresMs     int64  `json:"expires_ms"`
 }
 
 // MaintenanceWindow is one record of the maintenance_windows table.

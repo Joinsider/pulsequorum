@@ -323,8 +323,8 @@ SELECT * FROM notification_channels WHERE tenant_id = ? ORDER BY name, id;
 -- name: InsertChannel :exec
 INSERT INTO notification_channels (
     tenant_id, id, name, kind, url_enc, webhook_method, webhook_headers_json, webhook_template,
-    events_json, is_default, state, last_error, revision, created_ms, updated_ms
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', '', ?, ?, ?);
+    webhook_secrets_json, events_json, is_default, state, last_error, revision, created_ms, updated_ms
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ok', '', ?, ?, ?);
 
 -- name: UpdateChannel :execrows
 -- An update by the user resets the delivery state (the channel may be fixed).
@@ -335,6 +335,7 @@ UPDATE notification_channels SET
     webhook_method       = sqlc.arg(webhook_method),
     webhook_headers_json = sqlc.arg(webhook_headers_json),
     webhook_template     = sqlc.arg(webhook_template),
+    webhook_secrets_json = sqlc.arg(webhook_secrets_json),
     events_json          = sqlc.arg(events_json),
     is_default           = sqlc.arg(is_default),
     state                = 'ok',
@@ -420,6 +421,9 @@ SELECT revision FROM maintenance_windows WHERE tenant_id = ? AND id = ?;
 -- name: DeleteMaintenanceWindow :execrows
 DELETE FROM maintenance_windows WHERE tenant_id = ? AND id = ?;
 
+-- name: CountTenantMaintenanceWindows :one
+SELECT CAST(COUNT(*) AS INTEGER) FROM maintenance_windows WHERE tenant_id = ?;
+
 -- name: GetStatusPage :one
 SELECT * FROM status_pages WHERE tenant_id = ? AND id = ?;
 
@@ -459,6 +463,23 @@ DELETE FROM status_pages WHERE tenant_id = ? AND id = ?;
 -- name: CountTenantStatusPages :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM status_pages WHERE tenant_id = ?;
 
+-- name: GetStatusPageSlugTombstone :one
+SELECT slug, owner_tenant_id, deleted_ms, expires_ms FROM status_page_slug_tombstones WHERE slug = ?;
+
+-- name: PutStatusPageSlugTombstone :exec
+INSERT INTO status_page_slug_tombstones (slug, owner_tenant_id, deleted_ms, expires_ms)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (slug) DO UPDATE SET
+    owner_tenant_id = excluded.owner_tenant_id,
+    deleted_ms      = excluded.deleted_ms,
+    expires_ms      = excluded.expires_ms;
+
+-- name: DeleteStatusPageSlugTombstone :exec
+DELETE FROM status_page_slug_tombstones WHERE slug = ?;
+
+-- name: PruneStatusPageSlugTombstones :exec
+DELETE FROM status_page_slug_tombstones WHERE expires_ms <= ?;
+
 -- name: GetUser :one
 SELECT * FROM users WHERE tenant_id = ? AND id = ?;
 
@@ -497,6 +518,9 @@ WHERE tenant_id = sqlc.arg(tenant_id) AND id = sqlc.arg(id) AND revision = sqlc.
 
 -- name: DeleteUser :execrows
 DELETE FROM users WHERE tenant_id = ? AND id = ?;
+
+-- name: DeleteUserAtRevision :execrows
+DELETE FROM users WHERE tenant_id = ? AND id = ? AND revision = ?;
 
 -- name: SetUserLastLogin :execrows
 UPDATE users SET last_login_ms = ? WHERE tenant_id = ? AND id = ?;
@@ -581,14 +605,17 @@ UPDATE cluster_ca SET state = ?, activated_ms = ? WHERE fingerprint = ?;
 DELETE FROM cluster_ca WHERE fingerprint = ?;
 
 -- name: PutIssuedCert :exec
-INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms)
-VALUES (?, ?, ?, ?, ?);
+INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms, cert_fingerprint)
+VALUES (?, ?, ?, ?, ?, ?);
 
 -- name: GetIssuedCert :one
 SELECT * FROM issued_certs WHERE serial = ?;
 
 -- name: ListIssuedCerts :many
 SELECT * FROM issued_certs ORDER BY issued_ms, serial;
+
+-- name: MaxIssuedCertNotAfter :one
+SELECT CAST(COALESCE(MAX(not_after_ms), 0) AS INTEGER) FROM issued_certs WHERE node_id = ?;
 
 -- name: PruneIssuedCerts :exec
 DELETE FROM issued_certs WHERE not_after_ms < ?;
@@ -600,18 +627,21 @@ DELETE FROM issued_certs WHERE ca_fingerprint = ?;
 DELETE FROM join_tokens WHERE used_ms IS NULL;
 
 -- name: InsertJoinToken :exec
-INSERT INTO join_tokens (id, secret_hash, role, tenant_id, expires_ms, created_ms)
-VALUES (?, ?, ?, ?, ?, ?);
+INSERT INTO join_tokens (id, secret_hash, role, tenant_id, expires_ms, created_ms, created_by_user_id)
+VALUES (?, ?, ?, ?, ?, ?, ?);
 
 -- name: GetJoinToken :one
 SELECT id, secret_hash, role, tenant_id, expires_ms, created_ms,
-       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by
+       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by, created_by_user_id
 FROM join_tokens WHERE id = ?;
 
 -- name: ListJoinTokens :many
 SELECT id, secret_hash, role, tenant_id, expires_ms, created_ms,
-       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by
+       CAST(COALESCE(used_ms, 0) AS INTEGER) AS used_ms, used_by, created_by_user_id
 FROM join_tokens ORDER BY created_ms, id;
+
+-- name: DeleteOpenJoinTokensByCreator :exec
+DELETE FROM join_tokens WHERE used_ms IS NULL AND created_by_user_id = ?;
 
 -- name: MarkJoinTokenUsed :execrows
 -- The first redemption is kept: a token with used_ms set matches no row.
@@ -636,17 +666,23 @@ SELECT * FROM revoked_certs ORDER BY serial;
 DELETE FROM revoked_certs WHERE not_after_ms < ?;
 
 -- name: PutRevokedNode :exec
--- A repeated revocation keeps the later time: a node revoked again stays
--- revoked for everything issued before the newer revocation.
-INSERT INTO revoked_nodes (node_id, revoked_ms)
-VALUES (?, ?)
-ON CONFLICT (node_id) DO UPDATE SET revoked_ms = MAX(revoked_nodes.revoked_ms, excluded.revoked_ms);
+-- A repeated revocation keeps the later time and expiry: a node revoked again
+-- stays revoked for everything issued before the newer revocation.
+INSERT INTO revoked_nodes (node_id, revoked_ms, not_after_ms, role)
+VALUES (?, ?, ?, ?)
+ON CONFLICT (node_id) DO UPDATE SET
+    revoked_ms   = MAX(revoked_nodes.revoked_ms, excluded.revoked_ms),
+    not_after_ms = MAX(revoked_nodes.not_after_ms, excluded.not_after_ms),
+    role         = CASE WHEN excluded.role != '' THEN excluded.role ELSE revoked_nodes.role END;
 
 -- name: ListRevokedNodes :many
 SELECT * FROM revoked_nodes ORDER BY node_id;
 
 -- name: GetRevokedNode :one
 SELECT * FROM revoked_nodes WHERE node_id = ?;
+
+-- name: PruneRevokedNodes :exec
+DELETE FROM revoked_nodes WHERE role = 'probe' AND not_after_ms > 0 AND not_after_ms <= ?;
 
 -- name: GetNode :one
 SELECT * FROM nodes WHERE id = ?;
@@ -795,6 +831,11 @@ SELECT CAST(COUNT(*) AS INTEGER) FROM nodes WHERE role = 'probe' AND owner_tenan
 -- name: CountOpenTenantJoinTokens :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM join_tokens WHERE tenant_id = ? AND role = 'probe' AND used_ms IS NULL AND expires_ms > ?;
 
+-- name: CountUnregisteredRedeemedTenantJoinTokens :one
+SELECT CAST(COUNT(*) AS INTEGER) FROM join_tokens jt
+WHERE jt.tenant_id = ? AND jt.role = 'probe' AND jt.used_ms IS NOT NULL AND jt.expires_ms > ?
+  AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.id = jt.used_by);
+
 -- name: SetPushToken :exec
 -- A new token keeps the last push, so replacing it does not raise an alert.
 INSERT INTO push_monitors (tenant_id, monitor_id, token_hash, token_ms)
@@ -803,10 +844,13 @@ ON CONFLICT (tenant_id, monitor_id) DO UPDATE SET token_hash = excluded.token_ha
 
 -- name: RecordPush :execrows
 -- Only a newer push replaces the stored one; pushes may arrive out of order
--- because every voter collects its own (ADR 0045, section 5).
+-- because every voter collects its own (ADR 0045, section 5). When token_hash
+-- is set (Command Level 17), stale pushes queued before token rotation are skipped.
 UPDATE push_monitors
 SET last_ms = @last_ms, last_down = @last_down, last_message = @last_message
-WHERE tenant_id = @tenant_id AND monitor_id = @monitor_id AND (last_ms IS NULL OR last_ms < @last_ms);
+WHERE tenant_id = @tenant_id AND monitor_id = @monitor_id
+  AND (@token_hash = '' OR token_hash = @token_hash)
+  AND (last_ms IS NULL OR last_ms < @last_ms);
 
 -- name: GetPushMonitor :one
 SELECT * FROM push_monitors WHERE tenant_id = ? AND monitor_id = ?;

@@ -66,6 +66,7 @@ var restoreEmptyTables = []struct {
 	{"monitor_channels", "SELECT COUNT(*) FROM monitor_channels"},
 	{"maintenance_windows", "SELECT COUNT(*) FROM maintenance_windows"},
 	{"status_pages", "SELECT COUNT(*) FROM status_pages"},
+	{"status_page_slug_tombstones", "SELECT COUNT(*) FROM status_page_slug_tombstones"},
 	{"api_tokens", "SELECT COUNT(*) FROM api_tokens"},
 	{"incidents", "SELECT COUNT(*) FROM incidents"},
 	{"monitor_status_history", "SELECT COUNT(*) FROM monitor_status_history"},

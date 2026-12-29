@@ -146,6 +146,14 @@ func (t *stateTx) PutChannel(ctx context.Context, c store.NotificationChannel, e
 	if err != nil {
 		return fmt.Errorf("put channel: headers: %w", err)
 	}
+	templateSecrets := c.WebhookTemplateSecrets
+	if templateSecrets == nil {
+		templateSecrets = map[string]string{}
+	}
+	templateSecretsJSON, err := json.Marshal(templateSecrets)
+	if err != nil {
+		return fmt.Errorf("put channel: template secrets: %w", err)
+	}
 	events := normalizeTags(c.Events)
 	eventsJSON, err := json.Marshal(events)
 	if err != nil {
@@ -159,8 +167,8 @@ func (t *stateTx) PutChannel(ctx context.Context, c store.NotificationChannel, e
 		return mapErr(t.q.InsertChannel(ctx, statedb.InsertChannelParams{
 			TenantID: c.TenantID, ID: c.ID, Name: c.Name, Kind: c.Kind, UrlEnc: c.URLEnc,
 			WebhookMethod: c.WebhookMethod, WebhookHeadersJson: string(headersJSON), WebhookTemplate: c.WebhookTemplate,
-			EventsJson: string(eventsJSON), IsDefault: boolToInt(c.IsDefault), Revision: revision,
-			CreatedMs: c.CreatedMs, UpdatedMs: c.UpdatedMs,
+			WebhookSecretsJson: string(templateSecretsJSON), EventsJson: string(eventsJSON), IsDefault: boolToInt(c.IsDefault),
+			Revision: revision, CreatedMs: c.CreatedMs, UpdatedMs: c.UpdatedMs,
 		}))
 	}
 	expected, err := toInt64(expectedRevision)
@@ -169,7 +177,8 @@ func (t *stateTx) PutChannel(ctx context.Context, c store.NotificationChannel, e
 	}
 	n, err := t.q.UpdateChannel(ctx, statedb.UpdateChannelParams{
 		Name: c.Name, Kind: c.Kind, UrlEnc: c.URLEnc, WebhookMethod: c.WebhookMethod,
-		WebhookHeadersJson: string(headersJSON), WebhookTemplate: c.WebhookTemplate, EventsJson: string(eventsJSON),
+		WebhookHeadersJson: string(headersJSON), WebhookTemplate: c.WebhookTemplate,
+		WebhookSecretsJson: string(templateSecretsJSON), EventsJson: string(eventsJSON),
 		IsDefault: boolToInt(c.IsDefault), Revision: revision, UpdatedMs: c.UpdatedMs,
 		TenantID: c.TenantID, ID: c.ID, ExpectedRevision: expected,
 	})
@@ -269,6 +278,11 @@ func channelFromRow(r statedb.NotificationChannel) (store.NotificationChannel, e
 	}
 	if err := json.Unmarshal([]byte(r.WebhookHeadersJson), &c.WebhookHeaders); err != nil {
 		return store.NotificationChannel{}, fmt.Errorf("channel %s: headers: %w", r.ID, err)
+	}
+	if r.WebhookSecretsJson != "" && r.WebhookSecretsJson != "{}" {
+		if err := json.Unmarshal([]byte(r.WebhookSecretsJson), &c.WebhookTemplateSecrets); err != nil {
+			return store.NotificationChannel{}, fmt.Errorf("channel %s: template secrets: %w", r.ID, err)
+		}
 	}
 	if err := json.Unmarshal([]byte(r.EventsJson), &c.Events); err != nil {
 		return store.NotificationChannel{}, fmt.Errorf("channel %s: events: %w", r.ID, err)

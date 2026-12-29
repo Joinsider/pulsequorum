@@ -186,17 +186,18 @@ type NotificationChannel struct {
 	Name     string
 	Kind     string
 	// URLEnc is the Shoutrrr URL or the webhook URL, encrypted.
-	URLEnc          string
-	WebhookMethod   string
-	WebhookHeaders  map[string]string // name → encrypted value
-	WebhookTemplate string
-	Events          []string
-	IsDefault       bool
-	State           string
-	LastError       string
-	Revision        uint64
-	CreatedMs       int64
-	UpdatedMs       int64
+	URLEnc                 string
+	WebhookMethod          string
+	WebhookHeaders         map[string]string // name → encrypted value
+	WebhookTemplate        string
+	WebhookTemplateSecrets map[string]string // name → encrypted value (ADR 0049)
+	Events                 []string
+	IsDefault              bool
+	State                  string
+	LastError              string
+	Revision               uint64
+	CreatedMs              int64
+	UpdatedMs              int64
 }
 
 // Subscribes reports whether the channel wants the event.
@@ -728,12 +729,16 @@ type StateTx interface {
 	// if missing). Monitor IDs are normalized; created time is kept on replace.
 	PutMaintenanceWindow(ctx context.Context, w MaintenanceWindow, expectedRevision uint64) error
 	DeleteMaintenanceWindow(ctx context.Context, tenantID, id string) error
+	// CountTenantMaintenanceWindows returns the number of maintenance windows of the tenant.
+	CountTenantMaintenanceWindows(ctx context.Context, tenantID string) (int, error)
 
 	// GetStatusPage returns a status page of the tenant, or ErrNotFound.
 	GetStatusPage(ctx context.Context, tenantID, id string) (StatusPage, error)
 	// GetStatusPageBySlug returns the page with the slug across all tenants, or
 	// ErrNotFound. Used to reject a slug that another page already has.
 	GetStatusPageBySlug(ctx context.Context, slug string) (StatusPage, error)
+	// ListStatusPages returns the tenant's status pages ordered by title and ID.
+	ListStatusPages(ctx context.Context, tenantID string) ([]StatusPage, error)
 	// PutStatusPage creates the page if expectedRevision is 0, otherwise it
 	// replaces the document of the page at that revision (ErrConflict on mismatch,
 	// ErrNotFound if missing). A new page is unpublished; a replacement never
@@ -744,6 +749,14 @@ type StateTx interface {
 	SetStatusPagePublished(ctx context.Context, tenantID, id string, published bool, updatedMs int64, expectedRevision uint64) error
 	// DeleteStatusPage deletes the page or returns ErrNotFound.
 	DeleteStatusPage(ctx context.Context, tenantID, id string) error
+	// GetStatusPageSlugTombstone returns a slug tombstone or ErrNotFound (ADR 0049).
+	GetStatusPageSlugTombstone(ctx context.Context, slug string) (StatusPageSlugTombstone, error)
+	// PutStatusPageSlugTombstone records or replaces a slug tombstone (ADR 0049).
+	PutStatusPageSlugTombstone(ctx context.Context, tb StatusPageSlugTombstone) error
+	// DeleteStatusPageSlugTombstone deletes a slug tombstone if present.
+	DeleteStatusPageSlugTombstone(ctx context.Context, slug string) error
+	// PruneStatusPageSlugTombstones removes tombstones whose ExpiresMs <= nowMs.
+	PruneStatusPageSlugTombstones(ctx context.Context, nowMs int64) error
 
 	// GetMonitorState returns the stored state or ErrNotFound.
 	GetMonitorState(ctx context.Context, tenantID, monitorID string) (MonitorState, error)
@@ -805,6 +818,8 @@ type StateTx interface {
 	PutIssuedCert(ctx context.Context, c IssuedCert) error
 	// PruneIssuedCerts deletes the certificates that expired before beforeMs.
 	PruneIssuedCerts(ctx context.Context, beforeMs int64) error
+	// MaxIssuedCertNotAfter returns the latest NotAfterMs recorded for nodeID, or 0.
+	MaxIssuedCertNotAfter(ctx context.Context, nodeID string) (int64, error)
 	// SetPushToken sets or replaces the push token of a monitor and keeps its
 	// last push (ADR 0045). An unknown monitor is an error.
 	SetPushToken(ctx context.Context, tenantID, monitorID, tokenHash string, tokenMs int64) error
@@ -813,6 +828,11 @@ type StateTx interface {
 	RecordPush(ctx context.Context, p Push) (bool, error)
 	// DeleteUnusedJoinTokens deletes every join token that was not redeemed.
 	DeleteUnusedJoinTokens(ctx context.Context) error
+	// DeleteOpenJoinTokensByCreator deletes unused join tokens created by userID (ADR 0049).
+	DeleteOpenJoinTokensByCreator(ctx context.Context, userID string) error
+	// CountUnregisteredRedeemedTenantJoinTokens counts unexpired redeemed probe
+	// tokens of tenantID whose node is not yet in nodes (ADR 0049).
+	CountUnregisteredRedeemedTenantJoinTokens(ctx context.Context, tenantID string, nowMs int64) (int, error)
 	// InsertJoinToken stores a join token; a duplicate ID is ErrConflict.
 	InsertJoinToken(ctx context.Context, t JoinToken) error
 	// MarkJoinTokenUsed records the first redemption of a token. A token that
@@ -827,8 +847,10 @@ type StateTx interface {
 	// PruneRevokedCerts deletes the entries whose certificate expired before beforeMs.
 	PruneRevokedCerts(ctx context.Context, beforeMs int64) error
 	// PutRevokedNode records a revoked node. A repeated revocation keeps the
-	// later RevokedMs.
+	// later RevokedMs and NotAfterMs.
 	PutRevokedNode(ctx context.Context, n RevokedNode) error
+	// PruneRevokedNodes deletes expired probe revocations whose NotAfterMs <= beforeMs (ADR 0049).
+	PruneRevokedNodes(ctx context.Context, beforeMs int64) error
 	// GetRevokedNode returns the revocation of a node or ErrNotFound.
 	GetRevokedNode(ctx context.Context, nodeID string) (RevokedNode, error)
 	// GetNode returns a registered node or ErrNotFound.
@@ -852,6 +874,8 @@ type StateTx interface {
 	PutUser(ctx context.Context, u User, expectedRevision uint64) error
 	// DeleteUser deletes the user and, by cascade, its sessions.
 	DeleteUser(ctx context.Context, tenantID, id string) error
+	// DeleteUserAtRevision deletes the user only if its revision matches (ADR 0049).
+	DeleteUserAtRevision(ctx context.Context, tenantID, id string, expectedRevision uint64) error
 	// SetLastLogin records the time of the last successful login.
 	SetLastLogin(ctx context.Context, tenantID, userID string, ms int64) error
 	// CountEnabledUsersWithRole returns how many enabled users of the tenant
@@ -889,6 +913,8 @@ type StateTx interface {
 	CountAPITokens(ctx context.Context, tenantID string) (int, error)
 	// DeleteAPIToken removes the API token; ErrNotFound if it does not exist.
 	DeleteAPIToken(ctx context.Context, tenantID, id string) error
+	// DeleteTenantAPITokens removes all API tokens of tenantID (ADR 0049).
+	DeleteTenantAPITokens(ctx context.Context, tenantID string) error
 	// PruneAPITokens deletes the API tokens that expired before beforeMs.
 	PruneAPITokens(ctx context.Context, beforeMs int64) error
 	// InsertAudit appends audit entries. (Index, Sub) is unique.
@@ -980,6 +1006,8 @@ type Push struct {
 	// Down is true if the sender reported a failure.
 	Down    bool
 	Message string
+	// TokenHash pins the push to the token it arrived on at Command Level 17 (ADR 0049).
+	TokenHash string
 }
 
 // IssuedCert is a node certificate the cluster has issued (ADR 0039).
@@ -989,6 +1017,8 @@ type IssuedCert struct {
 	CAFingerprint string
 	NotAfterMs    int64
 	IssuedMs      int64
+	// CertFingerprint is the lowercase hex SHA-256 of the leaf DER (ADR 0049).
+	CertFingerprint string
 }
 
 // JoinToken is a one-time credential that lets a node join (FA-PKI-02). Only
@@ -998,11 +1028,12 @@ type JoinToken struct {
 	SecretHash string
 	Role       string
 	// TenantID is only set for probe tokens of a private tenant.
-	TenantID  string
-	ExpiresMs int64
-	CreatedMs int64
-	UsedMs    int64
-	UsedBy    string
+	TenantID        string
+	ExpiresMs       int64
+	CreatedMs       int64
+	UsedMs          int64
+	UsedBy          string
+	CreatedByUserID string
 }
 
 // RevokedCert is a node certificate that must no longer be accepted (FA-PKI-04).
@@ -1016,8 +1047,19 @@ type RevokedCert struct {
 // RevokedNode is a node whose certificates issued before RevokedMs must no
 // longer be accepted (FA-PKI-04).
 type RevokedNode struct {
-	NodeID    string
-	RevokedMs int64
+	NodeID     string
+	RevokedMs  int64
+	NotAfterMs int64
+	Role       string
+}
+
+// StatusPageSlugTombstone reserves a deleted or renamed published status-page
+// slug for its owning tenant until ExpiresMs (ADR 0049).
+type StatusPageSlugTombstone struct {
+	Slug          string
+	OwnerTenantID string
+	DeletedMs     int64
+	ExpiresMs     int64
 }
 
 // Node roles in the registry.

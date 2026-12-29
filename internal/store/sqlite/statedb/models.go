@@ -87,22 +87,24 @@ type Incident struct {
 }
 
 type IssuedCert struct {
-	Serial        string
-	NodeID        string
-	CaFingerprint string
-	NotAfterMs    int64
-	IssuedMs      int64
+	Serial          string
+	NodeID          string
+	CaFingerprint   string
+	NotAfterMs      int64
+	IssuedMs        int64
+	CertFingerprint string
 }
 
 type JoinToken struct {
-	ID         string
-	SecretHash string
-	Role       string
-	TenantID   string
-	ExpiresMs  int64
-	CreatedMs  int64
-	UsedMs     sql.NullInt64
-	UsedBy     string
+	ID              string
+	SecretHash      string
+	Role            string
+	TenantID        string
+	ExpiresMs       int64
+	CreatedMs       int64
+	UsedMs          sql.NullInt64
+	UsedBy          string
+	CreatedByUserID string
 }
 
 type MaintenanceWindow struct {
@@ -211,6 +213,7 @@ type NotificationChannel struct {
 	Revision           int64
 	CreatedMs          int64
 	UpdatedMs          int64
+	WebhookSecretsJson string
 }
 
 type Plan struct {
@@ -267,8 +270,10 @@ type RevokedCert struct {
 }
 
 type RevokedNode struct {
-	NodeID    string
-	RevokedMs int64
+	NodeID     string
+	RevokedMs  int64
+	NotAfterMs int64
+	Role       string
 }
 
 type SecretKey struct {
@@ -297,6 +302,13 @@ type StatusPage struct {
 	Revision     int64
 	CreatedMs    int64
 	UpdatedMs    int64
+}
+
+type StatusPageSlugTombstone struct {
+	Slug          string
+	OwnerTenantID string
+	DeletedMs     int64
+	ExpiresMs     int64
 }
 
 type SystemAlert struct {

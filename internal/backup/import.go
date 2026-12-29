@@ -249,6 +249,8 @@ func decodeRecord(rec Record) (any, error) {
 		return Decode[MaintenanceWindow](rec)
 	case TypeStatusPage:
 		return Decode[StatusPage](rec)
+	case TypeStatusPageSlugTombstone:
+		return Decode[StatusPageSlugTombstone](rec)
 	case TypeAPIToken:
 		return Decode[APIToken](rec)
 	case TypeIncident:

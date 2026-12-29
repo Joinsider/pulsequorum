@@ -50,10 +50,16 @@ func TestFingerprintLevelGates(t *testing.T) {
 		{"CA manual flag", `UPDATE cluster_ca SET manual = 1 WHERE fingerprint = 'fp-1'`, 13},
 		{"issued certificate", `INSERT INTO issued_certs (serial, node_id, ca_fingerprint, not_after_ms, issued_ms)
 			VALUES ('1a2b', 'p1', 'fp-1', 9000, 10)`, 13},
+		{"join token creator (level 17)", `UPDATE join_tokens SET created_by_user_id = 'u-1' WHERE id = 'jt-seed'`, 17},
+		{"revoked node metadata (level 17)", `UPDATE revoked_nodes SET not_after_ms = 9000, role = 'probe' WHERE node_id = 'rv-1'`, 17},
+		{"issued cert fingerprint (level 17)", `UPDATE issued_certs SET cert_fingerprint = 'abcd' WHERE serial = 'seed-cert'`, 17},
+		{"channel webhook secrets (level 17)", `UPDATE notification_channels SET webhook_secrets_json = '{"K":"enc:v1:k:AA"}' WHERE id = 'ch-1'`, 17},
+		{"status page slug tombstone (level 17)", `INSERT INTO status_page_slug_tombstones (slug, owner_tenant_id, deleted_ms, expires_ms)
+			VALUES ('gone-slug', 't1', 10, 20)`, 17},
 		{"tenant name (control, always hashed)", `UPDATE tenants SET name = 'Other' WHERE id = 't1'`, 0},
 		{"CA creation time (control, always hashed)", `UPDATE cluster_ca SET created_ms = 2 WHERE fingerprint = 'fp-1'`, 0},
 	}
-	for _, level := range []uint32{7, 8, 9, 10, 11, 12, 13, 14} {
+	for _, level := range []uint32{7, 8, 9, 10, 11, 12, 13, 14, 16, 17} {
 		for _, c := range changes {
 			t.Run(fmt.Sprintf("level %d: %s", level, c.name), func(t *testing.T) {
 				t.Parallel()
@@ -84,6 +90,19 @@ func TestFingerprintLevelGates(t *testing.T) {
 					if err := tx.PutMonitor(ctx, store.Monitor{TenantID: "t1", ID: "pm1", Name: "pm1", Type: "push",
 						IntervalSeconds: 60, TimeoutSeconds: 48, Retries: 1, RecoveryThreshold: 1, Assignment: store.Assignment{Mode: "all"},
 						ConsensusPolicy: "majority", CreatedMs: 1, UpdatedMs: 1}, 0); err != nil {
+						return err
+					}
+					if err := tx.InsertJoinToken(ctx, store.JoinToken{ID: "jt-seed", SecretHash: "h", Role: "voter", ExpiresMs: 9000, CreatedMs: 1}); err != nil {
+						return err
+					}
+					if err := tx.PutRevokedNode(ctx, store.RevokedNode{NodeID: "rv-1", RevokedMs: 1}); err != nil {
+						return err
+					}
+					if err := tx.PutIssuedCert(ctx, store.IssuedCert{Serial: "seed-cert", NodeID: "p1", CAFingerprint: "fp-1", NotAfterMs: 9000, IssuedMs: 1}); err != nil {
+						return err
+					}
+					if err := tx.PutChannel(ctx, store.NotificationChannel{TenantID: "t1", ID: "ch-1", Name: "ch-1", Kind: store.ChannelWebhook,
+						URLEnc: "enc:v1:k:AA", Events: []string{store.EventDown}, CreatedMs: 1, UpdatedMs: 1}, 0); err != nil {
 						return err
 					}
 					return tx.SetPushToken(ctx, "t1", "pm1", fmt.Sprintf("%064x", 1), 1)

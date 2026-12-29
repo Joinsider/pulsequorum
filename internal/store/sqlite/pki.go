@@ -47,6 +47,7 @@ func (s *StateStore) ListJoinTokens(ctx context.Context) ([]store.JoinToken, err
 		out = append(out, store.JoinToken{
 			ID: r.ID, SecretHash: r.SecretHash, Role: r.Role, TenantID: r.TenantID,
 			ExpiresMs: r.ExpiresMs, CreatedMs: r.CreatedMs, UsedMs: r.UsedMs, UsedBy: r.UsedBy,
+			CreatedByUserID: r.CreatedByUserID,
 		})
 	}
 	return out, nil
@@ -79,7 +80,9 @@ func (s *StateStore) ListRevokedNodes(ctx context.Context) ([]store.RevokedNode,
 	}
 	out := make([]store.RevokedNode, 0, len(rows))
 	for _, r := range rows {
-		out = append(out, store.RevokedNode{NodeID: r.NodeID, RevokedMs: r.RevokedMs})
+		out = append(out, store.RevokedNode{
+			NodeID: r.NodeID, RevokedMs: r.RevokedMs, NotAfterMs: r.NotAfterMs, Role: r.Role,
+		})
 	}
 	return out, nil
 }
@@ -149,7 +152,7 @@ func (t *stateTx) PutIssuedCert(ctx context.Context, c store.IssuedCert) error {
 	}
 	return mapErr(t.q.PutIssuedCert(ctx, statedb.PutIssuedCertParams{
 		Serial: c.Serial, NodeID: c.NodeID, CaFingerprint: c.CAFingerprint,
-		NotAfterMs: c.NotAfterMs, IssuedMs: c.IssuedMs,
+		NotAfterMs: c.NotAfterMs, IssuedMs: c.IssuedMs, CertFingerprint: c.CertFingerprint,
 	}))
 }
 
@@ -157,8 +160,20 @@ func (t *stateTx) PruneIssuedCerts(ctx context.Context, beforeMs int64) error {
 	return mapErr(t.q.PruneIssuedCerts(ctx, beforeMs))
 }
 
+func (t *stateTx) MaxIssuedCertNotAfter(ctx context.Context, nodeID string) (int64, error) {
+	n, err := t.q.MaxIssuedCertNotAfter(ctx, nodeID)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return n, nil
+}
+
 func (t *stateTx) DeleteUnusedJoinTokens(ctx context.Context) error {
 	return mapErr(t.q.DeleteUnusedJoinTokens(ctx))
+}
+
+func (t *stateTx) DeleteOpenJoinTokensByCreator(ctx context.Context, userID string) error {
+	return mapErr(t.q.DeleteOpenJoinTokensByCreator(ctx, userID))
 }
 
 // GetIssuedCert returns the recorded certificate with the serial.
@@ -190,7 +205,7 @@ func (s *StateStore) ListIssuedCerts(ctx context.Context) ([]store.IssuedCert, e
 func issuedCertFromRow(r statedb.IssuedCert) store.IssuedCert {
 	return store.IssuedCert{
 		Serial: r.Serial, NodeID: r.NodeID, CAFingerprint: r.CaFingerprint,
-		NotAfterMs: r.NotAfterMs, IssuedMs: r.IssuedMs,
+		NotAfterMs: r.NotAfterMs, IssuedMs: r.IssuedMs, CertFingerprint: r.CertFingerprint,
 	}
 }
 
@@ -200,7 +215,7 @@ func (t *stateTx) InsertJoinToken(ctx context.Context, jt store.JoinToken) error
 	}
 	return mapErr(t.q.InsertJoinToken(ctx, statedb.InsertJoinTokenParams{
 		ID: jt.ID, SecretHash: jt.SecretHash, Role: jt.Role, TenantID: jt.TenantID,
-		ExpiresMs: jt.ExpiresMs, CreatedMs: jt.CreatedMs,
+		ExpiresMs: jt.ExpiresMs, CreatedMs: jt.CreatedMs, CreatedByUserID: jt.CreatedByUserID,
 	}))
 }
 
@@ -254,14 +269,22 @@ func (t *stateTx) GetRevokedNode(ctx context.Context, nodeID string) (store.Revo
 	if err != nil {
 		return store.RevokedNode{}, mapErr(err)
 	}
-	return store.RevokedNode{NodeID: r.NodeID, RevokedMs: r.RevokedMs}, nil
+	return store.RevokedNode{
+		NodeID: r.NodeID, RevokedMs: r.RevokedMs, NotAfterMs: r.NotAfterMs, Role: r.Role,
+	}, nil
 }
 
 func (t *stateTx) PutRevokedNode(ctx context.Context, n store.RevokedNode) error {
 	if n.NodeID == "" {
 		return errors.New("put revoked node: node ID is required")
 	}
-	return mapErr(t.q.PutRevokedNode(ctx, statedb.PutRevokedNodeParams{NodeID: n.NodeID, RevokedMs: n.RevokedMs}))
+	return mapErr(t.q.PutRevokedNode(ctx, statedb.PutRevokedNodeParams{
+		NodeID: n.NodeID, RevokedMs: n.RevokedMs, NotAfterMs: n.NotAfterMs, Role: n.Role,
+	}))
+}
+
+func (t *stateTx) PruneRevokedNodes(ctx context.Context, beforeMs int64) error {
+	return mapErr(t.q.PruneRevokedNodes(ctx, beforeMs))
 }
 
 func getJoinToken(ctx context.Context, q *statedb.Queries, id string) (store.JoinToken, error) {
@@ -275,6 +298,7 @@ func getJoinToken(ctx context.Context, q *statedb.Queries, id string) (store.Joi
 	return store.JoinToken{
 		ID: r.ID, SecretHash: r.SecretHash, Role: r.Role, TenantID: r.TenantID,
 		ExpiresMs: r.ExpiresMs, CreatedMs: r.CreatedMs, UsedMs: r.UsedMs, UsedBy: r.UsedBy,
+		CreatedByUserID: r.CreatedByUserID,
 	}, nil
 }
 
