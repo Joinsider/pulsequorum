@@ -30,8 +30,18 @@ func (Unimplemented) GetClusterCA(context.Context, gen.GetClusterCARequestObject
 	return nil, ErrNotImplemented
 }
 
+// ListJoinTokens is not implemented yet.
+func (Unimplemented) ListJoinTokens(context.Context, gen.ListJoinTokensRequestObject) (gen.ListJoinTokensResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
 // CreateJoinToken is not implemented yet.
 func (Unimplemented) CreateJoinToken(context.Context, gen.CreateJoinTokenRequestObject) (gen.CreateJoinTokenResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// RevokeJoinToken is not implemented yet.
+func (Unimplemented) RevokeJoinToken(context.Context, gen.RevokeJoinTokenRequestObject) (gen.RevokeJoinTokenResponseObject, error) {
 	return nil, ErrNotImplemented
 }
 
@@ -345,8 +355,18 @@ func (Unimplemented) ListPrivateProbes(context.Context, gen.ListPrivateProbesReq
 	return nil, ErrNotImplemented
 }
 
+// ListPrivateProbeJoinTokens is not implemented yet.
+func (Unimplemented) ListPrivateProbeJoinTokens(context.Context, gen.ListPrivateProbeJoinTokensRequestObject) (gen.ListPrivateProbeJoinTokensResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
 // CreatePrivateProbeJoinToken is not implemented yet.
 func (Unimplemented) CreatePrivateProbeJoinToken(context.Context, gen.CreatePrivateProbeJoinTokenRequestObject) (gen.CreatePrivateProbeJoinTokenResponseObject, error) {
+	return nil, ErrNotImplemented
+}
+
+// RevokePrivateProbeJoinToken is not implemented yet.
+func (Unimplemented) RevokePrivateProbeJoinToken(context.Context, gen.RevokePrivateProbeJoinTokenRequestObject) (gen.RevokePrivateProbeJoinTokenResponseObject, error) {
 	return nil, ErrNotImplemented
 }
 

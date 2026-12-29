@@ -53,6 +53,7 @@ func commands() []command {
 		{"recover", "make this node the only voter after quorum loss (node stopped)", runRecover},
 		{"reset-password", "set a new password for a local user (node running)", runResetPassword},
 		{"ca", "show or rotate the cluster CA (node running)", runCA},
+		{"join-tokens", "list or revoke open join tokens (node running)", runJoinTokens},
 		{"rotate-kek", "wrap all data keys with the new master key (node running)", runRotateKEK},
 		{"rotate-dek", "create a new data key and re-encrypt all stored secrets (node running)", runRotateDEK},
 		{"backup", "write an encrypted backup of this node's data (node running)", runBackup},

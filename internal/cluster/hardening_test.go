@@ -551,3 +551,35 @@ func TestReencryptSecrets(t *testing.T) {
 		})
 	}
 }
+
+// TestRevokeJoinToken: a revocation must not hide that the token was already
+// used, and must stay within the tenant of the command (ADR 0049).
+func TestRevokeJoinToken(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name, tenantID string
+		level          uint32
+		used           bool
+		code           string
+	}{
+		{"open", "t1", HardeningCommandLevel, false, ""},
+		{"used", "t1", HardeningCommandLevel, true, CodeConflict},
+		{"other tenant", "t2", HardeningCommandLevel, false, CodeNotFound},
+		{"platform command for a tenant token", "", HardeningCommandLevel, false, CodeNotFound},
+		{"below the level", "t2", belowHardening, true, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := setupProbeAlertFSM(t, tt.level)
+			if err := h.st.Update(h.ctx, func(tx store.StateTx) error {
+				if err := tx.InsertJoinToken(h.ctx, store.JoinToken{ID: "j", SecretHash: "h", Role: "probe", TenantID: "t1", CreatedMs: 1000, ExpiresMs: 9000}); err != nil || !tt.used {
+					return err
+				}
+				return tx.MarkJoinTokenUsed(h.ctx, "j", 1500, "n")
+			}); err != nil {
+				t.Fatal(err)
+			}
+			checkCode(t, h.apply(NewDeleteJoinToken("d", tt.tenantID, "j"), 2000).Err, tt.code)
+		})
+	}
+}

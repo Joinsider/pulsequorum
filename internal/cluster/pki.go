@@ -72,10 +72,12 @@ func NewPutJoinToken(requestID, tokenID string, doc JoinTokenDocument) (*pb.Comm
 	return newPut(requestID, doc.TenantID, pb.EntityKind_ENTITY_KIND_JOIN_TOKEN, tokenID, doc, 0)
 }
 
-// NewDeleteJoinToken builds a platform-level command that deletes a join token.
-func NewDeleteJoinToken(requestID, tokenID string) *pb.Command {
+// NewDeleteJoinToken builds the command that revokes an open join token.
+// tenantID is the tenant of a private probe token, else empty.
+func NewDeleteJoinToken(requestID, tenantID, tokenID string) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: requestID,
+		TenantId:  tenantID,
 		Payload:   &pb.Command_DeleteEntity{DeleteEntity: &pb.DeleteEntity{Kind: pb.EntityKind_ENTITY_KIND_JOIN_TOKEN, Id: tokenID}},
 	})
 }
@@ -320,7 +322,24 @@ func checkPrivateProbeQuota(ctx context.Context, tx store.StateTx, tn store.Tena
 	return nil
 }
 
-func applyDeleteJoinToken(ctx context.Context, tx store.StateTx, id string) (json.RawMessage, error) {
+func applyDeleteJoinToken(ctx context.Context, tx store.StateTx, tenantID, id string) (json.RawMessage, error) {
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel {
+		jt, err := tx.GetJoinToken(ctx, id)
+		if err != nil {
+			return nil, storeError(err)
+		}
+		switch {
+		case jt.TenantID != tenantID:
+			return nil, storeError(store.ErrNotFound)
+		case jt.UsedMs != 0:
+			// The caller would otherwise take the node for locked out.
+			return nil, &CommandError{Code: CodeConflict, Message: "the join token was already used; remove the node instead"}
+		}
+	}
 	if err := tx.DeleteJoinToken(ctx, id); err != nil {
 		return nil, storeError(err)
 	}

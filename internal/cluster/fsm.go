@@ -651,7 +651,7 @@ func applyDelete(ctx context.Context, tx store.StateTx, cmd *pb.Command, del *pb
 	case pb.EntityKind_ENTITY_KIND_USER:
 		return applyDeleteUser(ctx, tx, cmd, del.GetId(), del.GetExpectedRevision())
 	case pb.EntityKind_ENTITY_KIND_JOIN_TOKEN:
-		return applyDeleteJoinToken(ctx, tx, del.GetId())
+		return applyDeleteJoinToken(ctx, tx, cmd.GetTenantId(), del.GetId())
 	case pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL:
 		if err := tx.DeleteChannel(ctx, cmd.GetTenantId(), del.GetId()); err != nil {
 			return nil, storeError(err)

@@ -105,6 +105,8 @@ export * from './notificationChannelInput';
 export * from './notificationChannelState';
 export * from './notificationEvent';
 export * from './notificationKind';
+export * from './openJoinToken';
+export * from './openJoinTokenRole';
 export * from './ownTenant';
 export * from './plan';
 export * from './planInput';

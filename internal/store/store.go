@@ -1040,6 +1040,9 @@ type JoinToken struct {
 	CreatedByUserID string
 }
 
+// Open reports whether the token can still be redeemed at nowMs.
+func (t JoinToken) Open(nowMs int64) bool { return t.UsedMs == 0 && t.ExpiresMs > nowMs }
+
 // RevokedCert is a node certificate that must no longer be accepted (FA-PKI-04).
 type RevokedCert struct {
 	Serial     string

@@ -34,7 +34,8 @@ import type {
   ClusterNodeList,
   JoinToken,
   JoinTokenRequest,
-  NodeRemoval
+  NodeRemoval,
+  OpenJoinToken
 } from '../../model';
 
 import type {
@@ -92,6 +93,78 @@ type HttpClientObserveOptions = HttpClientOptions & {
 @Injectable({ providedIn: 'root' })
 export class ClusterService {
   private readonly http = inject(HttpClient);
+/**
+ * Platform admins only. Covers voter tokens and the probe tokens of all
+ * tenants. Used and expired tokens answer 404; to undo a join, remove the
+ * node.
+ * @summary Revoke an open join token
+ */
+ revokeJoinToken<TData = void>(tokenId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ revokeJoinToken<TData = void>(tokenId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ revokeJoinToken<TData = void>(tokenId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  revokeJoinToken<TData = void>(
+    tokenId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/v1/admin/join-tokens/${tokenId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/v1/admin/join-tokens/${tokenId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/v1/admin/join-tokens/${tokenId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+/**
+ * Platform admins only. Returns the tokens of the cluster and of all
+ * tenants that were neither used nor have expired. The secret is not
+ * stored and never returned (ADR 0049).
+ * @summary List all open join tokens
+ */
+ listJoinTokens<TData = OpenJoinToken[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listJoinTokens<TData = OpenJoinToken[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listJoinTokens<TData = OpenJoinToken[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listJoinTokens<TData = OpenJoinToken[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/v1/admin/join-tokens`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/v1/admin/join-tokens`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/v1/admin/join-tokens`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
 /**
  * Platform admins only. The token is returned exactly once and is never
  * stored or shown again; it contains the fingerprint of the cluster CA,
@@ -296,6 +369,8 @@ export class ClusterService {
   }
 };
 
+export type RevokeJoinTokenClientResult = NonNullable<void>
+export type ListJoinTokensClientResult = NonNullable<OpenJoinToken[]>
 export type CreateJoinTokenClientResult = NonNullable<JoinToken>
 export type CreateBackupClientResult = NonNullable<Blob>
 export type ListClusterNodesClientResult = NonNullable<ClusterNodeList>

@@ -110,6 +110,8 @@ func TestClusterAdminRequiresPlatformAdmin(t *testing.T) {
 		body               any
 	}{
 		{"create join token", "POST", "/api/v1/admin/join-tokens", map[string]any{"role": "voter"}},
+		{"list join tokens", "GET", "/api/v1/admin/join-tokens", nil},
+		{"revoke join token", "DELETE", "/api/v1/admin/join-tokens/x", nil},
 		{"list nodes", "GET", "/api/v1/admin/nodes", nil},
 		{"remove node", "DELETE", "/api/v1/admin/nodes/n2", nil},
 	}

@@ -75,6 +75,10 @@ func TestPrivateProbeEndpointsAuthzAndAPITokenBlock(t *testing.T) {
 		body         any
 	}{
 		{"POST", "/api/v1/probes/join-tokens", nil},
+		{"GET", "/api/v1/probes/join-tokens", nil},
+		{"DELETE", "/api/v1/probes/join-tokens/x", nil},
+		{"GET", "/api/v1/admin/join-tokens", nil},
+		{"DELETE", "/api/v1/admin/join-tokens/x", nil},
 		{"GET", "/api/v1/probes", nil},
 		{"DELETE", "/api/v1/probes/priv-a1", nil},
 	} {
@@ -95,6 +99,8 @@ func TestPrivateProbeEndpointsAuthzAndAPITokenBlock(t *testing.T) {
 	for _, principal := range []string{"default:tenant-viewer", "default:tenant-editor"} {
 		for _, tc := range []struct{ method, path string }{
 			{"POST", "/api/v1/probes/join-tokens"},
+			{"GET", "/api/v1/probes/join-tokens"},
+			{"DELETE", "/api/v1/probes/join-tokens/x"},
 			{"GET", "/api/v1/probes"},
 			{"DELETE", "/api/v1/probes/priv-a1"},
 		} {
