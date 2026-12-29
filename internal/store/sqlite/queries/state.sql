@@ -477,6 +477,14 @@ ON CONFLICT (slug) DO UPDATE SET
 -- name: DeleteStatusPageSlugTombstone :exec
 DELETE FROM status_page_slug_tombstones WHERE slug = ?;
 
+-- name: TrimStatusPageSlugTombstones :exec
+DELETE FROM status_page_slug_tombstones
+WHERE status_page_slug_tombstones.owner_tenant_id = sqlc.arg(owner_tenant_id) AND status_page_slug_tombstones.slug NOT IN (
+    SELECT k.slug FROM status_page_slug_tombstones k
+    WHERE k.owner_tenant_id = sqlc.arg(owner_tenant_id)
+    ORDER BY k.deleted_ms DESC, k.slug LIMIT sqlc.arg(keep)
+);
+
 -- name: PruneStatusPageSlugTombstones :exec
 DELETE FROM status_page_slug_tombstones WHERE expires_ms <= ?;
 

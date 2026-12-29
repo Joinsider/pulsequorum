@@ -3988,6 +3988,25 @@ func (q *Queries) StatusPageRevision(ctx context.Context, arg StatusPageRevision
 	return revision, err
 }
 
+const trimStatusPageSlugTombstones = `-- name: TrimStatusPageSlugTombstones :exec
+DELETE FROM status_page_slug_tombstones
+WHERE status_page_slug_tombstones.owner_tenant_id = ?1 AND status_page_slug_tombstones.slug NOT IN (
+    SELECT k.slug FROM status_page_slug_tombstones k
+    WHERE k.owner_tenant_id = ?1
+    ORDER BY k.deleted_ms DESC, k.slug LIMIT ?2
+)
+`
+
+type TrimStatusPageSlugTombstonesParams struct {
+	OwnerTenantID string
+	Keep          int64
+}
+
+func (q *Queries) TrimStatusPageSlugTombstones(ctx context.Context, arg TrimStatusPageSlugTombstonesParams) error {
+	_, err := q.db.ExecContext(ctx, trimStatusPageSlugTombstones, arg.OwnerTenantID, arg.Keep)
+	return err
+}
+
 const updateAlert = `-- name: UpdateAlert :exec
 UPDATE alert_outbox SET attempts = ?, next_attempt_ms = ?, state = ?, last_error = ?, updated_ms = ?
 WHERE alert_key = ? AND channel_id = ?

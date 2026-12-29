@@ -583,3 +583,28 @@ func TestRevokeJoinToken(t *testing.T) {
 		})
 	}
 }
+
+// TestReservedSlugsAreBounded: a tenant cannot block any number of slugs.
+func TestReservedSlugsAreBounded(t *testing.T) {
+	t.Parallel()
+	h := setupProbeAlertFSM(t, HardeningCommandLevel)
+	if err := h.st.Update(h.ctx, func(tx store.StateTx) error {
+		if err := reserveSlug(h.ctx, tx, "other", "t2", 1); err != nil {
+			return err
+		}
+		for i := range maxReservedSlugs + 2 {
+			if err := reserveSlug(h.ctx, tx, fmt.Sprintf("s%d", i), "t1", int64(i+1)); err != nil {
+				return err
+			}
+		}
+		for slug, want := range map[string]bool{"s0": false, "s1": false, "s2": true, fmt.Sprintf("s%d", maxReservedSlugs+1): true, "other": true} {
+			_, err := tx.GetStatusPageSlugTombstone(h.ctx, slug)
+			if (err == nil) != want {
+				t.Errorf("slug %s: %v, want reserved %v", slug, err, want)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

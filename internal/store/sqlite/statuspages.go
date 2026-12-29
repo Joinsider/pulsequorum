@@ -193,6 +193,12 @@ func (t *stateTx) DeleteStatusPageSlugTombstone(ctx context.Context, slug string
 	return mapErr(t.q.DeleteStatusPageSlugTombstone(ctx, slug))
 }
 
+func (t *stateTx) TrimStatusPageSlugTombstones(ctx context.Context, ownerTenantID string, keep int) error {
+	return mapErr(t.q.TrimStatusPageSlugTombstones(ctx, statedb.TrimStatusPageSlugTombstonesParams{
+		OwnerTenantID: ownerTenantID, Keep: int64(keep),
+	}))
+}
+
 func (t *stateTx) PruneStatusPageSlugTombstones(ctx context.Context, nowMs int64) error {
 	return mapErr(t.q.PruneStatusPageSlugTombstones(ctx, nowMs))
 }

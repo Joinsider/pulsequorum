@@ -212,6 +212,10 @@ func checkStatusPageCommand(ctx context.Context, tx store.StateTx, cmd *pb.Comma
 // page slug stays reserved for its owning tenant (ADR 0049, Level 17).
 const StatusPageSlugTombstoneTTL = 30 * 24 * time.Hour
 
+// maxReservedSlugs bounds the reserved slugs of a tenant. Otherwise it could
+// block any number of slugs by publishing and deleting pages.
+const maxReservedSlugs = 100
+
 // applyPutStatusPage creates or replaces a status page of the command's tenant.
 // A slug used by any other page is a conflict; the message does not name the
 // other tenant. Monitors of another tenant are invalid, which keeps pages
@@ -302,6 +306,9 @@ func reserveSlug(ctx context.Context, tx store.StateTx, slug, tenantID string, n
 		Slug: slug, OwnerTenantID: tenantID, DeletedMs: now, ExpiresMs: now + StatusPageSlugTombstoneTTL.Milliseconds(),
 	})
 	if err != nil {
+		return storeError(err)
+	}
+	if err := tx.TrimStatusPageSlugTombstones(ctx, tenantID, maxReservedSlugs); err != nil {
 		return storeError(err)
 	}
 	return nil

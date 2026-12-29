@@ -755,6 +755,8 @@ type StateTx interface {
 	PutStatusPageSlugTombstone(ctx context.Context, tb StatusPageSlugTombstone) error
 	// DeleteStatusPageSlugTombstone deletes a slug tombstone if present.
 	DeleteStatusPageSlugTombstone(ctx context.Context, slug string) error
+	// TrimStatusPageSlugTombstones keeps only the newest tombstones of a tenant.
+	TrimStatusPageSlugTombstones(ctx context.Context, ownerTenantID string, keep int) error
 	// PruneStatusPageSlugTombstones removes tombstones whose ExpiresMs <= nowMs.
 	PruneStatusPageSlugTombstones(ctx context.Context, nowMs int64) error
 
