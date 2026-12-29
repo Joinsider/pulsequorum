@@ -13,10 +13,12 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/joinsider/pulsequorum/internal/checker"
+	"github.com/joinsider/pulsequorum/internal/placeholder"
 )
 
 // Defaults (FA-CHK-10, FA-CHK-12, FA-CHK-14).
@@ -26,15 +28,18 @@ const (
 	defaultWarningDays    = 14
 	defaultMaxBodyBytes   = 1 << 20
 	maxMaxBodyBytes       = 16 << 20
+	minRedactedBytes      = 4
 )
 
 // Config is the HTTP(S) monitor configuration. Its JSON form is described by
 // schemaJSON; both must change together.
 type Config struct {
-	URL                     string            `json:"url"`
-	Method                  string            `json:"method,omitempty"`
-	Headers                 map[string]string `json:"headers,omitempty"`
-	Body                    string            `json:"body,omitempty"`
+	URL     string            `json:"url"`
+	Method  string            `json:"method,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+	Body    string            `json:"body,omitempty"`
+	// BodySecrets replace ${{Name}} in Body (ADR 0049).
+	BodySecrets             map[string]string `json:"bodySecrets,omitempty"`
 	Auth                    *Auth             `json:"auth,omitempty"`
 	ExpectedStatus          string            `json:"expectedStatus,omitempty"`
 	Keyword                 *Keyword          `json:"keyword,omitempty"`
@@ -85,7 +90,14 @@ const schemaJSON = `{
     "url": {"type": "string", "title": "URL", "format": "uri", "maxLength": 2048},
     "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "default": "GET"},
     "headers": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 4096, "writeOnly": true}, "maxProperties": 50, "description": "Values are stored encrypted and shown masked"},
-    "body": {"type": "string", "maxLength": 65536},
+    "body": {"type": "string", "maxLength": 65536, "description": "${{Name}} is replaced with the body secret of that name"},
+    "bodySecrets": {
+      "type": "object",
+      "title": "Body secrets",
+      "description": "Inserted in the body for ${{Name}}; stored encrypted and shown masked",
+      "maxProperties": 20,
+      "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 4096, "writeOnly": true}
+    },
     "auth": {
       "type": "object",
       "additionalProperties": false,
@@ -203,6 +215,7 @@ func validate(raw json.RawMessage) error {
 		validateClientCertificate(c.ClientCertificate, add)
 	}
 	validateHeadersAndMethod(c, add)
+	validateBodySecrets(c, add)
 	if len(fields) > 0 {
 		return &checker.ValidationError{Fields: fields}
 	}
@@ -252,6 +265,54 @@ func validateHeadersAndMethod(c *Config, add func(string, string)) {
 	if c.Method == http.MethodHead && (c.Keyword != nil || c.JSONPath != nil) {
 		add("/method", "HEAD responses have no body to check")
 	}
+}
+
+// validateBodySecrets applies only with secrets, so that existing bodies with
+// ${{...}} as plain text stay valid.
+func validateBodySecrets(c *Config, add func(string, string)) {
+	if len(c.BodySecrets) == 0 {
+		return
+	}
+	if err := placeholder.Validate(c.BodySecrets); err != nil {
+		add("/bodySecrets", err.Error())
+		return
+	}
+	if missing := placeholder.Missing(c.Body, c.BodySecrets); len(missing) > 0 {
+		add("/body", "no body secret for "+strings.Join(missing, ", "))
+	}
+	if _, err := placeholder.Expand(c.Body, c.BodySecrets); err != nil {
+		add("/body", err.Error())
+	}
+}
+
+// secretValues lists the plaintext secrets of the configuration.
+func (c *Config) secretValues() []string {
+	var out []string
+	for _, v := range c.Headers {
+		out = append(out, v)
+	}
+	for _, v := range c.BodySecrets {
+		out = append(out, v)
+	}
+	if c.Auth != nil {
+		out = append(out, c.Auth.Password, c.Auth.Token)
+	}
+	return out
+}
+
+// redact removes the secrets from text that contains data of the server, which
+// may send back what it received. Very short values are kept, because masking
+// them would garble the text. The longest value goes first, because it may
+// contain another one.
+func (c *Config) redact(s string) string {
+	values := c.secretValues()
+	slices.SortFunc(values, func(a, b string) int { return len(b) - len(a) })
+	for _, v := range values {
+		if len(v) >= minRedactedBytes {
+			s = strings.ReplaceAll(s, v, maskedValue)
+		}
+	}
+	return s
 }
 
 // Targets implements checker.TargetLister: the host of the URL is the only

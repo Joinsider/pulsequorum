@@ -2083,7 +2083,8 @@ components:
             field keeps the stored secret only when the monitor type and destination
             URL origin (scheme, host, port) are unchanged (otherwise 422); a new value
             replaces it and an empty string removes it. `***` without a stored secret is a 422.
-            Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042).
+            Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042),
+            and so are the values for `${{Name}}` in the body of HTTP monitors (`bodySecrets`, ADR 0049).
         intervalSeconds: { type: integer, minimum: 20, maximum: 86400, default: 60 }
         timeoutSeconds:
           type: integer
@@ -2264,6 +2265,17 @@ components:
           description: |
             JSON template with placeholders such as {{monitor.name}}, {{status}},
             {{confirmed}}. Values are JSON-encoded on insertion (FA-ALR-07).
+            ${{Name}} inserts the entry of templateSecrets with that name.
+        templateSecrets:
+          type: object
+          maxProperties: 20
+          additionalProperties: { type: string, minLength: 1, maxLength: 4096 }
+          description: |
+            Secrets for ${{Name}} in bodyTemplate (ADR 0049). A name starts with a
+            letter or _ and has up to 64 letters, digits, _ and -. Stored encrypted;
+            values are masked on read. Keeping `***` on update requires an unchanged
+            webhook URL origin, otherwise 422; an entry that is left out is deleted.
+            Requires command level 17.
     NotificationChannelInput:
       type: object
       required: [name, kind]

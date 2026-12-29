@@ -31,7 +31,8 @@ export interface MonitorInput {
      * field keeps the stored secret only when the monitor type and destination
      * URL origin (scheme, host, port) are unchanged (otherwise 422); a new value
      * replaces it and an empty string removes it. `***` without a stored secret is a 422.
-     * Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042).
+     * Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042),
+     * and so are the values for `${{Name}}` in the body of HTTP monitors (`bodySecrets`, ADR 0049).
      */
   config: MonitorInputConfig;
   /**

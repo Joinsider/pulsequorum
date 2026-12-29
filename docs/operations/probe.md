@@ -72,7 +72,7 @@ If the connection to the cluster is lost, the probe continuously buffers all che
 - **Monitor assignment & internal targets (SSRF):**
   - Public and own private probes can be retrieved under `GET /api/v1/monitors/assignable-nodes` and assigned to a monitor specifically with `assignment.mode = "nodes"`.
   - If an HTTP, TCP, ICMP or DNS monitor is assigned exclusively to own private probes (`assignment.mode = "nodes"`), the server relaxes the SSRF target check when saving (`POST`/`PUT`) (RFC 1918 / loopback targets allowed). On the probe itself, `SSRF_PROTECTION` (default `false` for private probes, `true` for public ones) controls the actual dialer protection.
-- **Tenant administration:** `tenant-admin` users manage their private probes via `GET /api/v1/probes`, `POST /api/v1/probes/join-tokens` and `DELETE /api/v1/probes/{id}`. Open tokens of the tenant are listed with `GET /api/v1/probes/join-tokens` and revoked with `DELETE /api/v1/probes/join-tokens/{tokenId}`. The probes are also managed, and in the UI under `/probes` (including buffer status).
+- **Tenant administration:** `tenant-admin` users manage their private probes via `GET /api/v1/probes`, `POST /api/v1/probes/join-tokens` and `DELETE /api/v1/probes/{id}`. Open tokens of the tenant are listed with `GET /api/v1/probes/join-tokens` and revoked with `DELETE /api/v1/probes/join-tokens/{tokenId}`. The UI for this is under `/probes` (including buffer status).
 
 ## Removing a probe & revoking its certificate
 

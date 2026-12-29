@@ -162,4 +162,5 @@ export * from './validationErrorResponse';
 export * from './webhookConfig';
 export * from './webhookConfigHeaders';
 export * from './webhookConfigMethod';
+export * from './webhookConfigTemplateSecrets';
 export * from './xRequestedWithParameter';

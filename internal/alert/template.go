@@ -17,12 +17,13 @@ import (
 	"time"
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
+	"github.com/joinsider/pulsequorum/internal/placeholder"
 	"github.com/joinsider/pulsequorum/internal/store"
 	"github.com/joinsider/pulsequorum/internal/sysalert"
 )
 
-// placeholder matches {{name}} with optional spaces.
-var placeholder = regexp.MustCompile(`\{\{\s*([a-zA-Z][a-zA-Z0-9.]*)\s*\}\}`)
+// variable matches {{name}} with optional spaces.
+var variable = regexp.MustCompile(`\{\{\s*([a-zA-Z][a-zA-Z0-9.]*)\s*\}\}`)
 
 // Variables lists the placeholders a webhook template may use.
 var Variables = []string{
@@ -33,6 +34,10 @@ var Variables = []string{
 	"system.kind", "system.subject", "system.active", "system.level",
 	"probe.id", "probe.name", "probe.active",
 }
+
+// anyPlaceholder matches both kinds in one pass: ${{Name}} of a secret (group 1)
+// and {{name}} of a variable (group 2).
+var anyPlaceholder = regexp.MustCompile(placeholder.Pattern + "|" + variable.String())
 
 // flappingWindow names the window of the flapping rule (ADR 0023, FA-ALR-06).
 const flappingWindow = "30 min"
@@ -113,8 +118,10 @@ const DefaultTemplate = `{"alertId":"{{alertId}}","event":"{{event}}","status":"
 	`"message":"{{message}}"}`
 
 // ValidateTemplate checks that a template is JSON and uses known placeholders
-// only (FA-ALR-07: invalid templates are rejected when saving).
-func ValidateTemplate(tpl string) error {
+// only (FA-ALR-07: invalid templates are rejected when saving). ${{Name}} must
+// name one of secrets, of which only the names are used. Without such a secret
+// it keeps its older meaning, a dollar sign before a variable.
+func ValidateTemplate(tpl string, secrets map[string]string) error {
 	if strings.TrimSpace(tpl) == "" {
 		return nil
 	}
@@ -124,9 +131,13 @@ func ValidateTemplate(tpl string) error {
 	}
 	var unknown []string
 	walkStrings(tree, func(s string) {
-		for _, m := range placeholder.FindAllStringSubmatch(s, -1) {
-			if !slices.Contains(Variables, m[1]) && !slices.Contains(unknown, m[1]) {
-				unknown = append(unknown, m[1])
+		for _, m := range anyPlaceholder.FindAllStringSubmatch(s, -1) {
+			if _, ok := secrets[m[1]]; ok {
+				continue
+			}
+			name := m[1] + m[2]
+			if !slices.Contains(Variables, name) && !slices.Contains(unknown, name) {
+				unknown = append(unknown, name)
 			}
 		}
 	})
@@ -139,8 +150,10 @@ func ValidateTemplate(tpl string) error {
 // Render fills the template. Placeholders only exist inside JSON strings; a
 // string that is exactly one placeholder becomes the typed value, otherwise
 // the value is inserted as text. The result is re-encoded, so it is valid JSON
-// whatever the values contain (FA-ALR-07, PF-27).
-func Render(tpl string, p cluster.AlertPayload) ([]byte, error) {
+// whatever the values contain (FA-ALR-07, PF-27). secrets replace ${{Name}} in
+// the same single pass, so neither a secret nor a value of the alert (e.g. a
+// monitor name) is searched for placeholders again.
+func Render(tpl string, p cluster.AlertPayload, secrets map[string]string) ([]byte, error) {
 	if strings.TrimSpace(tpl) == "" {
 		tpl = DefaultTemplate
 	}
@@ -148,8 +161,11 @@ func Render(tpl string, p cluster.AlertPayload) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	vals := values(p)
-	out := substitute(tree, vals)
+	r := renderer{vals: values(p), secrets: secrets}
+	out := r.substitute(tree)
+	if r.inserted > placeholder.MaxExpandedBytes {
+		return nil, placeholder.ErrTooLarge
+	}
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
@@ -188,31 +204,57 @@ func walkStrings(v any, fn func(string)) {
 	}
 }
 
-func substitute(v any, vals map[string]any) any {
+type renderer struct {
+	vals    map[string]any
+	secrets map[string]string
+	// inserted counts the bytes of the inserted secrets. Above the limit no more
+	// are inserted and Render fails.
+	inserted int
+}
+
+func (r *renderer) secret(name string) (string, bool) {
+	v, ok := r.secrets[name]
+	if !ok {
+		return "", false
+	}
+	if r.inserted += len(v); r.inserted > placeholder.MaxExpandedBytes {
+		return "", true
+	}
+	return v, true
+}
+
+func (r *renderer) substitute(v any) any {
 	switch t := v.(type) {
 	case string:
-		if m := placeholder.FindStringSubmatch(t); m != nil && m[0] == t {
-			if val, ok := vals[m[1]]; ok {
+		if m := variable.FindStringSubmatch(t); m != nil && m[0] == t {
+			if val, ok := r.vals[m[1]]; ok {
 				return val
 			}
 		}
-		return placeholder.ReplaceAllStringFunc(t, func(s string) string {
-			val, ok := vals[placeholder.FindStringSubmatch(s)[1]]
+		return anyPlaceholder.ReplaceAllStringFunc(t, func(s string) string {
+			m := anyPlaceholder.FindStringSubmatch(s)
+			if v, ok := r.secret(m[1]); ok {
+				return v
+			}
+			val, ok := r.vals[m[1]+m[2]]
 			if !ok {
 				return s
+			}
+			if m[1] != "" { // the older meaning of ${{name}}
+				return "$" + fmt.Sprint(val)
 			}
 			return fmt.Sprint(val)
 		})
 	case []any:
 		out := make([]any, len(t))
 		for i, e := range t {
-			out[i] = substitute(e, vals)
+			out[i] = r.substitute(e)
 		}
 		return out
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, e := range t {
-			out[fmt.Sprint(substitute(k, vals))] = substitute(e, vals)
+			out[fmt.Sprint(r.substitute(k))] = r.substitute(e)
 		}
 		return out
 	}

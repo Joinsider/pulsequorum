@@ -42,12 +42,17 @@ type Target struct {
 	Method   string
 	Headers  map[string]string
 	Template string
+	// TemplateSecrets replace ${{Name}} in Template (ADR 0049).
+	TemplateSecrets map[string]string
 }
 
 // secrets returns every value that must not appear in errors or logs.
 func (t Target) secrets() []string {
 	s := secretParts(t.URL)
 	for _, v := range t.Headers {
+		s = append(s, v)
+	}
+	for _, v := range t.TemplateSecrets {
 		s = append(s, v)
 	}
 	return s
@@ -187,7 +192,7 @@ func (s *Sender) Validate(t Target) error {
 		default:
 			return &DeliveryError{Permanent: true, Msg: "webhook method must be POST or PUT"}
 		}
-		return ValidateTemplate(t.Template)
+		return ValidateTemplate(t.Template, t.TemplateSecrets)
 	}
 	return &DeliveryError{Permanent: true, Msg: fmt.Sprintf("unknown channel kind %q", t.Kind)}
 }
@@ -361,7 +366,7 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 }
 
 func (s *Sender) sendWebhook(ctx context.Context, t Target, p cluster.AlertPayload) error {
-	body, err := Render(t.Template, p)
+	body, err := Render(t.Template, p, t.TemplateSecrets)
 	if err != nil {
 		return &DeliveryError{Permanent: true, Msg: "template: " + err.Error()}
 	}

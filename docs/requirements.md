@@ -315,6 +315,7 @@ Columns: **ID** · **Requirement** · **P**riority · **Ph**ase · **Acceptance 
 | FA-CHK-14 **[refined]** | TLS: verify the validity of the chain including hostname (SNI); expiry warning N days in advance (default 14) as its own status **DEGRADED**. With "Ignore certificate errors," the chain is nevertheless checked separately and the expiry date is determined. | M | P1 | Tests with expired, self-signed, and nearly expiring certificates. |
 | FA-CHK-15 | IPv4/IPv6 selectable (`auto`, `ipv4`, `ipv6`). | S | P1 | Test. |
 | FA-CHK-16 | HTTP monitors can send a client certificate (mTLS) if the server requests one; only to the host of the monitor URL; private key encrypted and masked (FA-SEC-SEC). | S | P6 | Tests with a server that requires client certificates; leak test (ADR 0042). |
+| FA-CHK-17 **[new]** | `${{Name}}` in the body of an HTTP monitor is replaced with a secret from `bodySecrets` (at most 20, 4096 bytes each); encrypted and masked, bound to the origin of the URL, replaced in a single pass, never sent to another origin. | S | P6 | Tests for redirects, masking, and a server that returns the body (ADR 0049). |
 
 **TCP**
 
@@ -400,7 +401,7 @@ Columns: **ID** · **Requirement** · **P**riority · **Ph**ase · **Acceptance 
 | FA-ALR-04 **[new]** | Rate limit per target (token bucket); HTTP 429 with `retry_after` is respected; multiple simultaneous status changes of a tenant are bundled into one message (default window 30 s, can be switched off). | M | P3 | Test with simulated 429. (PF-26) |
 | FA-ALR-05 **[new]** | Permanent errors (HTTP 401/403/404, invalid URL) are **not** retried; the channel is marked as faulty and the `tenant-admin` is informed (UI + possibly another channel). | M | P3 | Test. (PF-26) |
 | FA-ALR-06 **[new]** | Flapping detection: more than N changes within window T (default 6 in 30 min) → status "flapping," individual alerts suppressed, one summary. | S | P3 | Test. |
-| FA-ALR-07 **[refined]** | Webhook templates produce **valid JSON**: values are inserted JSON-encoded (no string concatenation); template functions are restricted; an invalid template is rejected when saved. | M | P1 | Test with monitor names containing `"`, `\`, and line breaks. (PF-27) |
+| FA-ALR-07 **[refined]** | Webhook templates produce **valid JSON**: values are inserted JSON-encoded (no string concatenation); template functions are restricted; an invalid template is rejected when saved. `${{Name}}` inserts a secret from `templateSecrets` under the same rules (ADR 0049). | M | P1 | Test with monitor names containing `"`, `\`, and line breaks. (PF-27) |
 | FA-ALR-08 | Test dispatch per channel (`POST /notifications/{id}/test`). | M | P1 | Test. |
 | FA-ALR-09 | Channel URLs contain secrets: stored encrypted (FA-SEC-SEC), masked in the UI and in logs. | M | P1 | Test. |
 | FA-ALR-10 | Degraded mode (E8): without a quorum, each minority partition has its reachable voter with the lowest ID send the alerts, marked "⚠ unconfirmed – cluster degraded (x/n nodes)"; local dispatch log; after the quorum returns, reconciliation and, if needed, correction ("false alarm"/"confirmed"). | M | P3 | Partition test. (PF-28) |

@@ -46,19 +46,29 @@ func EncryptURL(kr Keyring, channelID, plainURL string) (string, error) {
 // taken from previous (already encrypted), so an update can leave masked
 // headers unchanged.
 func EncryptHeaders(kr Keyring, channelID string, plain, previous map[string]string, keep string) (map[string]string, error) {
+	return encryptValues(kr, plain, previous, keep, "header", func(name string) string { return headerAAD(channelID, name) })
+}
+
+// EncryptTemplateSecrets encrypts the secrets of a webhook template (ADR
+// 0049). Values equal to keep are taken from previous, as in EncryptHeaders.
+func EncryptTemplateSecrets(kr Keyring, channelID string, plain, previous map[string]string, keep string) (map[string]string, error) {
+	return encryptValues(kr, plain, previous, keep, "template secret", func(name string) string { return templateSecretAAD(channelID, name) })
+}
+
+func encryptValues(kr Keyring, plain, previous map[string]string, keep, what string, aad func(name string) string) (map[string]string, error) {
 	out := make(map[string]string, len(plain))
 	for name, v := range plain {
 		if v == keep {
 			old, ok := previous[name]
 			if !ok {
-				return nil, fmt.Errorf("header %q: no stored value to keep", name)
+				return nil, fmt.Errorf("%s %q: no stored value to keep", what, name)
 			}
 			out[name] = old
 			continue
 		}
-		enc, err := kr.Encrypt([]byte(v), headerAAD(channelID, name))
+		enc, err := kr.Encrypt([]byte(v), aad(name))
 		if err != nil {
-			return nil, fmt.Errorf("encrypt header %q: %w", name, err)
+			return nil, fmt.Errorf("encrypt %s %q: %w", what, name, err)
 		}
 		out[name] = enc
 	}
@@ -112,17 +122,30 @@ func DecryptTarget(ctx context.Context, kr Keyring, ch store.NotificationChannel
 		return Target{}, err
 	}
 	t := Target{Kind: ch.Kind, URL: rawURL, Method: ch.WebhookMethod, Template: ch.WebhookTemplate}
-	if len(ch.WebhookHeaders) > 0 {
-		t.Headers = make(map[string]string, len(ch.WebhookHeaders))
-		for name, enc := range ch.WebhookHeaders {
-			v, err := kr.Decrypt(ctx, enc, headerAAD(ch.ID, name))
-			if err != nil {
-				return Target{}, fmt.Errorf("decrypt header %q of channel %s: %w", name, ch.ID, err)
-			}
-			t.Headers[name] = string(v)
-		}
+	t.Headers, err = decryptValues(ctx, kr, ch.WebhookHeaders, func(name string) string { return headerAAD(ch.ID, name) })
+	if err != nil {
+		return Target{}, fmt.Errorf("headers of channel %s: %w", ch.ID, err)
+	}
+	t.TemplateSecrets, err = decryptValues(ctx, kr, ch.WebhookTemplateSecrets, func(name string) string { return templateSecretAAD(ch.ID, name) })
+	if err != nil {
+		return Target{}, fmt.Errorf("template secrets of channel %s: %w", ch.ID, err)
 	}
 	return t, nil
+}
+
+func decryptValues(ctx context.Context, kr Keyring, enc map[string]string, aad func(name string) string) (map[string]string, error) {
+	if len(enc) == 0 {
+		return nil, nil
+	}
+	out := make(map[string]string, len(enc))
+	for name, c := range enc {
+		v, err := kr.Decrypt(ctx, c, aad(name))
+		if err != nil {
+			return nil, fmt.Errorf("decrypt %q: %w", name, err)
+		}
+		out[name] = string(v)
+	}
+	return out, nil
 }
 
 // RenewChannel encrypts the secrets of a channel again with the active data key

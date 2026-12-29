@@ -23,6 +23,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/joinsider/pulsequorum/internal/checker"
+	"github.com/joinsider/pulsequorum/internal/placeholder"
 )
 
 // Type is the monitor type key.
@@ -61,11 +62,17 @@ func (*Checker) Validate(cfg json.RawMessage) error { return validate(cfg) }
 // keep-alive, so a failing connection setup is never hidden by a reused
 // connection (FA-CHK-11, PF-13).
 func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessage) checker.Result {
-	start := time.Now()
 	cfg, err := parse(raw)
 	if err != nil {
 		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
 	}
+	res := c.check(ctx, env, cfg)
+	res.Message = cfg.redact(res.Message)
+	return res
+}
+
+func (c *Checker) check(ctx context.Context, env *checker.Env, cfg *Config) checker.Result {
+	start := time.Now()
 	ranges, err := parseStatusRanges(cfg.ExpectedStatus)
 	if err != nil {
 		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
@@ -109,6 +116,10 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 					}
 				}
 				if downgraded || !sameRedirectOrigin(via[0].URL, req.URL) {
+					// 307 and 308 send the body again (ADR 0049).
+					if len(cfg.BodySecrets) > 0 {
+						return &checker.AssertionError{Msg: "refusing the redirect to another origin because the body contains secrets"}
+					}
 					req.Header.Del("Authorization")
 					req.Header.Del("Proxy-Authorization")
 					req.Header.Del("Cookie")
@@ -294,7 +305,11 @@ func (c *Checker) handshake(ctx context.Context, raw net.Conn, host string, cfg 
 func (c *Checker) request(ctx context.Context, env *checker.Env, cfg *Config) (*http.Request, error) {
 	var body io.Reader
 	if cfg.Body != "" {
-		body = strings.NewReader(cfg.Body)
+		text, err := placeholder.Expand(cfg.Body, cfg.BodySecrets)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		body = strings.NewReader(text)
 	}
 	req, err := http.NewRequestWithContext(ctx, cfg.Method, cfg.URL, body)
 	if err != nil {
@@ -431,7 +446,7 @@ func evaluate(cfg *Config, ranges []statusRange, code int, body []byte, latencyM
 			return &checker.AssertionError{Msg: fmt.Sprintf("JSON path %s: %v", j.Path, err)}
 		}
 		if got != j.Expected {
-			return &checker.AssertionError{Msg: fmt.Sprintf("JSON path %s is %q, expected %q", j.Path, truncate(got, 100), j.Expected)}
+			return &checker.AssertionError{Msg: fmt.Sprintf("JSON path %s is %q, expected %q", j.Path, truncate(cfg.redact(got), 100), j.Expected)}
 		}
 	}
 	if cfg.MaxResponseMs > 0 && latencyMs > cfg.MaxResponseMs {

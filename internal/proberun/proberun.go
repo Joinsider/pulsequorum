@@ -247,7 +247,7 @@ func detectProbeCapabilities(ctx context.Context, cfg config.Config, log *slog.L
 	} else {
 		log.Info("ICMP mode", "mode", icmpMode)
 	}
-	capabilities := []string{httpcheck.ClientCertCapability}
+	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}

@@ -19,7 +19,7 @@ import (
 
 func TestRenderTypedPlaceholderObjectKeyDoesNotPanic(t *testing.T) {
 	t.Parallel()
-	out, err := Render(`{"{{sinceMs}}":"ok","{{flapping}}":1}`, cluster.AlertPayload{SinceMs: 12345, Flapping: true})
+	out, err := Render(`{"{{sinceMs}}":"ok","{{flapping}}":1}`, cluster.AlertPayload{SinceMs: 12345, Flapping: true}, nil)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}

@@ -18,6 +18,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/alert"
 	"github.com/joinsider/pulsequorum/internal/api/gen"
 	"github.com/joinsider/pulsequorum/internal/cluster"
+	"github.com/joinsider/pulsequorum/internal/placeholder"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -187,6 +188,14 @@ func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.Notific
 		}
 		doc.WebhookHeaders = enc
 	}
+	if w.TemplateSecrets != nil && len(*w.TemplateSecrets) > 0 {
+		target.TemplateSecrets = *w.TemplateSecrets
+		enc, err := h.encryptTemplateSecrets(id, target.TemplateSecrets, current, allowKeepHeaders, originChanged)
+		if err != nil {
+			return alert.Target{}, false, err
+		}
+		doc.WebhookTemplateSecrets = enc
+	}
 	return target, keepURL, nil
 }
 
@@ -216,12 +225,35 @@ func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, c
 	return enc, nil
 }
 
+// encryptTemplateSecrets encrypts the secrets of the webhook template (ADR
+// 0049). As with headers, the mask keeps a stored value only while the origin
+// of the URL stays the same.
+func (h *Handlers) encryptTemplateSecrets(id string, secrets map[string]string, current *store.NotificationChannel, allowKeep, originChanged bool) (map[string]string, error) {
+	if err := placeholder.Validate(secrets); err != nil {
+		return nil, invalidChannel("templateSecrets: " + err.Error())
+	}
+	var previous map[string]string
+	if allowKeep {
+		previous = current.WebhookTemplateSecrets
+	}
+	for name, v := range secrets {
+		if _, ok := previous[name]; v != alert.Mask || ok {
+			continue
+		}
+		if originChanged {
+			return nil, invalidChannel("templateSecrets: destination URL origin changed; re-enter the secret values")
+		}
+		return nil, invalidChannel("templateSecrets: a masked value can only keep an existing secret")
+	}
+	return alert.EncryptTemplateSecrets(h.deps.Keyring, id, secrets, previous, alert.Mask)
+}
+
 func (h *Handlers) finalizeChannelDocument(kind gen.NotificationKind, id string, target alert.Target, keepURL bool, current *store.NotificationChannel, doc cluster.ChannelDocument) (cluster.ChannelDocument, error) {
 	if keepURL {
 		doc.URLEnc = current.URLEnc
 		// Validate settings that are not secret against the stored URL.
 		if kind == gen.Webhook {
-			if err := alert.ValidateTemplate(target.Template); err != nil {
+			if err := alert.ValidateTemplate(target.Template, target.TemplateSecrets); err != nil {
 				return cluster.ChannelDocument{}, invalidChannel(err.Error())
 			}
 		}
@@ -299,6 +331,13 @@ func buildWebhookConfigView(ch store.NotificationChannel, masked string) *gen.We
 			headers[name] = alert.Mask
 		}
 		w.Headers = &headers
+	}
+	if len(ch.WebhookTemplateSecrets) > 0 {
+		masks := make(map[string]string, len(ch.WebhookTemplateSecrets))
+		for name := range ch.WebhookTemplateSecrets {
+			masks[name] = alert.Mask
+		}
+		w.TemplateSecrets = &masks
 	}
 	return &w
 }

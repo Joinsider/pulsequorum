@@ -309,9 +309,10 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 	}
 	// Capabilities tell the other nodes which monitors this node can run (ADR 0017).
 	// http-client-cert tells the API that this binary understands client
-	// certificates in HTTP monitors (ADR 0042). push-monitor marks a voter that
+	// certificates in HTTP monitors (ADR 0042), http-body-secrets the same for
+	// secrets in their body (ADR 0049). push-monitor marks a voter that
 	// judges push monitors (ADR 0045); probes never announce it.
-	capabilities := []string{httpcheck.ClientCertCapability, pushcheck.Capability}
+	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, pushcheck.Capability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}

@@ -36,7 +36,9 @@ func TestSecretFieldsAreWriteOnly(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, path := range propertyPaths(schema, nil) {
-			if secretName.MatchString(path[len(path)-1]) && !marked[strings.Join(path, "/")] {
+			p := strings.Join(path, "/")
+			// In a map like bodySecrets, every value is marked instead.
+			if secretName.MatchString(path[len(path)-1]) && !marked[p] && !marked[p+"/*"] {
 				t.Errorf("%s: field %s looks like a secret but is not writeOnly", c.Type(), strings.Join(path, "/"))
 			}
 		}
