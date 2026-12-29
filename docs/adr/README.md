@@ -54,3 +54,4 @@ Only the project owner sets an ADR to **Accepted**.
 | [0046](0046-public-status-pages.md) | Public status pages per tenant | Accepted | 2026-12-26 |
 | [0047](0047-additional-monitor-types.md) | Additional monitor types in stages | Accepted | 2026-12-26 |
 | [0048](0048-post-quantum-cryptography-in-the-cluster.md) | Post-quantum cryptography for the inter-node connections | Accepted | 2026-12-26 |
+| [0049](0049-security-audit-hardening.md) | Security audit hardening for schema, command level 17, and contract changes | Proposed | 2026-12-29 |

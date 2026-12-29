@@ -16,6 +16,7 @@ Under **Status pages**, you set the title, address (slug), description, language
 - API tokens have no access to managing status pages.
 - All changes appear in the audit log.
 - The slug is unique across the whole cluster. If it is taken, including by another tenant, the server answers with 409.
+- Deleting or renaming a published status page releases its slug immediately, so another tenant can register that public address right away. Slug tombstones or a cooldown window are proposed in [ADR 0049](../adr/0049-security-audit-hardening.md) (audit #120).
 - Limits: 20 groups and 100 entries per page. The number of pages is limited by the tenant's plan.
 
 ## 2. What is public
