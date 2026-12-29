@@ -440,3 +440,40 @@ func TestBufferValidationAndDefaults(t *testing.T) {
 		t.Fatalf("unexpected defaults: %+v", buf)
 	}
 }
+
+func TestBufferOverflowEvictsLargestTenantAndPreservesLostBelow(t *testing.T) {
+	ctx := context.Background()
+	m := openTestMetricsStore(t)
+	clk := newFakeClock(time.Unix(1_700_000_000, 0).UTC())
+	const nodeID = "probe-fair"
+
+	bigDetails := []byte(`{"d":"` + string(make([]byte, 2000)) + `"}`)
+	for i := 6; i < len(bigDetails)-2; i++ {
+		bigDetails[i] = 'a'
+	}
+	nowMs := clk.Now().UnixMilli()
+	hbs := []store.Heartbeat{
+		{NodeID: nodeID, Incarnation: m.Incarnation(), Seq: 1, TenantID: "big", MonitorID: "m-b1", TsMs: nowMs, Status: store.CheckUp, Details: bigDetails},
+		{NodeID: nodeID, Incarnation: m.Incarnation(), Seq: 2, TenantID: "small", MonitorID: "m-s1", TsMs: nowMs + 1, Status: store.CheckUp, Details: []byte(`{}`)},
+		{NodeID: nodeID, Incarnation: m.Incarnation(), Seq: 3, TenantID: "big", MonitorID: "m-b1", TsMs: nowMs + 2, Status: store.CheckUp, Details: bigDetails},
+	}
+	if _, err := m.InsertHeartbeats(ctx, hbs); err != nil {
+		t.Fatal(err)
+	}
+
+	deleted, unackedDeleted, maxUnacked, err := m.DeleteOldestStreamHeartbeats(ctx, nodeID, m.Incarnation(), 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deleted != 2 || unackedDeleted != 2 {
+		t.Fatalf("deleted=%d unackedDeleted=%d, want 2, 2", deleted, unackedDeleted)
+	}
+	// Surviving heartbeat is seq 2 ("small"), so maxUnacked must be clamped to <= 1.
+	if maxUnacked > 1 {
+		t.Fatalf("maxUnacked = %d, want <= 1 so surviving tenant seq 2 is not skipped", maxUnacked)
+	}
+	rem := remainingTestSeqs(t, m, nodeID)
+	if len(rem) != 1 || rem[0] != 2 {
+		t.Fatalf("remaining seqs = %v, want [2]", rem)
+	}
+}

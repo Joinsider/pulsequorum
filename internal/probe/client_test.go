@@ -283,6 +283,32 @@ func TestPolicySSRF(t *testing.T) {
 			t.Fatalf("expected public probe with localSSRF=true and SetRemote(false) to block %s", privateIP)
 		}
 	})
+
+	t.Run("removing the last SSRF monitor keeps remoteSSRF sticky", func(t *testing.T) {
+		c := &Client{
+			opts: ClientOptions{
+				Policy: NewPolicy(false, false),
+			},
+			assigned: map[string]assignedMonitor{},
+		}
+		c.applyAssignment(&pb.SubscribeResponse{
+			Revision:     1,
+			FullSnapshot: true,
+			Upserts: []*pb.ProbeMonitor{
+				{Id: "m1", TenantId: "t1", Type: "http", ConfigJson: []byte(`{"url":"https://a.example"}`), IntervalSeconds: 60, TimeoutSeconds: 5, SsrfProtection: true},
+			},
+		})
+		if err := c.opts.Policy.Check(privateIP); err == nil {
+			t.Fatal("expected SSRF protection enabled while m1 is assigned")
+		}
+		c.applyAssignment(&pb.SubscribeResponse{
+			Revision:          2,
+			RemovedMonitorIds: []string{"m1"},
+		})
+		if err := c.opts.Policy.Check(privateIP); err == nil {
+			t.Fatal("expected remoteSSRF to remain sticky when last monitor is removed")
+		}
+	})
 }
 
 func TestClientTickTimeoutFailover(t *testing.T) {

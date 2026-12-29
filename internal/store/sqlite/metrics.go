@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"math"
 	"path/filepath"
+	"sync"
 
 	"github.com/joinsider/pulsequorum/internal/store"
 	"github.com/joinsider/pulsequorum/internal/store/sqlite/metricsdb"
@@ -50,6 +51,7 @@ type MetricsStore struct {
 	q           *metricsdb.Queries // bound to the read pool
 	incarnation string
 	series      seriesCache
+	seriesTxMu  sync.Mutex // serializes writeSeries and PurgeTenant with cache updates (audit #151)
 }
 
 var (
@@ -684,7 +686,22 @@ func (m *MetricsStore) DeleteStreamHeartbeatsUpTo(ctx context.Context, nodeID, i
 	return n, nil
 }
 
-const deleteStreamSeqsSQL = `DELETE FROM heartbeats WHERE node_id = ? AND incarnation = ? AND seq IN (SELECT value FROM json_each(?))`
+const (
+	deleteStreamSeqsSQL = `DELETE FROM heartbeats WHERE node_id = ? AND incarnation = ? AND seq IN (SELECT value FROM json_each(?))`
+
+	largestBufferTenantSQL = `
+SELECT tenant_id FROM heartbeats
+WHERE node_id = ? AND incarnation = ?
+GROUP BY tenant_id
+ORDER BY SUM(LENGTH(details_json) + LENGTH(message) + 64) DESC, tenant_id ASC
+LIMIT 1`
+
+	oldestTenantStreamSeqsSQL = `
+SELECT seq FROM heartbeats
+WHERE node_id = ? AND incarnation = ? AND tenant_id = ?
+ORDER BY seq ASC
+LIMIT ?`
+)
 
 // DeleteStreamHeartbeatsOlderThan deletes up to limit unacked heartbeats
 // (seq > afterSeq) with ts_ms < beforeMs and returns the number deleted and
@@ -738,9 +755,11 @@ func (m *MetricsStore) DeleteStreamHeartbeatsOlderThan(ctx context.Context, node
 	return deleted, maxSeq, nil
 }
 
-// DeleteOldestStreamHeartbeats deletes up to limit oldest heartbeats of the
-// stream by seq, returning total deleted, how many had seq > ackedSeq, and
-// the highest unacked seq deleted (0 if none).
+// DeleteOldestStreamHeartbeats evicts up to limit oldest heartbeats from the
+// tenant consuming the most buffer space (audit #146, #147), returning total
+// deleted, how many had seq > ackedSeq, and the highest safe unacked seq
+// deleted (clamped below any surviving row's seq so lost_below never skips
+// another tenant's heartbeats).
 func (m *MetricsStore) DeleteOldestStreamHeartbeats(ctx context.Context, nodeID, incarnation string, ackedSeq uint64, limit int) (int64, int64, uint64, error) {
 	if limit <= 0 {
 		return 0, 0, 0, errors.New("delete oldest heartbeats: limit must be positive")
@@ -751,15 +770,33 @@ func (m *MetricsStore) DeleteOldestStreamHeartbeats(ctx context.Context, nodeID,
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	q := metricsdb.New(tx)
-	seqs, err := q.ListOldestStreamSeqs(ctx, metricsdb.ListOldestStreamSeqsParams{
-		NodeID:      nodeID,
-		Incarnation: incarnation,
-		RowLimit:    int64(limit),
-	})
+	var tenantID string
+	err = tx.QueryRowContext(ctx, largestBufferTenantSQL, nodeID, incarnation).Scan(&tenantID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, 0, nil
+	}
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("find largest buffer tenant: %w", mapErr(err))
+	}
+
+	rows, err := tx.QueryContext(ctx, oldestTenantStreamSeqsSQL, nodeID, incarnation, tenantID, int64(limit))
 	if err != nil {
 		return 0, 0, 0, fmt.Errorf("list oldest heartbeats: %w", mapErr(err))
 	}
+	var seqs []int64
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			_ = rows.Close()
+			return 0, 0, 0, fmt.Errorf("scan oldest heartbeat seq: %w", mapErr(err))
+		}
+		seqs = append(seqs, seq)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return 0, 0, 0, fmt.Errorf("iterate oldest heartbeat seqs: %w", mapErr(err))
+	}
+	_ = rows.Close()
 	if len(seqs) == 0 {
 		return 0, 0, 0, nil
 	}
@@ -772,6 +809,12 @@ func (m *MetricsStore) DeleteOldestStreamHeartbeats(ctx context.Context, nodeID,
 		return 0, 0, 0, fmt.Errorf("delete oldest heartbeats: %w", mapErr(err))
 	}
 	deleted, _ := res.RowsAffected()
+
+	q := metricsdb.New(tx)
+	remainingMinSeq, err := q.MinSeq(ctx, metricsdb.MinSeqParams{NodeID: nodeID, Incarnation: incarnation})
+	if err != nil {
+		return 0, 0, 0, fmt.Errorf("read remaining min seq: %w", mapErr(err))
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, 0, 0, fmt.Errorf("commit delete oldest heartbeats: %w", err)
 	}
@@ -784,6 +827,9 @@ func (m *MetricsStore) DeleteOldestStreamHeartbeats(ctx context.Context, nodeID,
 				maxUnacked = uint64(s)
 			}
 		}
+	}
+	if remainingMinSeq > 0 && maxUnacked >= uint64(remainingMinSeq) {
+		maxUnacked = uint64(remainingMinSeq) - 1
 	}
 	return deleted, unackedDeleted, maxUnacked, nil
 }

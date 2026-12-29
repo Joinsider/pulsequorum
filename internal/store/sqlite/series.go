@@ -77,7 +77,23 @@ func (r *seriesResolver) id(ctx context.Context, tenantID, monitorID, nodeID str
 	}
 	k := seriesKey{tenantID, monitorID, nodeID}
 	if id, ok := r.cache.get(k); ok {
-		return id, nil
+		// Verify the cached series row still belongs to (tenant, monitor, node)
+		// inside this write transaction so a purge race can never reuse a
+		// deleted or reassigned ID (audit #151).
+		cur, err := r.q.GetSeries(ctx, metricsdb.GetSeriesParams{TenantID: tenantID, MonitorID: monitorID, NodeID: nodeID})
+		if err == nil && cur == id {
+			return id, nil
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return 0, fmt.Errorf("series: %w", mapErr(err))
+		}
+		if err == nil {
+			if r.created == nil {
+				r.created = map[seriesKey]int64{}
+			}
+			r.created[k] = cur
+			return cur, nil
+		}
 	}
 	if id, ok := r.created[k]; ok {
 		return id, nil
@@ -99,6 +115,8 @@ func (r *seriesResolver) id(ctx context.Context, tenantID, monitorID, nodeID str
 // writeSeries runs fn in a write transaction with a series resolver and
 // publishes the series it created to the cache after the commit.
 func (m *MetricsStore) writeSeries(ctx context.Context, what string, fn func(q *metricsdb.Queries, series *seriesResolver) error) error {
+	m.seriesTxMu.Lock()
+	defer m.seriesTxMu.Unlock()
 	var res *seriesResolver
 	err := m.write(ctx, what, func(q *metricsdb.Queries) error {
 		res = &seriesResolver{cache: &m.series, q: q}

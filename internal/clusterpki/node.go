@@ -385,6 +385,13 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 	if len(chain) < 2 || !pki.SamePublicKey(key.Public(), chain[0].PublicKey) {
 		return errors.New("issued certificate does not match the node key")
 	}
+	if prev := n.Leaf(); prev != nil {
+		prevID, prevErr := pki.IdentityOf(prev)
+		nextID, nextErr := pki.IdentityOf(chain[0])
+		if prevErr == nil && (nextErr != nil || nextID != prevID) {
+			return errors.New("issued certificate changed node identity")
+		}
+	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return fmt.Errorf("marshal node key: %w", err)

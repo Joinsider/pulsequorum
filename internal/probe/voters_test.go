@@ -5,6 +5,7 @@ package probe
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -247,5 +248,45 @@ func TestVoterListUpdatePreservesRotationAndDropsRemovedLearned(t *testing.T) {
 	want2 := append(slices.Clone(initial), "learned-2:8443", "learned-3:8443")
 	if got := vl.Candidates(); !slices.Equal(got, want2) {
 		t.Fatalf("Candidates() after Update 2 = %v, want %v", got, want2)
+	}
+}
+
+func TestVoterListValidatesCapsAndFiltersLearnedAddrs(t *testing.T) {
+	dir := t.TempDir()
+	vl, err := NewVoterList(dir, []string{"seed.example.com:8443"}, noShuffle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vl.SetLearnedFilter(PublicSeedLearnedFilter([]string{"seed.example.com:8443"}))
+
+	var nodes []*pb.NodeInfo
+	nodes = append(nodes,
+		&pb.NodeInfo{AdvertiseAddr: "http://evil.example.com:8443"},
+		&pb.NodeInfo{AdvertiseAddr: "127.0.0.1:8443"},
+		&pb.NodeInfo{AdvertiseAddr: "10.0.0.5:8443"},
+		&pb.NodeInfo{AdvertiseAddr: "localhost:8443"},
+		&pb.NodeInfo{AdvertiseAddr: "[::1]:8443"},
+		&pb.NodeInfo{AdvertiseAddr: "93.184.216.34:8443"},
+	)
+	for i := range maxLearnedVoters + 10 {
+		nodes = append(nodes, &pb.NodeInfo{AdvertiseAddr: fmt.Sprintf("v%02d.example.com:8443", i)})
+	}
+	if err := vl.Update(nodes); err != nil {
+		t.Fatal(err)
+	}
+	got := vl.Candidates()
+	for _, bad := range []string{"http://evil.example.com:8443", "127.0.0.1:8443", "10.0.0.5:8443", "localhost:8443", "[::1]:8443"} {
+		if slices.Contains(got, bad) {
+			t.Errorf("learned candidates unexpectedly contained %q", bad)
+		}
+	}
+	// 1 configured seed + at most maxLearnedVoters learned entries.
+	if len(got) > 1+maxLearnedVoters {
+		t.Errorf("len(Candidates) = %d, want <= %d", len(got), 1+maxLearnedVoters)
+	}
+
+	// Private/loopback seeds disable the public-only learned filter.
+	if fn := PublicSeedLearnedFilter([]string{"127.0.0.1:9443"}); fn != nil {
+		t.Error("PublicSeedLearnedFilter returned non-nil filter for loopback seed")
 	}
 }

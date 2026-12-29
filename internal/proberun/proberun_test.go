@@ -324,3 +324,41 @@ func TestRun(t *testing.T) {
 		}
 	})
 }
+
+func TestPinProbeIdentityRejectsTenantChange(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	ca, err := pki.NewCA("cluster-1", pki.DefaultAlgorithm, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeID := uuid.NewString()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := pki.NewCSR(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privLeaf, err := ca.Issue(csr, pki.Identity{ClusterID: "cluster-1", NodeID: probeID, Role: pki.RoleProbe, TenantID: "t1"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := pinProbeIdentity(dir, privLeaf)
+	if err != nil || id.TenantID != "t1" {
+		t.Fatalf("first pinProbeIdentity = %+v, %v", id, err)
+	}
+	// Repeating with the same identity succeeds.
+	if _, err := pinProbeIdentity(dir, privLeaf); err != nil {
+		t.Fatalf("same identity pinProbeIdentity failed: %v", err)
+	}
+	// A public probe certificate (empty tenant) must be rejected.
+	pubLeaf, err := ca.Issue(csr, pki.Identity{ClusterID: "cluster-1", NodeID: probeID, Role: pki.RoleProbe, TenantID: ""}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pinProbeIdentity(dir, pubLeaf); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("changed tenant pinProbeIdentity = %v, want identity changed error", err)
+	}
+}

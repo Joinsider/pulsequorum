@@ -8,6 +8,7 @@ package proberun
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -90,11 +92,13 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 
-	isPrivate := false
-	if leaf := cert.Leaf(); leaf != nil {
-		if id, err := pki.IdentityOf(leaf); err == nil {
-			isPrivate = id.TenantID != ""
-		}
+	id, err := pinProbeIdentity(cfg.DataDir, cert.Leaf())
+	if err != nil {
+		return err
+	}
+	isPrivate := id.TenantID != ""
+	if isPrivate {
+		voters.SetLearnedFilter(probe.PublicSeedLearnedFilter(cfg.ClusterSeeds))
 	}
 	// ADR 0044: a private probe runs in the customer's network and must be
 	// told locally what it may reach there.
@@ -305,4 +309,78 @@ func policyString(s string) string {
 		return "unrestricted"
 	}
 	return s
+}
+
+type pinnedProbeIdentity struct {
+	NodeID   string `json:"nodeId"`
+	Role     string `json:"role"`
+	TenantID string `json:"tenantId"`
+}
+
+// pinProbeIdentity records the probe's role and tenant binding on first join
+// and refuses to start if a later certificate changes it (audit #63).
+func pinProbeIdentity(dataDir string, leaf *x509.Certificate) (pki.Identity, error) {
+	if leaf == nil {
+		return pki.Identity{}, errors.New("probe certificate is missing")
+	}
+	id, err := pki.IdentityOf(leaf)
+	if err != nil || id.Role != pki.RoleProbe {
+		return pki.Identity{}, errors.New("probe certificate does not carry a valid probe identity")
+	}
+	path := filepath.Join(dataDir, "probe", "identity.json")
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: path is under configured DataDir/probe/identity.json
+	if err == nil {
+		var saved pinnedProbeIdentity
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			return pki.Identity{}, fmt.Errorf("parse pinned probe identity %s: %w", path, err)
+		}
+		if saved.NodeID != id.NodeID || saved.Role != string(id.Role) || saved.TenantID != id.TenantID {
+			return pki.Identity{}, fmt.Errorf("probe certificate identity changed (pinned role=%q tenant=%q, got role=%q tenant=%q)",
+				saved.Role, saved.TenantID, id.Role, id.TenantID)
+		}
+		return id, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return pki.Identity{}, fmt.Errorf("read pinned probe identity %s: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return pki.Identity{}, fmt.Errorf("create %s: %w", dir, err)
+	}
+	data, err := json.MarshalIndent(pinnedProbeIdentity{
+		NodeID:   id.NodeID,
+		Role:     string(id.Role),
+		TenantID: id.TenantID,
+	}, "", "  ")
+	if err != nil {
+		return pki.Identity{}, fmt.Errorf("marshal probe identity: %w", err)
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(dir, "identity-*.tmp")
+	if err != nil {
+		return pki.Identity{}, fmt.Errorf("create temp probe identity file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return pki.Identity{}, err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return pki.Identity{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return pki.Identity{}, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return pki.Identity{}, err
+	}
+	cleanup = false
+	return id, nil
 }

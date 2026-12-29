@@ -338,11 +338,22 @@ func TestApplyAssignmentPolicyAndRemovals(t *testing.T) {
 		}
 
 		c.applyAssignment(&pb.SubscribeResponse{RemovedMonitorIds: []string{"m1"}})
-		if policy.remoteSSRF.Load() {
-			t.Errorf("policy remote SSRF = true after the SSRF monitor was removed, want false")
+		if !policy.remoteSSRF.Load() {
+			t.Errorf("policy remote SSRF = false after the last SSRF monitor was removed, want sticky true")
 		}
 		if got := syncer.waitCall(t, time.Second); len(got) != 0 {
 			t.Errorf("Sync after removal = %+v, want no monitors", got)
+		}
+
+		// Once at least one non-SSRF monitor is assigned, remoteSSRF may relax after Sync.
+		c.applyAssignment(&pb.SubscribeResponse{
+			Upserts: []*pb.ProbeMonitor{
+				{Id: "m2", TenantId: "t1", Type: "http", SsrfProtection: false},
+			},
+		})
+		_ = syncer.waitCall(t, time.Second)
+		if policy.remoteSSRF.Load() {
+			t.Errorf("policy remote SSRF = true after non-SSRF monitor assigned, want false")
 		}
 	})
 

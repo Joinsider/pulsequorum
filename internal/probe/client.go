@@ -449,11 +449,17 @@ func (c *Client) applyAssignment(resp *pb.SubscribeResponse) {
 	c.localRev++
 
 	monitors, anySSRF := c.collectAssignedMonitorsLocked()
-	if c.opts.Policy != nil {
-		c.opts.Policy.SetRemote(anySSRF)
+	// Enable remote SSRF before syncing new monitors; only relax it after Sync
+	// cancels removed checks and only while at least one monitor remains assigned
+	// so pausing/deleting the last monitor cannot lift protection in flight (audit #148).
+	if c.opts.Policy != nil && anySSRF {
+		c.opts.Policy.SetRemote(true)
 	}
 	if c.opts.Sync != nil {
 		c.opts.Sync.Sync(monitors)
+	}
+	if c.opts.Policy != nil && len(monitors) > 0 && !anySSRF {
+		c.opts.Policy.SetRemote(false)
 	}
 }
 
@@ -519,6 +525,9 @@ func (c *Client) allowMonitor(probeTenant string, pm *pb.ProbeMonitor) bool {
 }
 
 func (c *Client) probeTenantID() string {
+	if c.opts.Cert == nil {
+		return ""
+	}
 	leaf := c.opts.Cert.Leaf()
 	if leaf == nil {
 		return ""
