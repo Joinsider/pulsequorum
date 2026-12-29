@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -100,6 +101,11 @@ type LocalDispatcher struct {
 	opts    LocalDispatcherOptions
 	bundler BundleDeliverer // nil if the sender cannot bundle
 	wake    chan struct{}
+
+	// dispatchMu serializes dispatchDue snapshot-to-start so a concurrent call
+	// cannot dispatch entries for a channel that was already busy when pending
+	// was snapshotted.
+	dispatchMu sync.Mutex
 
 	// mu guards pending and stopped.
 	mu      sync.Mutex
@@ -210,7 +216,7 @@ var errTenantSuspended = errors.New("tenant is suspended")
 // degraded mode keeps nothing for later (ADR 0029). The verdict is taken once
 // per tenant. It returns the dropped entries, whose Done the caller must call
 // after releasing mu. It must be called with mu held.
-func (d *LocalDispatcher) dropSuspended() []*localEntry {
+func (d *LocalDispatcher) dropSuspended(busyAtStart map[channelKey]bool) []*localEntry {
 	if d.opts.Suspended == nil {
 		return nil
 	}
@@ -218,6 +224,10 @@ func (d *LocalDispatcher) dropSuspended() []*localEntry {
 	var dropped []*localEntry
 	kept := d.pending[:0]
 	for _, e := range d.pending {
+		if busyAtStart[channelKey{tenant: e.del.TenantID, channel: e.del.ChannelID}] {
+			kept = append(kept, e)
+			continue
+		}
 		s, ok := verdict[e.del.TenantID]
 		if !ok {
 			s = d.opts.Suspended(e.del.TenantID)
@@ -244,16 +254,23 @@ func (d *LocalDispatcher) deliverDue(ctx context.Context, now time.Time) {
 // waiting for slow channels, so one tenant's slow receiver cannot delay other
 // tenants during a quorum loss.
 func (d *LocalDispatcher) dispatchDue(ctx context.Context, now time.Time) *sync.WaitGroup {
+	d.dispatchMu.Lock()
+	defer d.dispatchMu.Unlock()
+
+	d.chMu.Lock()
+	busyAtStart := maps.Clone(d.busy)
+	d.chMu.Unlock()
+
 	d.mu.Lock()
 	var keys []channelKey
 	due := make(map[channelKey][]*localEntry)
 	tenants := make(map[string]bool)
-	dropped := d.dropSuspended()
+	dropped := d.dropSuspended(busyAtStart)
 	for _, e := range d.pending {
-		if e.nextAttempt.After(now) {
+		k := channelKey{tenant: e.del.TenantID, channel: e.del.ChannelID}
+		if busyAtStart[k] || e.nextAttempt.After(now) {
 			continue
 		}
-		k := channelKey{tenant: e.del.TenantID, channel: e.del.ChannelID}
 		if _, ok := due[k]; !ok {
 			keys = append(keys, k)
 		}
@@ -404,7 +421,9 @@ func (d *LocalDispatcher) send(ctx context.Context, st *channelState, entries []
 			d.finish(e, LocalOutcomeFailed, errors.New(res.msg))
 		default:
 			wait := max(backoffDelay(e.attempts, d.opts.Jitter()), res.retryAfter)
+			d.mu.Lock()
 			e.nextAttempt = d.opts.Now().Add(wait)
+			d.mu.Unlock()
 			d.logFailure(e, res, true)
 		}
 	}

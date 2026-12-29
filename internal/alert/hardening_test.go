@@ -190,3 +190,105 @@ func TestBlockedChannelDoesNotStarveOtherTenants(t *testing.T) {
 		t.Fatalf("c-good attempts = %d, want 1 (blocked c-bad starved c-good)", a.Attempts)
 	}
 }
+
+type staleDueState struct {
+	store.State
+	onCall func(call int, real []store.AlertDelivery) []store.AlertDelivery
+	calls  atomic.Int32
+}
+
+func (s *staleDueState) DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]store.AlertDelivery, error) {
+	real, err := s.State.DueAlertsFair(ctx, nowMs, perChannel, limit)
+	if err != nil {
+		return nil, err
+	}
+	n := int(s.calls.Add(1))
+	if s.onCall != nil {
+		return s.onCall(n, real), nil
+	}
+	return real, nil
+}
+
+type hookDeliverer struct {
+	send func(ctx context.Context, t Target, p cluster.AlertPayload) error
+}
+
+func (h hookDeliverer) Send(ctx context.Context, t Target, p cluster.AlertPayload) error {
+	return h.send(ctx, t, p)
+}
+
+func TestDispatcherDoesNotRedeliverStaleDueSnapshot(t *testing.T) {
+	t.Parallel()
+	f := newFixture(t)
+	clk, key := downAlert(t, f, store.ChannelWebhook, 0)
+
+	var sends atomic.Int32
+	inSend := make(chan struct{}, 1)
+	releaseSend := make(chan struct{})
+	var snapshot []store.AlertDelivery
+	secondInQuery := make(chan struct{}, 1)
+	releaseSecondQuery := make(chan struct{})
+
+	state := &staleDueState{
+		State: f.state,
+		onCall: func(call int, real []store.AlertDelivery) []store.AlertDelivery {
+			if call == 1 {
+				snapshot = append([]store.AlertDelivery(nil), real...)
+				return real
+			}
+			if call == 2 {
+				secondInQuery <- struct{}{}
+				<-releaseSecondQuery
+				return snapshot // stale pre-ack snapshot
+			}
+			return real
+		},
+	}
+
+	d := NewDispatcher(DispatcherOptions{
+		State: state, Cluster: f.node, Keyring: f.kr,
+		Sender: hookDeliverer{send: func(_ context.Context, _ Target, _ cluster.AlertPayload) error {
+			if sends.Add(1) == 1 {
+				inSend <- struct{}{}
+				<-releaseSend
+			}
+			return nil
+		}},
+		IsLeader: func() bool { return true }, MaxAttempts: 10,
+		Logger: slog.New(slog.DiscardHandler), Now: clk.now, Jitter: func() float64 { return 0.5 },
+	})
+
+	// Round 1 starts the worker and blocks inside Send.
+	wg1, err := d.dispatchDue(f.ctx)
+	if err != nil {
+		t.Fatalf("round 1 dispatchDue: %v", err)
+	}
+	<-inSend
+
+	// Round 2 enters DueAlertsFair while round 1's channel is still busy.
+	round2Done := make(chan error, 1)
+	go func() {
+		wg2, err := d.dispatchDue(f.ctx)
+		if wg2 != nil {
+			wg2.Wait()
+		}
+		round2Done <- err
+	}()
+	<-secondInQuery
+
+	// Finish round 1 (acks entry and clears busy[k]) before round 2 returns its stale snapshot.
+	close(releaseSend)
+	wg1.Wait()
+	a, err := f.state.GetAlert(f.ctx, key, testChannelID)
+	if err != nil || a.State != store.AlertDelivered {
+		t.Fatalf("alert after round 1 = %+v, %v; want delivered", a, err)
+	}
+
+	close(releaseSecondQuery)
+	if err := <-round2Done; err != nil {
+		t.Fatalf("round 2 dispatchDue: %v", err)
+	}
+	if got := sends.Load(); got != 1 {
+		t.Fatalf("sends = %d, want 1 (stale DueAlertsFair snapshot redelivered alert)", got)
+	}
+}

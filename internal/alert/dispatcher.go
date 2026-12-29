@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
 	"runtime/debug"
 	"slices"
@@ -124,6 +125,11 @@ type Dispatcher struct {
 	// mu guards reminders, the last reminder proposed per monitor.
 	mu        sync.Mutex
 	reminders map[string]reminderProposal
+
+	// dispatchMu serializes dispatchDue snapshot-to-start so a concurrent tick
+	// cannot start a channel worker from a stale DueAlertsFair snapshot taken
+	// before an earlier worker finished and cleared busy.
+	dispatchMu sync.Mutex
 
 	// chMu guards channels, busy, tenantActive, and the in-memory rate and bundle state per channel.
 	chMu         sync.Mutex
@@ -291,15 +297,18 @@ func (d *Dispatcher) DeliverDue(ctx context.Context) error {
 // dispatchDue plans fair, per-channel outbox work and starts non-blocking
 // channel workers, returning a WaitGroup for the workers launched in this round.
 func (d *Dispatcher) dispatchDue(ctx context.Context) (*sync.WaitGroup, error) {
+	d.dispatchMu.Lock()
+	defer d.dispatchMu.Unlock()
 	if !d.isLeader() {
 		return nil, nil
 	}
 	now := d.opts.Now()
 	perChannel := int(rateBurst)
 	d.chMu.Lock()
-	blockedOrBusy := len(d.busy)
+	busyAtStart := maps.Clone(d.busy)
+	blockedOrBusy := len(busyAtStart)
 	for k, st := range d.channels {
-		if !d.busy[k] && now.Before(st.blockedUntil) {
+		if !busyAtStart[k] && now.Before(st.blockedUntil) {
 			blockedOrBusy++
 		}
 	}
@@ -315,7 +324,7 @@ func (d *Dispatcher) dispatchDue(ctx context.Context) (*sync.WaitGroup, error) {
 			return nil, fmt.Errorf("load tenants: %w", err)
 		}
 	}
-	jobs, skipped := d.plan(ctx, now, due, suspended)
+	jobs, skipped := d.plan(ctx, now, due, suspended, busyAtStart)
 	d.skipped = skipped
 	if skipped > 0 {
 		d.opts.Logger.Debug("alerts of suspended tenants not sent", "count", skipped)
@@ -355,7 +364,7 @@ func (d *Dispatcher) isLeader() bool {
 
 // plan decides which due entries go out in this round, per channel. It also
 // returns how many entries it left out because their tenant is suspended.
-func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertDelivery, suspended map[string]bool) ([]job, int) {
+func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertDelivery, suspended map[string]bool, busyAtStart map[channelKey]bool) ([]job, int) {
 	var keys []channelKey
 	groups := make(map[channelKey][]store.AlertDelivery)
 	skipped := 0
@@ -372,6 +381,9 @@ func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertD
 	}
 	var jobs []job
 	for _, k := range keys {
+		if busyAtStart[k] {
+			continue
+		}
 		ch, err := d.opts.State.GetChannel(ctx, k.tenant, k.channel)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
