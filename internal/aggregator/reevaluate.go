@@ -45,23 +45,42 @@ type Change struct {
 func Reevaluate(m store.Monitor, from store.MonitorStatus, fromMs, toMs int64, hbs []store.Heartbeat, responsible []string, maintenance func(at time.Time) bool) []Change {
 	w := &watch{}
 	w.configure(m, time.Second, defaultReportDelay)
-	return reevaluateWatch(w, m, from, fromMs, toMs, hbs, responsible)(maintenance)
+	return reevaluateWatch(context.Background(), w, m, from, fromMs, toMs, hbs, responsible)(maintenance)
 }
 
-func reevaluateWatch(w *watch, m store.Monitor, from store.MonitorStatus, fromMs, toMs int64, hbs []store.Heartbeat, responsible []string) func(func(at time.Time) bool) []Change {
+func reevaluateWatch(ctx context.Context, w *watch, m store.Monitor, from store.MonitorStatus, fromMs, toMs int64, hbs []store.Heartbeat, responsible []string) func(func(at time.Time) bool) []Change {
 	return func(maintenance func(at time.Time) bool) []Change {
 		if w.intervalMs <= 0 || toMs <= fromMs {
 			return nil
 		}
 		ids := sortedUniqueIDs(responsible)
-		loadWatchHeartbeats(w, m, hbs)
+		filtered := filterAndSortHeartbeats(m, hbs)
+		w.hbs = make(map[hbKey]store.Heartbeat)
 
 		t := &tracker{status: from}
+		lastEmitted := from
 		k := firstSlotAtOrAfter(w, fromMs)
+		loIdx, hiIdx := 0, 0
 		var out []Change
 		afterMaintenance := false
 		for ; w.start(k) < toMs; k++ {
+			if ctx.Err() != nil {
+				return out
+			}
 			startMs := w.start(k)
+			winLo, winHi := w.start(k-1), w.start(k+1)
+			for hiIdx < len(filtered) && filtered[hiIdx].TsMs < winHi {
+				hb := filtered[hiIdx]
+				hiIdx++
+				if hb.TsMs >= winLo {
+					w.hbs[hbKey{hb.NodeID, hb.Incarnation, hb.Seq}] = hb
+				}
+			}
+			for loIdx < hiIdx && filtered[loIdx].TsMs < winLo {
+				hb := filtered[loIdx]
+				loIdx++
+				delete(w.hbs, hbKey{hb.NodeID, hb.Incarnation, hb.Seq})
+			}
 			if maintenance != nil && maintenance(time.UnixMilli(startMs)) {
 				t.resetStreaks()
 				afterMaintenance = true
@@ -73,7 +92,10 @@ func reevaluateWatch(w *watch, m store.Monitor, from store.MonitorStatus, fromMs
 				afterMaintenance = false
 			}
 			if c, ok := evaluateSlot(w, t, m, k, startMs, ids); ok {
-				out = append(out, c)
+				if c.Status != lastEmitted {
+					out = append(out, c)
+					lastEmitted = c.Status
+				}
 			}
 		}
 		return out
@@ -86,13 +108,29 @@ func sortedUniqueIDs(responsible []string) []string {
 	return slices.Compact(ids)
 }
 
-func loadWatchHeartbeats(w *watch, m store.Monitor, hbs []store.Heartbeat) {
-	w.hbs = make(map[hbKey]store.Heartbeat, len(hbs))
+func filterAndSortHeartbeats(m store.Monitor, hbs []store.Heartbeat) []store.Heartbeat {
+	out := make([]store.Heartbeat, 0, len(hbs))
 	for _, hb := range hbs {
 		if hb.TenantID == m.TenantID && hb.MonitorID == m.ID {
-			w.hbs[hbKey{hb.NodeID, hb.Incarnation, hb.Seq}] = hb
+			out = append(out, hb)
 		}
 	}
+	slices.SortFunc(out, func(a, b store.Heartbeat) int {
+		switch {
+		case a.TsMs != b.TsMs:
+			if a.TsMs < b.TsMs {
+				return -1
+			}
+			return 1
+		case a.Seq < b.Seq:
+			return -1
+		case a.Seq > b.Seq:
+			return 1
+		default:
+			return 0
+		}
+	})
+	return out
 }
 
 func firstSlotAtOrAfter(w *watch, fromMs int64) int64 {
@@ -153,5 +191,5 @@ func (a *Aggregator) ReevaluateGap(ctx context.Context, m store.Monitor, from st
 	if a.opts.Maintenance != nil {
 		maintenance = func(at time.Time) bool { return a.opts.Maintenance(m, at) }
 	}
-	return reevaluateWatch(w, m, from, fromMs, toMs, hbs, a.responsible(m, registry))(maintenance), nil
+	return reevaluateWatch(ctx, w, m, from, fromMs, toMs, hbs, a.responsible(m, registry))(maintenance), nil
 }

@@ -13,6 +13,8 @@ import (
 // deviationWindow is how far back the deviation statistics reach (ADR 0022).
 const deviationWindow = 5 * time.Minute
 
+const maxDeviationEvents = 100_000
+
 // DeviationStats counts the check slots in which the leader compared one node
 // with its peers (ADR 0022).
 type DeviationStats struct {
@@ -55,9 +57,19 @@ func (a *Aggregator) recordDeviation(w *watch, k int64, reports []store.Heartbea
 			continue
 		}
 		a.deviationSeen[key] = startMs
+		if len(a.deviations) >= maxDeviationEvents {
+			a.pruneDeviation(a.opts.Now().UnixMilli() - deviationWindow.Milliseconds())
+			if len(a.deviations) >= maxDeviationEvents {
+				continue
+			}
+		}
 		a.deviations = append(a.deviations, deviationEvent{startMs: startMs, nodeID: r.NodeID, down: r.Status == store.CheckDown})
 	}
-	a.pruneDeviation(a.opts.Now().UnixMilli() - deviationWindow.Milliseconds())
+	nowMs := a.opts.Now().UnixMilli()
+	if a.lastDeviationPruneMs == 0 || nowMs-a.lastDeviationPruneMs >= time.Second.Milliseconds() {
+		a.pruneDeviation(nowMs - deviationWindow.Milliseconds())
+		a.lastDeviationPruneMs = nowMs
+	}
 }
 
 // pruneDeviation forgets the slots that start before limitMs.

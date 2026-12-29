@@ -96,8 +96,9 @@ type Aggregator struct {
 	registry    []store.Node
 	registryAt  time.Time
 	// deviations and deviationSeen hold the slots counted for Deviation (ADR 0022).
-	deviations    []deviationEvent
-	deviationSeen map[deviationKey]int64
+	deviations           []deviationEvent
+	deviationSeen        map[deviationKey]int64
+	lastDeviationPruneMs int64
 	// handover holds, per monitor, the end of the window the gap job
 	// re-evaluated (ADR 0033). The next rebuild of that monitor replays from
 	// there. The gap job clears them when its leadership starts.
@@ -253,7 +254,14 @@ func (a *Aggregator) step(ctx context.Context) {
 		return
 	}
 	nowMs := now.UnixMilli()
+	if nowMs-a.lastDeviationPruneMs >= time.Second.Milliseconds() {
+		a.pruneDeviation(nowMs - deviationWindow.Milliseconds())
+		a.lastDeviationPruneMs = nowMs
+	}
 	for _, w := range a.watches {
+		if ctx.Err() != nil {
+			return
+		}
 		a.process(ctx, w, nowMs, registry)
 	}
 }
@@ -309,6 +317,9 @@ func (a *Aggregator) process(ctx context.Context, w *watch, nowMs int64, registr
 	responsible := a.responsible(w.m, registry)
 	rebuilt := false
 	for {
+		if ctx.Err() != nil {
+			return
+		}
 		skipStalledRounds(w, nowMs, rebuilt)
 		k := w.next
 		if !w.due(k, nowMs, responsible) {
@@ -337,7 +348,7 @@ func (a *Aggregator) process(ctx context.Context, w *watch, nowMs int64, registr
 // (ADR 0033), so the clamp skips it then.
 func skipStalledRounds(w *watch, nowMs int64, rebuilt bool) {
 	floor := w.slotOf(nowMs) - w.lookback()
-	if !rebuilt && w.ready && w.next < floor {
+	if !rebuilt && w.next < floor {
 		w.next = floor
 	}
 }

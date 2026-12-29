@@ -128,7 +128,8 @@ export function toMaintenanceInput(
 export function fromMaintenanceWindow(w: MaintenanceWindow, browserZone: string): WindowFormValue {
   const s = w.schedule;
   const recurring = s.kind === 'recurring';
-  const timezone = s.timezone || (recurring ? 'UTC' : browserZone);
+  const timezone =
+    s.timezone && isValidTimeZone(s.timezone) ? s.timezone : recurring ? 'UTC' : browserZone;
   const base = emptyWindowValue(timezone);
   const simple = recurring && s.cron ? parseSimpleCron(s.cron) : null;
   const preset: PresetChoice = simple && simple.kind !== 'weekdays' ? simple.kind : 'custom';

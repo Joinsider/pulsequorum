@@ -116,24 +116,56 @@ func (s *Schedule) Occurrence(at time.Time) (start, end time.Time, ok bool) {
 		}
 		return time.Time{}, time.Time{}, false
 	}
+	if s.startsMs != 0 && at.UnixMilli() < s.startsMs {
+		return time.Time{}, time.Time{}, false
+	}
 
-	// A start st is a candidate if at-duration < st <= at. Local days are
-	// scanned with slack on both sides because a local wall time can map to
-	// an instant on an adjacent UTC day.
-	first := civilDay(at.Add(-s.duration - 2*dstSlack).In(s.loc))
-	last := civilDay(at.In(s.loc)).AddDate(0, 0, 1)
-	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
-		for _, st := range s.startsOn(day) {
-			en := st.Add(s.duration)
-			if st.After(at) || !at.Before(en) || !s.inBounds(st) {
-				continue
-			}
-			if !ok || en.After(end) {
-				start, end, ok = st, en, true
+	// A start st is a candidate if at-duration < st <= at. Search backwards
+	// lazily from the latest candidate day and return the first match (since
+	// duration is constant, the latest start also has the latest end).
+	lo := at.Add(-s.duration - 2*dstSlack)
+	hi := at
+	if s.startsMs != 0 {
+		if startsAt := time.UnixMilli(s.startsMs).Add(-dstSlack); startsAt.After(lo) {
+			lo = startsAt
+		}
+	}
+	if s.endsMs != 0 {
+		if endsAt := time.UnixMilli(s.endsMs); endsAt.Before(hi) {
+			hi = endsAt
+		}
+	}
+	if hi.Before(lo) {
+		return time.Time{}, time.Time{}, false
+	}
+
+	first := civilDay(lo.In(s.loc))
+	last := civilDay(hi.In(s.loc)).AddDate(0, 0, 1)
+	stopBefore := at.Add(-dstSlack)
+	for day := last; !day.Before(first); day = day.AddDate(0, 0, -1) {
+		if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
+			continue
+		}
+		for hour := 23; hour >= 0; hour-- {
+			for minute := 59; minute >= 0; minute-- {
+				if !s.cron.matchesClock(hour, minute) {
+					continue
+				}
+				st := resolveLocal(day.Year(), day.Month(), day.Day(), hour, minute, s.loc)
+				en := st.Add(s.duration)
+				if st.After(at) || !s.inBounds(st) {
+					continue
+				}
+				if at.Before(en) {
+					return st, en, true
+				}
+				if en.Before(stopBefore) {
+					return time.Time{}, time.Time{}, false
+				}
 			}
 		}
 	}
-	return start, end, ok
+	return time.Time{}, time.Time{}, false
 }
 
 // NextStart returns the first window start strictly after after. It searches
@@ -146,19 +178,38 @@ func (s *Schedule) NextStart(after time.Time) (time.Time, bool) {
 		}
 		return time.Time{}, false
 	}
+	if s.endsMs != 0 && s.endsMs <= after.UnixMilli() {
+		return time.Time{}, false
+	}
 
-	local := after.In(s.loc)
-	first := civilDay(local).AddDate(0, 0, -1)
-	last := civilDay(local).AddDate(searchYears, 0, 1)
+	last := civilDay(after.In(s.loc)).AddDate(searchYears, 0, 1)
+	searchFrom := after
+	if s.startsMs != 0 {
+		startsAt := time.UnixMilli(s.startsMs)
+		if startsAt.After(last.Add(dstSlack)) {
+			return time.Time{}, false
+		}
+		if startsAt.After(searchFrom) {
+			searchFrom = startsAt
+		}
+	}
+	first := civilDay(searchFrom.In(s.loc)).AddDate(0, 0, -1)
 	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
-		// Starts are monotonic in local time, so the first one past the
-		// end bound ends the search.
-		for _, st := range s.startsOn(day) {
-			if s.endsMs != 0 && st.UnixMilli() >= s.endsMs {
-				return time.Time{}, false
-			}
-			if s.inBounds(st) && st.After(after) {
-				return st, true
+		if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
+			continue
+		}
+		for hour := 0; hour < 24; hour++ {
+			for minute := 0; minute < 60; minute++ {
+				if !s.cron.matchesClock(hour, minute) {
+					continue
+				}
+				st := resolveLocal(day.Year(), day.Month(), day.Day(), hour, minute, s.loc)
+				if s.endsMs != 0 && st.UnixMilli() >= s.endsMs {
+					return time.Time{}, false
+				}
+				if s.inBounds(st) && st.After(after) {
+					return st, true
+				}
 			}
 		}
 	}
@@ -172,23 +223,6 @@ func (s *Schedule) inBounds(st time.Time) bool {
 		return false
 	}
 	return s.endsMs == 0 || ms < s.endsMs
-}
-
-// startsOn returns the start instants of all matches on the civil day (a
-// UTC-coded date), in ascending order.
-func (s *Schedule) startsOn(day time.Time) []time.Time {
-	if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
-		return nil
-	}
-	var starts []time.Time
-	for hour := 0; hour < 24; hour++ {
-		for minute := 0; minute < 60; minute++ {
-			if s.cron.matchesClock(hour, minute) {
-				starts = append(starts, resolveLocal(day.Year(), day.Month(), day.Day(), hour, minute, s.loc))
-			}
-		}
-	}
-	return starts
 }
 
 // resolveLocal maps a wall-clock time in loc to the instant a window starts at.

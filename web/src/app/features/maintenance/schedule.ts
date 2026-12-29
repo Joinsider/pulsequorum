@@ -53,10 +53,11 @@ export function formatLocalInput(w: WallTime): string {
 const partFormatters = new Map<string, Intl.DateTimeFormat>();
 
 function partsOf(timeZone: string, utcMs: number): Record<string, number> {
-  let fmt = partFormatters.get(timeZone);
+  const zone = safeTimeZone(timeZone) ?? 'UTC';
+  let fmt = partFormatters.get(zone);
   if (!fmt) {
     fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone,
+      timeZone: zone,
       hourCycle: 'h23',
       year: 'numeric',
       month: 'numeric',
@@ -65,7 +66,7 @@ function partsOf(timeZone: string, utcMs: number): Record<string, number> {
       minute: 'numeric',
       second: 'numeric',
     });
-    partFormatters.set(timeZone, fmt);
+    partFormatters.set(zone, fmt);
   }
   const out: Record<string, number> = {};
   for (const p of fmt.formatToParts(new Date(utcMs))) {
@@ -134,6 +135,14 @@ export function isValidTimeZone(timeZone: string): boolean {
   }
 }
 
+/** Returns timeZone if Intl supports it, undefined if empty, or 'UTC' otherwise. */
+export function safeTimeZone(timeZone?: string): string | undefined {
+  if (!timeZone) {
+    return undefined;
+  }
+  return isValidTimeZone(timeZone) ? timeZone : 'UTC';
+}
+
 /** The browser's own time zone, or UTC if it cannot be determined. */
 export function browserTimeZone(): string {
   return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -148,10 +157,11 @@ export function listTimeZones(): string[] {
 
 /** Formats an instant in a time zone (or the browser zone when omitted). */
 export function formatInstant(utcMs: number, lang: string, timeZone?: string): string {
+  const zone = safeTimeZone(timeZone);
   return new Intl.DateTimeFormat(lang, {
     dateStyle: 'medium',
     timeStyle: 'short',
-    ...(timeZone ? { timeZone } : {}),
+    ...(zone ? { timeZone: zone } : {}),
   }).format(utcMs);
 }
 
@@ -162,10 +172,11 @@ export function formatInterval(
   lang: string,
   timeZone?: string,
 ): string {
+  const zone = safeTimeZone(timeZone);
   return new Intl.DateTimeFormat(lang, {
     dateStyle: 'medium',
     timeStyle: 'short',
-    ...(timeZone ? { timeZone } : {}),
+    ...(zone ? { timeZone: zone } : {}),
   }).formatRange(fromMs, toMs);
 }
 
