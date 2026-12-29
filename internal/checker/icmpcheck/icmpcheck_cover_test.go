@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -138,7 +139,7 @@ func TestCheckRefusesBrokenConfigAndMissingMode(t *testing.T) {
 }
 
 // TestCheckBlocksPrivateLiteralBeforeSending: an address the policy refuses is
-// reported as SSRF-blocked with its resolved IP, with no packet sent.
+// reported as SSRF-blocked without leaking the resolved IP, with no packet sent.
 func TestCheckBlocksPrivateLiteralBeforeSending(t *testing.T) {
 	t.Parallel()
 	env := &checker.Env{Dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}, ICMPMode: ModeUnprivileged}
@@ -146,8 +147,11 @@ func TestCheckBlocksPrivateLiteralBeforeSending(t *testing.T) {
 	if res.ErrorClass != checker.ClassSSRFBlocked {
 		t.Fatalf("result = %s/%s %s", res.Status, res.ErrorClass, res.Message)
 	}
-	if res.Details["resolvedIp"] != "10.1.2.3" {
-		t.Errorf("details = %v, want the resolved IP", res.Details)
+	if _, leaked := res.Details["resolvedIp"]; leaked {
+		t.Errorf("details = %v, resolvedIp must not be exposed on SSRF block", res.Details)
+	}
+	if strings.Contains(res.Message, "10.1.2.3") {
+		t.Errorf("message leaked blocked IP: %q", res.Message)
 	}
 }
 

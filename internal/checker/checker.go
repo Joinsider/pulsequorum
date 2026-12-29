@@ -10,6 +10,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -78,9 +82,55 @@ type Result struct {
 	Details map[string]any
 }
 
-// Down returns a DOWN result for err, classified automatically.
+// Down returns a DOWN result for err, classified automatically. Internal
+// target, local node, and resolver addresses are omitted from tenant-visible
+// messages and SSRF-blocked details.
 func Down(err error, latencyMs int, details map[string]any) Result {
-	return Result{Status: StatusDown, LatencyMs: latencyMs, Message: truncate(err.Error()), ErrorClass: Classify(err), Details: details}
+	class := Classify(err)
+	if class == ClassSSRFBlocked && details != nil {
+		delete(details, "resolvedIp")
+	}
+	return Result{Status: StatusDown, LatencyMs: latencyMs, Message: truncate(formatDownMessage(err)), ErrorClass: class, Details: details}
+}
+
+func formatDownMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+	switch e := err.(type) {
+	case *url.Error:
+		if e.Err != nil {
+			return formatDownMessage(e.Err)
+		}
+		return e.Op + " failed"
+	case *BlockedError:
+		return fmt.Sprintf("blocked by SSRF protection (%s)", e.Reason)
+	case *net.DNSError:
+		if e.Name != "" {
+			return fmt.Sprintf("lookup %s: %s", e.Name, e.Err)
+		}
+		return "dns lookup: " + e.Err
+	case *net.OpError:
+		if e.Err == nil {
+			return e.Op + " failed"
+		}
+		return e.Op + ": " + formatDownMessage(e.Err)
+	}
+	if inner := errors.Unwrap(err); inner != nil {
+		rawInner := inner.Error()
+		cleanInner := formatDownMessage(inner)
+		if cleanInner != rawInner {
+			msg := err.Error()
+			if replaced := strings.Replace(msg, rawInner, cleanInner, 1); replaced != msg {
+				return replaced
+			}
+			return cleanInner
+		}
+	}
+	if errors.Is(err, ErrSSRFBlocked) {
+		return ErrSSRFBlocked.Error()
+	}
+	return err.Error()
 }
 
 func truncate(s string) string {

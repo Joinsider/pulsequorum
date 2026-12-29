@@ -102,6 +102,22 @@ func TestRedirectLimit(t *testing.T) {
 	expect(t, res, checker.StatusDown, checker.ClassAssertion)
 }
 
+func TestSSRFBlockRedactsResolvedIP(t *testing.T) {
+	srv := newServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	})
+	guarded := &checker.Env{Dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}, UserAgent: "Pulsequorum/test"}
+	raw, _ := json.Marshal(map[string]any{"url": srv.URL})
+	res := (&Checker{}).Check(context.Background(), guarded, raw)
+	expect(t, res, checker.StatusDown, checker.ClassSSRFBlocked)
+	if _, leaked := res.Details["resolvedIp"]; leaked {
+		t.Errorf("blocked HTTP result leaked resolvedIp: %v", res.Details)
+	}
+	if strings.Contains(res.Message, "127.0.0.1") {
+		t.Errorf("blocked HTTP message leaked IP: %q", res.Message)
+	}
+}
+
 func TestRedirectHeaderStripping(t *testing.T) {
 	var gotAPIKey, gotAuth, gotCookie atomic.Value
 	target := newServer(t, func(w http.ResponseWriter, r *http.Request) {

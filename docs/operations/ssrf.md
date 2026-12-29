@@ -30,6 +30,7 @@ The list is fixed in code (`checker.BlockPrivate`, `internal/checker/dialer.go`)
 | `10.0.0.0/8`      | private                                                |
 | `100.64.0.0/10`   | carrier-grade NAT                                      |
 | `127.0.0.0/8`     | loopback                                               |
+| `168.63.129.16/32` | cloud platform service (Azure WireServer)             |
 | `169.254.0.0/16`  | link-local, incl. cloud metadata (`169.254.169.254`)   |
 | `172.16.0.0/12`   | private                                                |
 | `192.0.0.0/24`    | IETF protocol assignments                              |
@@ -109,7 +110,7 @@ The protection knows only the blocked ranges. It does not detect whether a publi
 - **Authentication instead of IP trust:** protect services that should be reached only by nodes with a token or mTLS. Communication between the voters (Raft, gRPC) already uses mTLS.
 - **Protect metrics:** bind `/metrics` only to private interfaces (`METRICS_ADDR` set to an internal address), or protect it with `METRICS_TOKEN` or `METRICS_TOKEN_FILE`.
 - **Filter egress:** restrict the outgoing traffic of the nodes at the network level, for example with a host firewall or security groups. A node needs only the target ports that the checks actually use. Internal networks and metadata addresses must be blocked there as well.
-- **Error messages (open point):** the message of a failed check may contain the node's local address on read errors. This is not yet fixed. Tenants see these messages; for sensitive networks, do not use the node addresses on public interfaces, and set up the egress filter (above).
+- **Error messages:** local node addresses, resolver addresses, and SSRF-blocked target addresses are stripped from tenant-visible check error messages and `ssrf_blocked` details. For sensitive networks, still avoid exposing node addresses unnecessarily and set up the egress filter (above).
 
 ## 7. Error patterns
 

@@ -22,7 +22,7 @@ type BlockedError struct {
 }
 
 func (e *BlockedError) Error() string {
-	return fmt.Sprintf("connection to %s blocked by SSRF protection (%s)", e.Addr, e.Reason)
+	return fmt.Sprintf("blocked by SSRF protection (%s)", e.Reason)
 }
 
 // Is makes errors.Is(err, ErrSSRFBlocked) work.
@@ -104,6 +104,7 @@ var blockedPrefixes = func() []struct {
 		{"10.0.0.0/8", "private"},
 		{"100.64.0.0/10", "carrier-grade NAT"},
 		{"127.0.0.0/8", "loopback"},
+		{"168.63.129.16/32", "cloud platform service"},
 		{"169.254.0.0/16", "link-local / cloud metadata"},
 		{"172.16.0.0/12", "private"},
 		{"192.0.0.0/24", "IETF protocol assignments"},

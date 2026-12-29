@@ -176,10 +176,18 @@ func TestTargetsAnyBlockedRanges(t *testing.T) {
 	if !tg.Any() {
 		t.Fatal("any: Any() = false")
 	}
-	allowed := []string{"8.8.8.8", "10.1.2.3"}
+	allowed := []string{"8.8.8.8", "10.1.2.3", "64:ff9b::10.0.0.5"}
 	blocked := []string{
-		"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "224.0.0.1",
+		"127.0.0.1", "::1", "168.63.129.16", "169.254.169.254", "fe80::1", "224.0.0.1",
 		"0.0.0.0", "::", "255.255.255.255", "ff02::1",
+		"fd00:ec2::254",
+		"64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::a83f:8110",
+		"64:ff9b:1::1",
+		"2002:a9fe:a9fe::1", "2002:7f00:1::1",
+		"::127.0.0.1", "::169.254.169.254",
+		"::ffff:0:127.0.0.1",
+		// Teredo encoding of 169.254.169.254 (0xa9fea9fe ^ 0xffffffff = 0x56015601).
+		"2001:0000:4136:e378:8000:63bf:5601:5601",
 	}
 	for _, s := range allowed {
 		if !tg.AllowAddrPort(netip.AddrPortFrom(netip.MustParseAddr(s), 443)) {
