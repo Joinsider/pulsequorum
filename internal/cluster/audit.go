@@ -76,6 +76,7 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_PutStatusPage]():          auditAlways,
 	reflect.TypeFor[*pb.Command_SetStatusPagePublished](): auditAlways,
 	reflect.TypeFor[*pb.Command_DeleteStatusPage]():       auditAlways,
+	reflect.TypeFor[*pb.Command_RotateSecretKeys]():       auditAlways,
 
 	// Operational commands: state, alert delivery, sessions, health, history,
 	// system alerts, checkpoints and the pruning itself.
@@ -322,6 +323,8 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return []auditRecord{{tenantID: tenantID, action: action, objectKind: "status_page", objectID: p.SetStatusPagePublished.GetId()}}
 	case *pb.Command_DeleteStatusPage:
 		return []auditRecord{{tenantID: tenantID, action: "status_page.delete", objectKind: "status_page", objectID: p.DeleteStatusPage.GetId()}}
+	case *pb.Command_RotateSecretKeys:
+		return []auditRecord{systemRecord("secret_keys.rotate", "secret_keys", "all")}
 	}
 	return nil
 }

@@ -86,7 +86,7 @@ func applyRecordPushes(ctx context.Context, tx store.StateTx, cmd *pb.Command, c
 	for _, p := range c.GetPushes() {
 		_, err := tx.RecordPush(ctx, store.Push{
 			TenantID: p.GetTenantId(), MonitorID: p.GetMonitorId(), ReceivedMs: p.GetReceivedMs(),
-			Down: p.GetDown(), Message: p.GetMessage(),
+			Down: p.GetDown(), Message: p.GetMessage(), TokenHash: p.GetTokenHash(),
 		})
 		if err != nil {
 			return nil, storeError(err)
@@ -111,6 +111,7 @@ func NewRecordPushes(pushes []store.Push) *pb.Command {
 	for _, p := range pushes {
 		out = append(out, &pb.RecordPushes_Push{
 			TenantId: p.TenantID, MonitorId: p.MonitorID, ReceivedMs: p.ReceivedMs, Down: p.Down, Message: p.Message,
+			TokenHash: p.TokenHash,
 		})
 	}
 	return stamp(&pb.Command{

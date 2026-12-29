@@ -41,11 +41,17 @@ type CADocument struct {
 // JoinTokenDocument is the JSON document of a join token inside PutEntity.
 // SecretHash is pki.HashSecret of the secret; the secret itself never arrives.
 type JoinTokenDocument struct {
-	SecretHash string `json:"secretHash"`
-	Role       string `json:"role"`
-	TenantID   string `json:"tenantId,omitempty"`
-	ExpiresMs  int64  `json:"expiresMs"`
+	SecretHash      string `json:"secretHash"`
+	Role            string `json:"role"`
+	TenantID        string `json:"tenantId,omitempty"`
+	ExpiresMs       int64  `json:"expiresMs"`
+	CAFingerprint   string `json:"caFingerprint,omitempty"`
+	CreatedByUserID string `json:"createdByUserId,omitempty"`
 }
+
+// revokedProbeFallbackTTLMs is used when revoking a probe with no recorded
+// certificate expiry (matches pki.LeafValidity = 90 days).
+const revokedProbeFallbackTTLMs = int64(90 * 24 * time.Hour / time.Millisecond)
 
 // JoinTokenResult is the result of RedeemJoinToken: the role and tenant the
 // joining node is granted.
@@ -186,16 +192,39 @@ func applyPutJoinToken(ctx context.Context, tx store.StateTx, cmd *pb.Command, p
 		}
 	}
 
-	_, err := tx.GetJoinToken(ctx, id)
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel && doc.CAFingerprint != "" {
+		active, _, err := clusterCAs(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if active.Fingerprint != doc.CAFingerprint {
+			return nil, &CommandError{Code: CodeConflict, Message: "the pinned cluster CA is no longer active"}
+		}
+	}
+
+	_, err = tx.GetJoinToken(ctx, id)
 	switch {
 	case err == nil:
 		return nil, &CommandError{Code: CodeConflict, Message: "join token already exists"}
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
+	// Below the level the creator is not stored: voters of the previous version
+	// ignore the field, and the state of all voters has to stay equal.
+	createdBy := ""
+	if level >= HardeningCommandLevel {
+		createdBy = doc.CreatedByUserID
+		if createdBy == "" && cmd.GetActor().GetKind() == pb.Actor_KIND_USER {
+			createdBy = cmd.GetActor().GetId()
+		}
+	}
 	err = tx.InsertJoinToken(ctx, store.JoinToken{
 		ID: id, SecretHash: doc.SecretHash, Role: doc.Role, TenantID: doc.TenantID,
-		ExpiresMs: doc.ExpiresMs, CreatedMs: issuedAt,
+		ExpiresMs: doc.ExpiresMs, CreatedMs: issuedAt, CreatedByUserID: createdBy,
 	})
 	if err != nil {
 		return nil, storeError(err)
@@ -271,7 +300,18 @@ func checkPrivateProbeQuota(ctx context.Context, tx store.StateTx, tn store.Tena
 	if err != nil {
 		return storeError(err)
 	}
-	if probes+openTokens >= *lim.MaxPrivateProbes {
+	redeemedPending := 0
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if level >= HardeningCommandLevel {
+		redeemedPending, err = tx.CountUnregisteredRedeemedTenantJoinTokens(ctx, tn.ID, issuedAt)
+		if err != nil {
+			return storeError(err)
+		}
+	}
+	if probes+openTokens+redeemedPending >= *lim.MaxPrivateProbes {
 		return &CommandError{
 			Code:    CodeLimitExceeded,
 			Message: fmt.Sprintf("private probe limit reached: plan %q allows %d private probes", tn.Plan, *lim.MaxPrivateProbes),
@@ -362,7 +402,27 @@ func applyRevokeNode(ctx context.Context, tx store.StateTx, cmd *pb.Command, r *
 		}
 	}
 	now := cmd.GetIssuedAtMs()
-	if err := tx.PutRevokedNode(ctx, store.RevokedNode{NodeID: id, RevokedMs: now}); err != nil {
+	rn := store.RevokedNode{NodeID: id, RevokedMs: now}
+	if level >= HardeningCommandLevel {
+		role := r.GetRole()
+		if role == "" && nodeErr == nil {
+			role = existing.Role
+		}
+		notAfter := r.GetNotAfterMs()
+		if notAfter == 0 {
+			maxNotAfter, err := tx.MaxIssuedCertNotAfter(ctx, id)
+			if err != nil {
+				return nil, storeError(err)
+			}
+			notAfter = maxNotAfter
+		}
+		if notAfter == 0 && role == store.NodeRoleProbe {
+			notAfter = now + revokedProbeFallbackTTLMs
+		}
+		rn.Role = role
+		rn.NotAfterMs = notAfter
+	}
+	if err := tx.PutRevokedNode(ctx, rn); err != nil {
 		return nil, storeError(err)
 	}
 	// The registry entry goes with the node (ADR 0017).
@@ -372,6 +432,11 @@ func applyRevokeNode(ctx context.Context, tx store.StateTx, cmd *pb.Command, r *
 	if level >= ProbeCommandLevel {
 		if err := clearRevokedProbeAlerts(ctx, tx, id, existing, nodeErr == nil, now); err != nil {
 			return nil, err
+		}
+	}
+	if level >= HardeningCommandLevel {
+		if err := tx.PruneRevokedNodes(ctx, now); err != nil {
+			return nil, storeError(err)
 		}
 	}
 	return json.Marshal(RevokeNodeResult{RevokedMs: now})

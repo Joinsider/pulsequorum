@@ -111,13 +111,18 @@ func (h *Handlers) CreateApiToken(ctx context.Context, req gen.CreateApiTokenReq
 	if err != nil {
 		return nil, fmt.Errorf("new API token: %w", err)
 	}
+	expectedOrg := ""
+	if cluster.EffectiveCommandLevel(level) >= cluster.HardeningCommandLevel {
+		expectedOrg = p.OrgID
+	}
 	cmd := cluster.NewCreateAPIToken(uuid.NewString(), p.TenantID, nil, &pb.CreateAPIToken{
-		Id:          id,
-		Scope:       cluster.APITokenScopeTenant,
-		Name:        in.Name,
-		Role:        string(in.Role),
-		SecretHash:  secretHash,
-		ExpiresAtMs: in.ExpiresAt.UnixMilli(),
+		Id:            id,
+		Scope:         cluster.APITokenScopeTenant,
+		Name:          in.Name,
+		Role:          string(in.Role),
+		SecretHash:    secretHash,
+		ExpiresAtMs:   in.ExpiresAt.UnixMilli(),
+		ExpectedOrgId: expectedOrg,
 	})
 	if _, err := h.apply(ctx, cmd); err != nil {
 		return nil, err

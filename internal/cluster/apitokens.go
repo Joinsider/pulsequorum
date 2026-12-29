@@ -145,6 +145,15 @@ func applyCreateAPIToken(ctx context.Context, tx store.StateTx, cmd *pb.Command,
 	if tn.Suspended {
 		return nil, invalid("tenant %s is suspended", tenantID)
 	}
+	if c.GetExpectedOrgId() != "" {
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel && tn.ZitadelOrgID != c.GetExpectedOrgId() {
+			return nil, &CommandError{Code: CodeConflict, Message: "tenant organization changed; retry"}
+		}
+	}
 	if err := checkAPITokenFields(c, cmd.GetIssuedAtMs()); err != nil {
 		return nil, err
 	}
@@ -219,6 +228,15 @@ func applyPruneAudit(ctx context.Context, tx store.StateTx, cmd *pb.Command, p *
 	}
 	if err := tx.PruneAPITokens(ctx, p.GetTokensExpiredBeforeMs()); err != nil {
 		return nil, err
+	}
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel {
+		if err := tx.PruneRevokedNodes(ctx, issuedAt); err != nil {
+			return nil, err
+		}
 	}
 	return json.RawMessage("{}"), nil
 }

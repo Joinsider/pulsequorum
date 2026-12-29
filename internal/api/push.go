@@ -61,7 +61,7 @@ func (h *Handlers) servePush(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	stored := h.deps.Pushes.Accept(ctx, store.Push{
 		TenantID: pm.TenantID, MonitorID: pm.MonitorID, ReceivedMs: h.deps.Now().UnixMilli(),
-		Down: down, Message: cleanPushMessage(q.Get("msg")),
+		Down: down, Message: cleanPushMessage(q.Get("msg")), TokenHash: pm.TokenHash,
 	})
 	if stored {
 		w.WriteHeader(http.StatusNoContent)

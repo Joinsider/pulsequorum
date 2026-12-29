@@ -225,6 +225,7 @@ func applyUpdateTenant(ctx context.Context, tx store.StateTx, cmd *pb.Command, u
 		}
 		tn.Limits = limits
 	}
+	oldOrgID := tn.ZitadelOrgID
 	if u.OrgId != nil && u.GetOrgId() != tn.ZitadelOrgID {
 		if id == tenant.DefaultTenantID {
 			return nil, invalid("the organization of the default tenant is set by the server configuration")
@@ -239,6 +240,17 @@ func applyUpdateTenant(ctx context.Context, tx store.StateTx, cmd *pb.Command, u
 	tn.UpdatedMs = cmd.GetIssuedAtMs()
 	if err := tx.PutTenant(ctx, tn); err != nil {
 		return nil, storeError(err)
+	}
+	if oldOrgID != "" && tn.ZitadelOrgID != oldOrgID {
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel {
+			if err := tx.DeleteTenantAPITokens(ctx, id); err != nil {
+				return nil, storeError(err)
+			}
+		}
 	}
 	return json.Marshal(TenantResult{TenantID: id})
 }
@@ -314,11 +326,36 @@ func applyDeleteTenant(ctx context.Context, tx store.StateTx, cmd *pb.Command, d
 		}
 		for _, n := range nodes {
 			if n.Role == store.NodeRoleProbe && n.OwnerTenantID == id {
-				if err := tx.PutRevokedNode(ctx, store.RevokedNode{NodeID: n.ID, RevokedMs: now}); err != nil {
+				rn := store.RevokedNode{NodeID: n.ID, RevokedMs: now}
+				if level >= HardeningCommandLevel {
+					rn.Role = store.NodeRoleProbe
+					notAfter, err := tx.MaxIssuedCertNotAfter(ctx, n.ID)
+					if err != nil {
+						return nil, storeError(err)
+					}
+					if notAfter == 0 {
+						notAfter = now + revokedProbeFallbackTTLMs
+					}
+					rn.NotAfterMs = notAfter
+				}
+				if err := tx.PutRevokedNode(ctx, rn); err != nil {
 					return nil, storeError(err)
 				}
 				if err := tx.DeleteNode(ctx, n.ID); err != nil {
 					return nil, storeError(err)
+				}
+			}
+		}
+	}
+	if level >= HardeningCommandLevel {
+		pages, err := tx.ListStatusPages(ctx, id)
+		if err != nil {
+			return nil, storeError(err)
+		}
+		for _, sp := range pages {
+			if sp.Published {
+				if err := reserveSlug(ctx, tx, sp.Slug, id, now); err != nil {
+					return nil, err
 				}
 			}
 		}

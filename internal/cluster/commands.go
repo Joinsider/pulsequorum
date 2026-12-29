@@ -31,8 +31,18 @@ import (
 // version 11 the public node URL of voters (ADR 0036), version 12 RecordBackup
 // (ADR 0038), version 13 the CA rotation and the record of issued certificates
 // (ADR 0039), version 14 push monitors (ADR 0045), version 15 cluster CAs with
-// ML-DSA-65 (ADR 0048), version 16 public status pages (ADR 0046).
-const CommandVersion = 16
+// ML-DSA-65 (ADR 0048), version 16 public status pages (ADR 0046), version 17
+// security audit hardening (ADR 0049).
+const CommandVersion = 17
+
+// HardeningCommandLevel is the command level of the ADR 0049 security audit
+// hardening rules (FSM caps, revision/org/CA checks, leaf fingerprints,
+// push token pinning, slug tombstones, KEK rotation, template secrets).
+const HardeningCommandLevel = 17
+
+// MaxMaintenanceWindowsPerTenant caps maintenance windows per tenant in the
+// FSM at HardeningCommandLevel, matching the API cap (audit #34, #113).
+const MaxMaintenanceWindowsPerTenant = 100
 
 // StatusPageCommandLevel is the command level of the status page commands
 // (ADR 0046). Below it the FSM rejects them, and the table status_pages is not
@@ -217,14 +227,15 @@ type MonitorDocument struct {
 // encrypts URLEnc and the header values before proposing (ADR 0011, 0014);
 // the FSM rejects plaintext.
 type ChannelDocument struct {
-	Name            string            `json:"name"`
-	Kind            string            `json:"kind"`
-	URLEnc          string            `json:"urlEnc"`
-	WebhookMethod   string            `json:"webhookMethod,omitempty"`
-	WebhookHeaders  map[string]string `json:"webhookHeaders,omitempty"`
-	WebhookTemplate string            `json:"webhookTemplate,omitempty"`
-	Events          []string          `json:"events"`
-	IsDefault       bool              `json:"isDefault,omitempty"`
+	Name                   string            `json:"name"`
+	Kind                   string            `json:"kind"`
+	URLEnc                 string            `json:"urlEnc"`
+	WebhookMethod          string            `json:"webhookMethod,omitempty"`
+	WebhookHeaders         map[string]string `json:"webhookHeaders,omitempty"`
+	WebhookTemplate        string            `json:"webhookTemplate,omitempty"`
+	WebhookTemplateSecrets map[string]string `json:"webhookTemplateSecrets,omitempty"`
+	Events                 []string          `json:"events"`
+	IsDefault              bool              `json:"isDefault,omitempty"`
 }
 
 // AlertPayload is the content of an alert, built by the FSM from replicated
@@ -359,7 +370,16 @@ func NewPutSecretKey(requestID, keyID string, doc SecretKeyDocument) (*pb.Comman
 
 // NewPutChannel builds a command that creates (expectedRevision 0) or replaces a channel.
 func NewPutChannel(requestID, tenantID, channelID string, doc ChannelDocument, expectedRevision uint64) (*pb.Command, error) {
-	return newPut(requestID, tenantID, pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL, channelID, doc, expectedRevision)
+	cmd, err := newPut(requestID, tenantID, pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL, channelID, doc, expectedRevision)
+	if err != nil {
+		return nil, err
+	}
+	// Older voters ignore the field instead of rejecting it, so the command
+	// itself has to need the level.
+	if len(doc.WebhookTemplateSecrets) > 0 {
+		cmd.Version = HardeningCommandLevel
+	}
+	return cmd, nil
 }
 
 // NewDeleteChannel builds a command that deletes a channel.

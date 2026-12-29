@@ -48,13 +48,13 @@ func (f *fakePushReceiver) last(t *testing.T) store.Push {
 	return f.got[len(f.got)-1]
 }
 
-// pushEnv returns an env with a push receiver, command level 14 and a voter
+// pushEnv returns an env with a push receiver, the current command level and a voter
 // that has the push capability, so that push monitors can be created.
 func pushEnv(t *testing.T, stored bool) (*env, *fakePushReceiver) {
 	t.Helper()
 	recv := &fakePushReceiver{stored: stored}
 	e := newEnvTweaked(t, false, func(d *Deps) { d.Pushes = recv })
-	raiseCommandLevel(t, e, cluster.PushCommandLevel)
+	raiseCommandLevel(t, e, cluster.HardeningCommandLevel)
 	registerClusterNode(t, e, "voter-a", store.NodeRoleVoter, pushcheck.Capability)
 	recv.apply = func(p store.Push) {
 		cmd := cluster.NewRecordPushes([]store.Push{p})

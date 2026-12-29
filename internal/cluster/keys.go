@@ -5,12 +5,15 @@ package cluster
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
 
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
@@ -98,4 +101,68 @@ func activeKey(ctx context.Context, state store.State) (store.SecretKey, bool, e
 		}
 	}
 	return store.SecretKey{}, false, nil
+}
+
+// NewRotateSecretKeys builds the atomic KEK-rewrap command (ADR 0049, Level 17).
+func NewRotateSecretKeys(requestID string, keys []*pb.RotateSecretKeys_Entry) *pb.Command {
+	return stamp(&pb.Command{
+		RequestId: requestID,
+		Actor:     &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli"},
+		Payload:   &pb.Command_RotateSecretKeys{RotateSecretKeys: &pb.RotateSecretKeys{Keys: keys}},
+	})
+}
+
+func applyRotateSecretKeys(ctx context.Context, tx store.StateTx, cmd *pb.Command, r *pb.RotateSecretKeys) (json.RawMessage, error) {
+	if err := requireCommandLevel(ctx, tx, "rotating master keys", HardeningCommandLevel); err != nil {
+		return nil, err
+	}
+	if cmd.GetActor().GetKind() != pb.Actor_KIND_SYSTEM {
+		return nil, invalid("rotating master keys is only allowed for the system")
+	}
+	entries := r.GetKeys()
+	if len(entries) == 0 {
+		return nil, invalid("rotate secret keys requires at least one key")
+	}
+	existing, err := tx.ListSecretKeys(ctx)
+	if err != nil {
+		return nil, storeError(err)
+	}
+	existingByID := make(map[string]store.SecretKey, len(existing))
+	for _, k := range existing {
+		existingByID[k.KeyID] = k
+	}
+	if len(entries) != len(existingByID) {
+		return nil, &CommandError{Code: CodeConflict, Message: "rotate secret keys must include every stored data key"}
+	}
+	seen := make(map[string]bool, len(entries))
+	targetFP := entries[0].GetKekFingerprint()
+	if targetFP == "" {
+		return nil, invalid("rotate secret keys requires a non-empty KEK fingerprint")
+	}
+	for _, e := range entries {
+		if e.GetKeyId() == "" || len(e.GetWrappedDek()) == 0 || e.GetKekFingerprint() != targetFP {
+			return nil, invalid("rotate secret keys entry is invalid or has mismatched KEK fingerprint")
+		}
+		if _, ok := existingByID[e.GetKeyId()]; !ok || seen[e.GetKeyId()] {
+			return nil, &CommandError{Code: CodeConflict, Message: "rotate secret keys does not match stored data keys"}
+		}
+		seen[e.GetKeyId()] = true
+	}
+	for _, e := range entries {
+		cur := existingByID[e.GetKeyId()]
+		retiredMs := e.GetRetiredMs()
+		if cur.RetiredMs != 0 && retiredMs == 0 {
+			retiredMs = cur.RetiredMs
+		}
+		if err := tx.PutSecretKey(ctx, store.SecretKey{
+			KeyID: e.GetKeyId(), WrappedDEK: e.GetWrappedDek(), KEKFingerprint: e.GetKekFingerprint(),
+			CreatedMs: cur.CreatedMs, RetiredMs: retiredMs,
+		}); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, &CommandError{Code: CodeConflict, Message: "data key missing"}
+			}
+			return nil, storeError(err)
+		}
+	}
+	return json.Marshal(PutResult{ID: targetFP})
 }

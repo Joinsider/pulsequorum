@@ -25,16 +25,28 @@ var ErrIncompatibleVersion = errors.New("incompatible command version")
 func minVersion(cmd *pb.Command) uint32 {
 	switch cmd.GetPayload().(type) {
 	case *pb.Command_PutEntity,
-		*pb.Command_DeleteEntity,
 		*pb.Command_SetMonitorState,
 		*pb.Command_EnqueueAlert,
 		*pb.Command_AckAlertDelivery,
-		*pb.Command_CreateSession,
 		*pb.Command_RotateSession,
 		*pb.Command_RevokeSessions,
 		*pb.Command_RedeemJoinToken,
-		*pb.Command_RevokeCertificate,
-		*pb.Command_RevokeNode:
+		*pb.Command_RevokeCertificate:
+		return 1
+	case *pb.Command_DeleteEntity:
+		if cmd.GetDeleteEntity().GetExpectedRevision() > 0 {
+			return HardeningCommandLevel
+		}
+		return 1
+	case *pb.Command_CreateSession:
+		if cs := cmd.GetCreateSession(); cs.GetExpectedUserRevision() > 0 || cs.GetExpectedPasswordHash() != "" {
+			return HardeningCommandLevel
+		}
+		return 1
+	case *pb.Command_RevokeNode:
+		if rn := cmd.GetRevokeNode(); rn.GetRole() != "" || rn.GetNotAfterMs() > 0 {
+			return HardeningCommandLevel
+		}
 		return 1
 	case *pb.Command_RegisterNode,
 		*pb.Command_SetNodeHealth,
@@ -61,8 +73,12 @@ func minVersion(cmd *pb.Command) uint32 {
 		*pb.Command_PutPlan,
 		*pb.Command_DeletePlan:
 		return TenantAdminCommandLevel
-	case *pb.Command_CreateApiToken,
-		*pb.Command_RevokeApiToken,
+	case *pb.Command_CreateApiToken:
+		if cmd.GetCreateApiToken().GetExpectedOrgId() != "" {
+			return HardeningCommandLevel
+		}
+		return AuditCommandLevel
+	case *pb.Command_RevokeApiToken,
 		*pb.Command_PruneAudit,
 		*pb.Command_Batch:
 		return AuditCommandLevel
@@ -74,16 +90,28 @@ func minVersion(cmd *pb.Command) uint32 {
 	case *pb.Command_AddClusterCa:
 		return addClusterCALevel(cmd.GetAddClusterCa())
 	case *pb.Command_ActivateClusterCa,
-		*pb.Command_RemoveClusterCa,
-		*pb.Command_RecordIssuedCertificate:
+		*pb.Command_RemoveClusterCa:
 		return CARotationCommandLevel
-	case *pb.Command_SetPushToken,
-		*pb.Command_RecordPushes:
+	case *pb.Command_RecordIssuedCertificate:
+		if cmd.GetRecordIssuedCertificate().GetCertFingerprint() != "" {
+			return HardeningCommandLevel
+		}
+		return CARotationCommandLevel
+	case *pb.Command_SetPushToken:
+		return PushCommandLevel
+	case *pb.Command_RecordPushes:
+		for _, p := range cmd.GetRecordPushes().GetPushes() {
+			if p.GetTokenHash() != "" {
+				return HardeningCommandLevel
+			}
+		}
 		return PushCommandLevel
 	case *pb.Command_PutStatusPage,
 		*pb.Command_SetStatusPagePublished,
 		*pb.Command_DeleteStatusPage:
 		return StatusPageCommandLevel
+	case *pb.Command_RotateSecretKeys:
+		return HardeningCommandLevel
 	}
 	return 0
 }

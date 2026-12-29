@@ -158,9 +158,25 @@ func (c *Collector) flush(ctx context.Context) bool {
 	if len(batch) == 0 {
 		return false
 	}
+	level, err := c.opts.State.CommandLevel(ctx)
+	if err != nil {
+		// Without the level it is unknown whether the push has to name its token,
+		// so the batch waits instead of being stored without that check.
+		if ctx.Err() == nil {
+			c.opts.Logger.Warn("reading the command level failed, will retry received pushes", "count", len(batch), "err", err)
+		}
+		c.requeue(batch)
+		finish(batch, false)
+		return true
+	}
+	pinToken := cluster.EffectiveCommandLevel(level) >= cluster.HardeningCommandLevel
 	pushes := make([]store.Push, 0, len(batch))
 	for _, e := range batch {
-		pushes = append(pushes, e.push)
+		p := e.push
+		if !pinToken {
+			p.TokenHash = ""
+		}
+		pushes = append(pushes, p)
 	}
 	applyCtx, cancel := context.WithTimeout(ctx, applyTimeout)
 	defer cancel()

@@ -264,7 +264,15 @@ func (s *StateStore) StatusHistoryBatch(ctx context.Context, tenantID string, mo
 func (s *StateStore) ListSecretKeys(ctx context.Context) ([]store.SecretKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.q.ListSecretKeys(ctx)
+	return listSecretKeys(ctx, s.q)
+}
+
+func (t *stateTx) ListSecretKeys(ctx context.Context) ([]store.SecretKey, error) {
+	return listSecretKeys(ctx, t.q)
+}
+
+func listSecretKeys(ctx context.Context, q *statedb.Queries) ([]store.SecretKey, error) {
+	rows, err := q.ListSecretKeys(ctx)
 	if err != nil {
 		return nil, mapErr(err)
 	}

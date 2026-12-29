@@ -313,6 +313,37 @@ func applyRegisterProbe(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 		n.ConnectivityChangedMs = existing.ConnectivityChangedMs
 		n.RegisteredMs = existing.RegisteredMs
 	case errors.Is(err, store.ErrNotFound):
+		if owner != "" {
+			level, err := currentCommandLevel(ctx, tx)
+			if err != nil {
+				return nil, err
+			}
+			if level >= HardeningCommandLevel {
+				tn, err := tx.GetTenant(ctx, owner)
+				if err != nil {
+					return nil, storeError(err)
+				}
+				if tn.Suspended {
+					return nil, &CommandError{Code: CodeConflict, Message: "owner tenant is suspended"}
+				}
+				lim, err := tenantLimits(ctx, tx, tn)
+				if err != nil {
+					return nil, err
+				}
+				if lim.MaxPrivateProbes != nil {
+					probes, err := tx.CountTenantPrivateProbes(ctx, owner)
+					if err != nil {
+						return nil, storeError(err)
+					}
+					if probes >= *lim.MaxPrivateProbes {
+						return nil, &CommandError{
+							Code:    CodeLimitExceeded,
+							Message: fmt.Sprintf("private probe limit reached: plan %q allows %d private probes", tn.Plan, *lim.MaxPrivateProbes),
+						}
+					}
+				}
+			}
+		}
 		n.Healthy = true
 		n.HealthChangedMs = now
 		n.RegisteredMs = now

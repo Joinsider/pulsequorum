@@ -5,6 +5,7 @@ package cluster
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -62,9 +63,16 @@ func NewPutUser(requestID, tenantID, userID string, doc UserDocument, expectedRe
 
 // NewDeleteUser builds a command that deletes a user and its sessions.
 func NewDeleteUser(requestID, tenantID, userID string) *pb.Command {
+	return NewDeleteUserAtRevision(requestID, tenantID, userID, 0)
+}
+
+// NewDeleteUserAtRevision builds a user delete command guarded by expectedRevision (ADR 0049).
+func NewDeleteUserAtRevision(requestID, tenantID, userID string, expectedRevision uint64) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: requestID, TenantId: tenantID,
-		Payload: &pb.Command_DeleteEntity{DeleteEntity: &pb.DeleteEntity{Kind: pb.EntityKind_ENTITY_KIND_USER, Id: userID}},
+		Payload: &pb.Command_DeleteEntity{DeleteEntity: &pb.DeleteEntity{
+			Kind: pb.EntityKind_ENTITY_KIND_USER, Id: userID, ExpectedRevision: expectedRevision,
+		}},
 	})
 }
 
@@ -75,11 +83,18 @@ func NewPutSigningKey(requestID, kid string, doc SigningKeyDocument) (*pb.Comman
 
 // NewCreateSession builds the command that starts a token family.
 func NewCreateSession(requestID, tenantID, userID, tokenHash, familyID string, expiresMs int64) *pb.Command {
+	return NewCreateSessionChecked(requestID, tenantID, userID, tokenHash, familyID, expiresMs, 0, "")
+}
+
+// NewCreateSessionChecked builds a session creation command pinned to the
+// verified user revision and password hash (ADR 0049, Level 17).
+func NewCreateSessionChecked(requestID, tenantID, userID, tokenHash, familyID string, expiresMs int64, expectedUserRevision uint64, expectedPasswordHash string) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: requestID, TenantId: tenantID,
 		Actor: &pb.Actor{Kind: pb.Actor_KIND_USER, Id: userID},
 		Payload: &pb.Command_CreateSession{CreateSession: &pb.CreateSession{
 			UserId: userID, TokenHash: tokenHash, FamilyId: familyID, ExpiresMs: expiresMs,
+			ExpectedUserRevision: expectedUserRevision, ExpectedPasswordHash: expectedPasswordHash,
 		}},
 	})
 }
@@ -143,12 +158,16 @@ func applyPutUser(ctx context.Context, tx store.StateTx, cmd *pb.Command, put *p
 
 	// A new password or disabling ends every session of the user (FA-AUTH-03).
 	revoke := false
+	dropJoinTokens := false
 	if put.GetExpectedRevision() != 0 {
 		cur, err := tx.GetUser(ctx, tenantID, put.GetId())
 		if err != nil {
 			return nil, storeError(err)
 		}
 		revoke = doc.Disabled || cur.PasswordHash != doc.PasswordHash
+		demoted := (cur.Role == platformAdmin && doc.Role != platformAdmin) ||
+			(cur.Role == "tenant-admin" && doc.Role != "tenant-admin" && doc.Role != platformAdmin)
+		dropJoinTokens = doc.Disabled || demoted
 		if err := keepPlatformAdmin(ctx, tx, cur, doc.Role != platformAdmin || doc.Disabled); err != nil {
 			return nil, err
 		}
@@ -163,6 +182,17 @@ func applyPutUser(ctx context.Context, tx store.StateTx, cmd *pb.Command, put *p
 	if revoke {
 		if err := tx.RevokeUserSessions(ctx, tenantID, put.GetId(), issuedAt); err != nil {
 			return nil, err
+		}
+	}
+	if dropJoinTokens {
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel {
+			if err := tx.DeleteOpenJoinTokensByCreator(ctx, put.GetId()); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return json.Marshal(PutResult{ID: put.GetId(), Revision: put.GetExpectedRevision() + 1})
@@ -188,16 +218,34 @@ func keepPlatformAdmin(ctx context.Context, tx store.StateTx, cur store.User, re
 }
 
 // applyDeleteUser deletes a user and its sessions, keeping a platform admin.
-func applyDeleteUser(ctx context.Context, tx store.StateTx, cmd *pb.Command, id string) (json.RawMessage, error) {
+func applyDeleteUser(ctx context.Context, tx store.StateTx, cmd *pb.Command, id string, expectedRevision uint64) (json.RawMessage, error) {
 	cur, err := tx.GetUser(ctx, cmd.GetTenantId(), id)
 	if err != nil {
 		return nil, storeError(err)
 	}
+	if expectedRevision > 0 && cur.Revision != expectedRevision {
+		return nil, &CommandError{Code: CodeConflict, Message: "user changed concurrently; reload and retry"}
+	}
 	if err := keepPlatformAdmin(ctx, tx, cur, true); err != nil {
 		return nil, err
 	}
-	if err := tx.DeleteUser(ctx, cur.TenantID, cur.ID); err != nil {
-		return nil, storeError(err)
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if expectedRevision > 0 && level >= HardeningCommandLevel {
+		if err := tx.DeleteUserAtRevision(ctx, cur.TenantID, cur.ID, expectedRevision); err != nil {
+			return nil, storeError(err)
+		}
+	} else {
+		if err := tx.DeleteUser(ctx, cur.TenantID, cur.ID); err != nil {
+			return nil, storeError(err)
+		}
+	}
+	if level >= HardeningCommandLevel {
+		if err := tx.DeleteOpenJoinTokensByCreator(ctx, cur.ID); err != nil {
+			return nil, err
+		}
 	}
 	return json.Marshal(PutResult{ID: id})
 }
@@ -241,6 +289,18 @@ func applyCreateSession(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 	}
 	if u.Disabled {
 		return nil, invalid("user is disabled")
+	}
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel {
+		if c.GetExpectedUserRevision() > 0 && u.Revision != c.GetExpectedUserRevision() {
+			return nil, &CommandError{Code: CodeConflict, Message: "user changed during login; retry"}
+		}
+		if c.GetExpectedPasswordHash() != "" && subtle.ConstantTimeCompare([]byte(u.PasswordHash), []byte(c.GetExpectedPasswordHash())) != 1 {
+			return nil, &CommandError{Code: CodeConflict, Message: "user password changed during login; retry"}
+		}
 	}
 	err = tx.InsertSession(ctx, store.Session{
 		TokenHash: c.GetTokenHash(), FamilyID: c.GetFamilyId(), TenantID: u.TenantID, UserID: u.ID,

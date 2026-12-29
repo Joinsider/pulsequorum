@@ -84,6 +84,8 @@ message Command {
     PutStatusPage put_status_page = 54;
     SetStatusPagePublished set_status_page_published = 55;
     DeleteStatusPage delete_status_page = 56;
+    // Security audit hardening (ADR 0049, command level 17).
+    RotateSecretKeys rotate_secret_keys = 57;
   }
 }
 
@@ -138,6 +140,9 @@ message PutEntity {
 message DeleteEntity {
   EntityKind kind = 1;
   string id = 2;
+  // Optimistic concurrency for user deletion (ADR 0049, command level 17).
+  // 0 disables the revision check for older callers.
+  uint64 expected_revision = 3;
 }
 
 // SetMonitorState records a consensus status change (FA-CON-06). The FSM
@@ -208,6 +213,9 @@ message CreateSession {
   string token_hash = 2;
   string family_id = 3;
   int64 expires_ms = 4;
+  // Verified user state at login time (ADR 0049, command level 17).
+  uint64 expected_user_revision = 5;
+  string expected_password_hash = 6;
 }
 
 // RotateSession exchanges a refresh token for a new one (FA-AUTH-03). Using a
@@ -322,6 +330,10 @@ message RevokeCertificate {
 // re-join with a new token gets a certificate that is valid again.
 message RevokeNode {
   string node_id = 1;
+  // Optional metadata recorded at Command Level 17 (ADR 0049) so expired
+  // probe revocations can be pruned and voters can be pushed to probes.
+  string role = 2;
+  int64 not_after_ms = 3;
 }
 
 // ReportDegradedAlerts stores the alerts a node sent while it was degraded
@@ -498,6 +510,8 @@ message CreateAPIToken {
   string secret_hash = 5;
   // Expiry in UTC milliseconds; the FSM checks it against issued_at_ms (ADR 0031).
   int64 expires_at_ms = 6;
+  // Creator's organization bound at token creation (ADR 0049, command level 17).
+  string expected_org_id = 7;
 }
 
 // RevokeAPIToken deletes an API token of the command's tenant (ADR 0031).
@@ -601,6 +615,8 @@ message RecordIssuedCertificate {
   string node_id = 2;
   string ca_fingerprint = 3;
   int64 not_after_ms = 4;
+  // Lowercase hex SHA-256 of the leaf DER (ADR 0049, command level 17).
+  string cert_fingerprint = 5;
 }
 
 // SetPushToken sets or replaces the token of a push monitor of the command's
@@ -623,6 +639,8 @@ message RecordPushes {
     // The sender reported a failure (status=down).
     bool down = 4;
     string message = 5;
+    // Push token hash at ingestion time (ADR 0049, command level 17).
+    string token_hash = 6;
   }
   repeated Push pushes = 1;
 }
@@ -648,4 +666,16 @@ message SetStatusPagePublished {
 // DeleteStatusPage removes a status page of the command's tenant (ADR 0046).
 message DeleteStatusPage {
   string id = 1;
+}
+
+// RotateSecretKeys atomically replaces all wrapped DEKs during KEK rotation
+// (ADR 0049, command level 17).
+message RotateSecretKeys {
+  message Entry {
+    string key_id = 1;
+    bytes wrapped_dek = 2;
+    string kek_fingerprint = 3;
+    int64 retired_ms = 4;
+  }
+  repeated Entry keys = 1;
 }

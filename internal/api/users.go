@@ -18,6 +18,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/auth"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/config"
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -260,7 +261,17 @@ func (h *Handlers) DeleteUser(ctx context.Context, req gen.DeleteUserRequestObje
 	if err := h.authorizeUserChange(ctx, p, userChange{Target: &current, Delete: true}); err != nil {
 		return nil, err
 	}
-	if _, err := h.apply(ctx, cluster.NewDeleteUser(uuid.NewString(), p.TenantID, current.ID)); err != nil {
+	level, err := h.deps.State.CommandLevel(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var delCmd *pb.Command
+	if cluster.EffectiveCommandLevel(level) >= cluster.HardeningCommandLevel {
+		delCmd = cluster.NewDeleteUserAtRevision(uuid.NewString(), p.TenantID, current.ID, current.Revision)
+	} else {
+		delCmd = cluster.NewDeleteUser(uuid.NewString(), p.TenantID, current.ID)
+	}
+	if _, err := h.apply(ctx, delCmd); err != nil {
 		return nil, err
 	}
 	return gen.DeleteUser204Response{}, nil

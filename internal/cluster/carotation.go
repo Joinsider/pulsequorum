@@ -62,11 +62,18 @@ func NewRemoveClusterCA(requestID string, actor *pb.Actor, fingerprint string) *
 // NewRecordIssuedCertificate builds the command that records a certificate
 // before it is handed out. The serial is pki.SerialString of the certificate.
 func NewRecordIssuedCertificate(requestID, serial, nodeID, caFingerprint string, notAfterMs int64) *pb.Command {
+	return NewRecordIssuedCertificateWithFingerprint(requestID, serial, nodeID, caFingerprint, notAfterMs, "")
+}
+
+// NewRecordIssuedCertificateWithFingerprint records a certificate along with
+// its leaf DER SHA-256 fingerprint (ADR 0049, Level 17).
+func NewRecordIssuedCertificateWithFingerprint(requestID, serial, nodeID, caFingerprint string, notAfterMs int64, certFingerprint string) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: requestID,
 		Actor:     &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "pki"},
 		Payload: &pb.Command_RecordIssuedCertificate{RecordIssuedCertificate: &pb.RecordIssuedCertificate{
 			Serial: serial, NodeId: nodeID, CaFingerprint: caFingerprint, NotAfterMs: notAfterMs,
+			CertFingerprint: certFingerprint,
 		}},
 	})
 }
@@ -249,9 +256,12 @@ func applyRecordIssuedCertificate(ctx context.Context, tx store.StateTx, cmd *pb
 	if active.Fingerprint != r.GetCaFingerprint() {
 		return nil, &CommandError{Code: CodeConflict, Message: "the issuing CA is not active"}
 	}
+	if fp := r.GetCertFingerprint(); fp != "" && (len(fp) != 64 || !isLowerHex(fp)) {
+		return nil, invalid("certificate fingerprint must be 64 lower-case hex characters")
+	}
 	err = tx.PutIssuedCert(ctx, store.IssuedCert{
 		Serial: r.GetSerial(), NodeID: r.GetNodeId(), CAFingerprint: r.GetCaFingerprint(),
-		NotAfterMs: r.GetNotAfterMs(), IssuedMs: now,
+		NotAfterMs: r.GetNotAfterMs(), IssuedMs: now, CertFingerprint: r.GetCertFingerprint(),
 	})
 	if errors.Is(err, store.ErrConflict) {
 		return nil, &CommandError{Code: CodeConflict, Message: "certificate serial already recorded"}

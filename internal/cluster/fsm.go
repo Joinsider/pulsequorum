@@ -336,6 +336,9 @@ func applyClusterPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command)
 	case *pb.Command_RecordIssuedCertificate:
 		res, err := applyRecordIssuedCertificate(ctx, tx, cmd, p.RecordIssuedCertificate)
 		return res, true, err
+	case *pb.Command_RotateSecretKeys:
+		res, err := applyRotateSecretKeys(ctx, tx, cmd, p.RotateSecretKeys)
+		return res, true, err
 	default:
 		return nil, false, nil
 	}
@@ -587,6 +590,24 @@ func applyPutMaintenanceEntity(ctx context.Context, tx store.StateTx, cmd *pb.Co
 	if err != nil {
 		return nil, err
 	}
+	if put.GetExpectedRevision() == 0 {
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel {
+			n, err := tx.CountTenantMaintenanceWindows(ctx, cmd.GetTenantId())
+			if err != nil {
+				return nil, storeError(err)
+			}
+			if n >= MaxMaintenanceWindowsPerTenant {
+				return nil, &CommandError{
+					Code:    CodeLimitExceeded,
+					Message: fmt.Sprintf("maintenance window limit reached: at most %d windows per tenant", MaxMaintenanceWindowsPerTenant),
+				}
+			}
+		}
+	}
 	if err := tx.PutMaintenanceWindow(ctx, w, put.GetExpectedRevision()); err != nil {
 		return nil, storeError(err)
 	}
@@ -622,7 +643,7 @@ func applyDelete(ctx context.Context, tx store.StateTx, cmd *pb.Command, del *pb
 		}
 		return json.Marshal(PutResult{ID: del.GetId()})
 	case pb.EntityKind_ENTITY_KIND_USER:
-		return applyDeleteUser(ctx, tx, cmd, del.GetId())
+		return applyDeleteUser(ctx, tx, cmd, del.GetId(), del.GetExpectedRevision())
 	case pb.EntityKind_ENTITY_KIND_JOIN_TOKEN:
 		return applyDeleteJoinToken(ctx, tx, del.GetId())
 	case pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL:

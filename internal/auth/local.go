@@ -600,7 +600,16 @@ func (l *Local) startSession(ctx context.Context, u store.User) (Tokens, error) 
 	}
 	familyID := uuid.NewString()
 	expires := l.opts.Now().Add(RefreshTTL)
-	cmd := cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli())
+	level, err := l.opts.State.CommandLevel(ctx)
+	if err != nil {
+		return Tokens{}, err
+	}
+	var cmd *pb.Command
+	if cluster.EffectiveCommandLevel(level) >= cluster.HardeningCommandLevel {
+		cmd = cluster.NewCreateSessionChecked(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli(), u.Revision, u.PasswordHash)
+	} else {
+		cmd = cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli())
+	}
 	if _, err := l.apply(ctx, cmd); err != nil {
 		return Tokens{}, err
 	}

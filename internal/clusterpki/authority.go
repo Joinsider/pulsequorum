@@ -395,6 +395,7 @@ func (a *Authority) CreateJoinTokenFor(ctx context.Context, role pki.Role, tenan
 	expires := a.now().Add(ttl)
 	cmd, err := cluster.NewPutJoinToken(uuid.NewString(), tok.ID, cluster.JoinTokenDocument{
 		SecretHash: pki.HashSecret(tok.Secret), Role: string(role), TenantID: tenantID, ExpiresMs: expires.UnixMilli(),
+		CAFingerprint: pki.Fingerprint(bundle[0]), CreatedByUserID: actor.GetId(),
 	})
 	if err != nil {
 		return "", time.Time{}, err
