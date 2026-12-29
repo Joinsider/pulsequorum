@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -304,5 +305,76 @@ func TestProbeRenewForwardedByFollower(t *testing.T) {
 	_, err = svc.RenewCertificate(peerCtxWithCert(context.Background(), voterLeaf), &pb.RenewCertificateRequest{CsrDer: csr})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("voter on follower code = %v, want FailedPrecondition", status.Code(err))
+	}
+}
+
+func TestRenewRateLimitScopedToCABundleState(t *testing.T) {
+	e := newProbeJoinEnv(t)
+	if _, err := e.node.Apply(e.ctx, cluster.NewSetFeatureLevel("lvl-ca", cluster.CARotationCommandLevel)); err != nil {
+		t.Fatal(err)
+	}
+	voterKey, err := pki.NewKey(pki.DefaultAlgorithm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voterCSR, err := pki.NewCSR(voterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voterIssued, err := e.auth.IssueSelf(e.ctx, e.node.ID(), voterCSR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voterLeaf, err := x509.ParseCertificate(voterIssued.ChainDER[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := peerCtxWithCert(e.ctx, voterLeaf)
+	req := &pb.RenewCertificateRequest{CsrDer: voterCSR}
+
+	// Exhaust the per-phase burst of 3 in the initial single-CA state.
+	for i := range 3 {
+		if _, err := e.svc.RenewCertificate(ctx, req); err != nil {
+			t.Fatalf("initial phase renew %d: %v", i+1, err)
+		}
+	}
+	if _, err := e.svc.RenewCertificate(ctx, req); status.Code(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("initial phase 4th renew err = %v, want ResourceExhausted rate limit", err)
+	}
+
+	// Starting a CA rotation changes the bundle state, granting a fresh phase budget.
+	actor := &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli"}
+	nextFP, err := e.auth.AddNext(e.ctx, actor, pki.ECDSAP256, false, true)
+	if err != nil {
+		t.Fatalf("AddNext: %v", err)
+	}
+	if _, err := e.svc.RenewCertificate(ctx, req); err != nil {
+		t.Fatalf("post-AddNext renew: %v", err)
+	}
+
+	// Activating the new CA changes the bundle state again and resets the active-CA cert count.
+	res, err := e.node.Apply(e.ctx, cluster.NewActivateClusterCA(uuid.NewString(), actor, nextFP))
+	if err == nil {
+		err = res.Err
+	}
+	if err != nil {
+		t.Fatalf("ActivateClusterCA: %v", err)
+	}
+	ecKey, err := pki.NewKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecCSR, err := pki.NewCSR(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecReq := &pb.RenewCertificateRequest{CsrDer: ecCSR}
+	for i := range 3 {
+		if _, err := e.svc.RenewCertificate(ctx, ecReq); err != nil {
+			t.Fatalf("activated phase renew %d: %v", i+1, err)
+		}
+	}
+	if _, err := e.svc.RenewCertificate(ctx, ecReq); status.Code(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("activated phase 4th renew err = %v, want ResourceExhausted rate limit", err)
 	}
 }

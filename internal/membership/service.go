@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"strings"
 	"sync"
 	"time"
 
@@ -115,7 +116,7 @@ type Service struct {
 // renewInitMu guards lazy initialization of Service.renewLimiter.
 var renewInitMu sync.Mutex
 
-func (s *Service) allowRenew(nodeID string) bool {
+func (s *Service) allowRenew(ctx context.Context, nodeID string) bool {
 	renewInitMu.Lock()
 	if s.renewLimiter == nil {
 		s.renewLimiter = &ratelimit.Limiter{
@@ -127,7 +128,21 @@ func (s *Service) allowRenew(nodeID string) bool {
 	}
 	lim := s.renewLimiter
 	renewInitMu.Unlock()
-	ok, _ := lim.Allow(nodeID)
+	key := nodeID
+	if s.State != nil {
+		if cas, err := s.State.ListClusterCAs(ctx); err == nil && len(cas) > 0 {
+			var b strings.Builder
+			b.WriteString(nodeID)
+			for _, ca := range cas {
+				b.WriteByte('|')
+				b.WriteString(string(ca.State))
+				b.WriteByte(':')
+				b.WriteString(ca.Fingerprint)
+			}
+			key = b.String()
+		}
+	}
+	ok, _ := lim.Allow(key)
 	return ok
 }
 
@@ -514,7 +529,7 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if err := s.stillMember(ctx, target); err != nil {
 		return nil, err
 	}
-	if !s.allowRenew(target.NodeID) {
+	if !s.allowRenew(ctx, target.NodeID) {
 		return nil, status.Error(codes.ResourceExhausted, "certificate renewal rate limit exceeded")
 	}
 	issued, err := s.Authority.Renew(ctx, target, current, req.GetCsrDer())
