@@ -230,7 +230,7 @@
       "recordType": { "label": "Record type" },
       "resolver": {
         "label": "Resolver",
-        "hint": "IP or IP:port. Empty uses the system resolver."
+        "hint": "IP or IP:port, for DNS over TLS also a host name, for DNS over HTTPS an https URL. Empty uses the resolver of the node."
       },
       "expected": {
         "label": "Expected values",
@@ -240,7 +240,15 @@
         "label": "Match mode",
         "options": { "contains": "Contains", "equals": "Equals" }
       },
-      "transport": { "label": "Transport" }
+      "transport": {
+        "label": "Transport",
+        "options": {
+          "udp": "UDP",
+          "tcp": "TCP",
+          "dot": "DNS over TLS (DoT)",
+          "doh": "DNS over HTTPS (DoH)"
+        }
+      }
     },
     "icmp": {
       "host": {

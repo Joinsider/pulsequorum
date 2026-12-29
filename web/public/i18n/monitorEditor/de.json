@@ -230,7 +230,7 @@
       "recordType": { "label": "Record-Typ" },
       "resolver": {
         "label": "Resolver",
-        "hint": "IP oder IP:Port. Leer nutzt den Systemresolver."
+        "hint": "IP oder IP:Port, für DNS over TLS auch ein Hostname, für DNS over HTTPS eine https-URL. Leer nutzt den Resolver des Knotens."
       },
       "expected": {
         "label": "Erwartete Werte",
@@ -240,7 +240,15 @@
         "label": "Vergleich",
         "options": { "contains": "enthält", "equals": "ist gleich" }
       },
-      "transport": { "label": "Transport" }
+      "transport": {
+        "label": "Transport",
+        "options": {
+          "udp": "UDP",
+          "tcp": "TCP",
+          "dot": "DNS over TLS (DoT)",
+          "doh": "DNS over HTTPS (DoH)"
+        }
+      }
     },
     "icmp": {
       "host": {
