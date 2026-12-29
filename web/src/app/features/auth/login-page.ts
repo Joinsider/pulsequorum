@@ -32,6 +32,8 @@ export class LoginPage {
   /** Query parameters (router input binding). */
   readonly returnUrl = input<string>();
   readonly expired = input<string>();
+  readonly logoutIncomplete = input<string>();
+  readonly idpSessionActive = input<string>();
 
   /** In OIDC mode the identity provider takes the credentials; the page offers one button. */
   protected readonly oidc = computed(() => this.auth.mode() === 'oidc');

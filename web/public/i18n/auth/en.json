@@ -5,6 +5,8 @@
     "title": "Sign in",
     "submit": "Sign in",
     "expired": "Your session has ended. Please sign in again.",
+    "logoutIncomplete": "You were signed out locally, but the server could not revoke your session yet. It will retry automatically on the next page load.",
+    "idpSessionActive": "You were signed out of Pulsequorum, but your identity provider does not offer automatic sign-out. Sign out there too if you share this browser.",
     "toSetup": "First start? Create the administrator"
   },
   "callback": {

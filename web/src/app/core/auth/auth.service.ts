@@ -3,6 +3,7 @@
 
 import { HttpContext, HttpContextToken } from '@angular/common/http';
 import { DestroyRef, Injectable, Injector, computed, inject, signal } from '@angular/core';
+import { MatDialog } from '@angular/material/dialog';
 import { Router } from '@angular/router';
 import {
   AbstractSecurityStorage,
@@ -32,6 +33,8 @@ const MIN_REFRESH_DELAY_MS = 5_000;
 const SILENT_TRIED_KEY = 'uc.oidc-silent-tried';
 /** sessionStorage: the in-app path to show after the identity provider redirect. */
 const RETURN_URL_KEY = 'uc.oidc-return';
+/** localStorage flag (value "1"): a local sign-out did not reach the server yet. Holds no secret. */
+const LOGOUT_PENDING_KEY = 'uc.local-logout-pending';
 
 export type AuthStatus = 'unknown' | 'authenticated' | 'anonymous';
 
@@ -47,11 +50,13 @@ export class AuthService {
   private readonly api = inject(AuthApi);
   private readonly router = inject(Router);
   private readonly configService = inject(ConfigService);
+  private readonly dialog = inject(MatDialog, { optional: true });
   // Resolved lazily: local mode never touches the OIDC library.
   private readonly injector = inject(Injector);
 
   private token: string | null = null;
   private expiresAt = 0;
+  private sessionGen = 0;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private refreshing: Promise<boolean> | null = null;
   private restoring: Promise<void> | null = null;
@@ -96,8 +101,15 @@ export class AuthService {
     if (this.statusSignal() !== 'unknown') {
       return Promise.resolve();
     }
-    this.restoring ??=
-      this.mode() === 'oidc' ? this.restoreOidc() : this.refresh().then(() => undefined);
+    if (!this.restoring) {
+      if (this.mode() === 'oidc') {
+        this.restoring = this.restoreOidc();
+      } else if (readLocal(LOGOUT_PENDING_KEY) === '1') {
+        this.restoring = this.retryPendingLogout();
+      } else {
+        this.restoring = this.refresh().then(() => undefined);
+      }
+    }
     return this.restoring;
   }
 
@@ -124,6 +136,7 @@ export class AuthService {
         this.cookieOptions(),
       ),
     );
+    removeLocal(LOGOUT_PENDING_KEY);
     await this.start(t);
   }
 
@@ -146,22 +159,43 @@ export class AuthService {
 
   async logout(): Promise<void> {
     if (this.mode() === 'oidc') {
+      const oidc = this.oidc();
+      let endSessionUrl: string | null = null;
+      if (typeof oidc.getEndSessionUrl === 'function') {
+        try {
+          endSessionUrl = await firstValueFrom(oidc.getEndSessionUrl(undefined, OIDC_CONFIG_ID));
+        } catch {
+          endSessionUrl = null;
+        }
+      }
       this.clear();
       // No silent login after an explicit logout in this tab.
       writeSession(SILENT_TRIED_KEY, '1');
+      if (!endSessionUrl) {
+        oidc.logoffLocal(OIDC_CONFIG_ID);
+        await this.router.navigate(['/login'], { queryParams: { idpSessionActive: 1 } });
+        return;
+      }
       // GET redirect to the provider's end_session endpoint; the provider sends the user back to /login.
-      this.oidc()
-        .logoff(OIDC_CONFIG_ID)
-        .subscribe({ complete: () => this.navigateToLogin(), error: () => this.navigateToLogin() });
+      oidc.logoff(OIDC_CONFIG_ID).subscribe({
+        complete: () => this.navigateToLogin(),
+        error: () => {
+          oidc.logoffLocal(OIDC_CONFIG_ID);
+          void this.router.navigate(['/login'], { queryParams: { idpSessionActive: 1 } });
+        },
+      });
       return;
     }
-    try {
-      await firstValueFrom(this.api.logout(this.cookieOptions()));
-    } catch {
-      // The local session ends regardless; the cookie expires on its own.
-    }
+    const opts = this.cookieOptions();
     this.clear();
-    await this.router.navigateByUrl('/login');
+    try {
+      await firstValueFrom(this.api.logout(opts));
+      removeLocal(LOGOUT_PENDING_KEY);
+      await this.router.navigateByUrl('/login');
+    } catch {
+      writeLocal(LOGOUT_PENDING_KEY, '1');
+      await this.router.navigate(['/login'], { queryParams: { logoutIncomplete: 1 } });
+    }
   }
 
   /** Ends the session after the server rejected it and sends the user to the login. */
@@ -195,15 +229,32 @@ export class AuthService {
 
   private async loginLocal(username: string, password: string): Promise<void> {
     const t = await firstValueFrom(this.api.login({ username, password }, this.cookieOptions()));
+    removeLocal(LOGOUT_PENDING_KEY);
     await this.start(t);
   }
 
+  private async retryPendingLogout(): Promise<void> {
+    this.statusSignal.set('anonymous');
+    try {
+      await firstValueFrom(this.api.logout(this.cookieOptions()));
+      removeLocal(LOGOUT_PENDING_KEY);
+    } catch {
+      // Keep the marker so the next load retries revocation instead of refreshing.
+    }
+  }
+
   private async refreshLocal(): Promise<boolean> {
+    const gen = this.sessionGen;
     try {
       const t = await firstValueFrom(this.api.refresh(this.cookieOptions()));
-      await this.start(t);
-      return true;
+      if (this.sessionGen !== gen) {
+        return false;
+      }
+      return await this.start(t, gen);
     } catch (err) {
+      if (this.sessionGen !== gen) {
+        return false;
+      }
       // A node failure is not the end of the session (ADR 0036): the failover
       // interceptor has reported the node and switched, but never repeats a
       // refresh, because the server may already have rotated the cookie. The
@@ -224,17 +275,23 @@ export class AuthService {
   }
 
   private async refreshOidc(): Promise<boolean> {
+    const gen = this.sessionGen;
     try {
       const result = await firstValueFrom(
         this.oidc().forceRefreshSession(undefined, OIDC_CONFIG_ID),
       );
+      if (this.sessionGen !== gen) {
+        return false;
+      }
       if (!result.isAuthenticated || !this.cacheToken(result.accessToken)) {
         this.clear();
         return false;
       }
       return true;
     } catch {
-      this.clear();
+      if (this.sessionGen === gen) {
+        this.clear();
+      }
       return false;
     }
   }
@@ -324,7 +381,11 @@ export class AuthService {
   }
 
   private async cacheLibraryToken(): Promise<void> {
+    const gen = this.sessionGen;
     const token = await firstValueFrom(this.oidc().getAccessToken(OIDC_CONFIG_ID));
+    if (this.sessionGen !== gen) {
+      return;
+    }
     if (token) {
       this.cacheToken(token);
     }
@@ -358,15 +419,23 @@ export class AuthService {
     return storage;
   }
 
-  private async start(t: TokenResponse): Promise<void> {
+  private async start(t: TokenResponse, expectedGen = this.sessionGen): Promise<boolean> {
+    if (this.sessionGen !== expectedGen) {
+      return false;
+    }
     this.token = t.accessToken;
     this.expiresAt = Date.parse(t.expiresAt);
     this.schedule();
     if (!this.meSignal()) {
       // getMe goes through the interceptor, which now has the token.
-      this.meSignal.set(await firstValueFrom(this.api.getMe()));
+      const me = await firstValueFrom(this.api.getMe());
+      if (this.sessionGen !== expectedGen) {
+        return false;
+      }
+      this.meSignal.set(me);
     }
     this.statusSignal.set('authenticated');
+    return true;
   }
 
   private schedule(): void {
@@ -385,12 +454,14 @@ export class AuthService {
   }
 
   private clear(): void {
+    this.sessionGen++;
     clearTimeout(this.refreshTimer);
     this.token = null;
     this.expiresAt = 0;
     this.meSignal.set(null);
     this.claimsSignal.set(null);
     this.statusSignal.set('anonymous');
+    this.dialog?.closeAll();
   }
 
   private hasRole(...roles: Role[]): boolean {
@@ -486,6 +557,30 @@ function writeSession(key: string, value: string): void {
 function removeSession(key: string): void {
   try {
     sessionStorage.removeItem(key);
+  } catch {
+    // Ignore: storage disabled.
+  }
+}
+
+function readLocal(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function writeLocal(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Ignore: storage disabled.
+  }
+}
+
+function removeLocal(key: string): void {
+  try {
+    localStorage.removeItem(key);
   } catch {
     // Ignore: storage disabled.
   }

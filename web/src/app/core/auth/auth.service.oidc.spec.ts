@@ -70,6 +70,7 @@ function mockOidc() {
     authorize: vi.fn(),
     logoff: vi.fn(() => of(undefined)),
     logoffLocal: vi.fn(),
+    getEndSessionUrl: vi.fn(() => of<string | null>('https://id.example.test/logout')),
     getAccessToken: vi.fn(() => of('')),
     forceRefreshSession: vi.fn(() => of(NOT_AUTHENTICATED)),
   };
@@ -281,6 +282,19 @@ describe('AuthService in OIDC mode', () => {
     expect(auth.accessToken()).toBeNull();
     expect(auth.me()).toBeNull();
     expect(sessionStorage.getItem('uc.oidc-silent-tried')).toBe('1');
+  });
+
+  it('logout without end_session_endpoint calls logoffLocal and warns the user', async () => {
+    const { auth, http, router } = setup();
+    const navigate = vi.spyOn(router, 'navigate');
+    await signIn(auth, http);
+    oidc.getEndSessionUrl.mockReturnValue(of(null));
+
+    await auth.logout();
+
+    expect(oidc.logoffLocal).toHaveBeenCalledWith(OIDC_CONFIG_ID);
+    expect(oidc.logoff).not.toHaveBeenCalled();
+    expect(navigate).toHaveBeenCalledWith(['/login'], { queryParams: { idpSessionActive: 1 } });
   });
 
   it('sessionExpired calls logoffLocal and sends the user to the login with the expired notice', async () => {
