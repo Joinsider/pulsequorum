@@ -21,8 +21,9 @@ import { JsonSchema, buildControl, controlToValue, parseList } from './schema-fo
 /** Limits of MonitorInput (api/openapi.yaml). */
 export const TAG_LIMIT = 20;
 export const TAG_LENGTH = 64;
-/** FA-MON-03: the timeout must not exceed this share of the interval. */
+/** FA-MON-03: the timeout must not exceed this share of the interval or MAX_TIMEOUT_SECONDS. */
 export const TIMEOUT_SHARE = 0.8;
+export const MAX_TIMEOUT_SECONDS = 48;
 
 /**
  * Builds the common monitor form. The `config` group is a placeholder until
@@ -188,14 +189,14 @@ const integer: ValidatorFn = (c) => {
   return Number.isInteger(Number(v)) ? null : { integer: true };
 };
 
-/** Timeout may not exceed 80 % of the interval (FA-MON-03). */
+/** Timeout may not exceed 80 % of the interval or MAX_TIMEOUT_SECONDS (FA-MON-03). */
 const timeoutLimit: ValidatorFn = (c: AbstractControl): ValidationErrors | null => {
   const timeout = c.value as number | null;
   const interval = c.parent?.get('intervalSeconds')?.value as number | null | undefined;
   if (timeout === null || timeout === undefined || typeof interval !== 'number') {
     return null;
   }
-  const max = Math.floor(interval * TIMEOUT_SHARE);
+  const max = Math.min(Math.floor(interval * TIMEOUT_SHARE), MAX_TIMEOUT_SECONDS);
   return timeout > max ? { timeoutLimit: { max } } : null;
 };
 

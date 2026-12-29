@@ -116,6 +116,13 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	budget := min(max(cfg.MaxBodyBytes, 1), maxMaxBodyBytes)
+	releaseBudget, err := acquireBodyBudget(ctx, budget)
+	if err != nil {
+		return checker.Down(err, ms(time.Since(start)), obs.details(nil, redirects))
+	}
+	defer releaseBudget()
+
 	body, truncated, err := readBody(resp.Body, cfg.MaxBodyBytes)
 	latency := ms(time.Since(start))
 	details := obs.details(resp, redirects)
@@ -330,6 +337,41 @@ func (c *Checker) verify(cs tls.ConnectionState, host string, now func() time.Ti
 		}
 	}
 	return info, err
+}
+
+const maxTotalBodyBytes = 64 << 20
+
+var (
+	bodyBudgetMu     sync.Mutex
+	bodyBudgetUsed   int
+	bodyBudgetNotify = make(chan struct{})
+)
+
+func acquireBodyBudget(ctx context.Context, n int) (func(), error) {
+	for {
+		bodyBudgetMu.Lock()
+		if bodyBudgetUsed+n <= maxTotalBodyBytes {
+			bodyBudgetUsed += n
+			bodyBudgetMu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					bodyBudgetMu.Lock()
+					bodyBudgetUsed -= n
+					close(bodyBudgetNotify)
+					bodyBudgetNotify = make(chan struct{})
+					bodyBudgetMu.Unlock()
+				})
+			}, nil
+		}
+		ch := bodyBudgetNotify
+		bodyBudgetMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ch:
+		}
+	}
 }
 
 func readBody(r io.Reader, limit int) ([]byte, bool, error) {

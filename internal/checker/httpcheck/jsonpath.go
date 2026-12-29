@@ -80,9 +80,13 @@ func parseBracketSegment(p string) (segment, string, error) {
 	return segment{index: idx, isIdx: true}, rest, nil
 }
 
-// lookup evaluates the path on a JSON document and renders the value as a
-// string: strings as-is, numbers in their JSON form, true/false/null, and
-// objects or arrays as compact JSON.
+const (
+	maxJSONDepth          = 128
+	maxFormattedJSONBytes = 4096
+)
+
+// lookup evaluates the path on a JSON document using a streaming decoder so
+// unrelated fields are skipped without materializing the full object tree.
 func lookup(body []byte, path string) (string, error) {
 	segs, err := parsePath(path)
 	if err != nil {
@@ -90,45 +94,109 @@ func lookup(body []byte, path string) (string, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
-	var v any
-	if err := dec.Decode(&v); err != nil {
+	tok, err := dec.Token()
+	if err != nil {
 		return "", fmt.Errorf("response is not JSON: %w", err)
 	}
-	for _, s := range segs {
-		v, err = stepSegment(v, s)
+	for i, s := range segs {
+		if i > maxJSONDepth {
+			return "", errors.New("JSON nesting depth exceeded")
+		}
+		tok, err = stepStreamSegment(dec, tok, s, i+1)
 		if err != nil {
 			return "", err
 		}
 	}
-	return formatJSONValue(v)
+	return formatStreamedValue(dec, tok, len(segs))
 }
 
-func stepSegment(v any, s segment) (any, error) {
-	switch cur := v.(type) {
-	case map[string]any:
+func stepStreamSegment(dec *json.Decoder, tok json.Token, s segment, depth int) (json.Token, error) {
+	delim, ok := tok.(json.Delim)
+	if !ok {
+		return nil, errors.New("path continues below a scalar value")
+	}
+	switch delim {
+	case '{':
 		if s.isIdx {
 			return nil, fmt.Errorf("index [%d] used on an object", s.index)
 		}
-		next, ok := cur[s.key]
-		if !ok {
-			return nil, fmt.Errorf("key %q not found", s.key)
+		for dec.More() {
+			kTok, err := dec.Token()
+			if err != nil {
+				return nil, fmt.Errorf("response is not JSON: %w", err)
+			}
+			key, ok := kTok.(string)
+			if !ok {
+				return nil, errors.New("response is not JSON: expected object key")
+			}
+			if key == s.key {
+				next, err := dec.Token()
+				if err != nil {
+					return nil, fmt.Errorf("response is not JSON: %w", err)
+				}
+				return next, nil
+			}
+			if err := skipJSONValue(dec, depth); err != nil {
+				return nil, err
+			}
 		}
-		return next, nil
-	case []any:
+		return nil, fmt.Errorf("key %q not found", s.key)
+
+	case '[':
 		if !s.isIdx {
 			return nil, fmt.Errorf("key %q used on an array", s.key)
 		}
-		if s.index >= len(cur) {
-			return nil, fmt.Errorf("index [%d] out of range (length %d)", s.index, len(cur))
+		idx := 0
+		for dec.More() {
+			if idx == s.index {
+				next, err := dec.Token()
+				if err != nil {
+					return nil, fmt.Errorf("response is not JSON: %w", err)
+				}
+				return next, nil
+			}
+			if err := skipJSONValue(dec, depth); err != nil {
+				return nil, err
+			}
+			idx++
 		}
-		return cur[s.index], nil
+		return nil, fmt.Errorf("index [%d] out of range (length %d)", s.index, idx)
+
 	default:
-		return nil, errors.New("path continues below a scalar value")
+		return nil, errors.New("response is not JSON")
 	}
 }
 
-func formatJSONValue(v any) (string, error) {
-	switch val := v.(type) {
+func skipJSONValue(dec *json.Decoder, depth int) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("response is not JSON: %w", err)
+	}
+	delim, ok := tok.(json.Delim)
+	if !ok || (delim != '{' && delim != '[') {
+		return nil
+	}
+	if depth > maxJSONDepth {
+		return errors.New("JSON nesting depth exceeded")
+	}
+	for dec.More() {
+		if delim == '{' {
+			if _, err := dec.Token(); err != nil {
+				return fmt.Errorf("response is not JSON: %w", err)
+			}
+		}
+		if err := skipJSONValue(dec, depth+1); err != nil {
+			return err
+		}
+	}
+	if _, err := dec.Token(); err != nil {
+		return fmt.Errorf("response is not JSON: %w", err)
+	}
+	return nil
+}
+
+func formatStreamedValue(dec *json.Decoder, tok json.Token, depth int) (string, error) {
+	switch val := tok.(type) {
 	case string:
 		return val, nil
 	case json.Number:
@@ -137,8 +205,82 @@ func formatJSONValue(v any) (string, error) {
 		return strconv.FormatBool(val), nil
 	case nil:
 		return "null", nil
+	case json.Delim:
+		if val != '{' && val != '[' {
+			return "", errors.New("response is not JSON")
+		}
+		var buf bytes.Buffer
+		if err := writeCompactJSON(&buf, dec, val, depth); err != nil {
+			return "", err
+		}
+		return buf.String(), nil
+	default:
+		return "", errors.New("response is not JSON")
+	}
+}
+
+func writeCompactJSON(buf *bytes.Buffer, dec *json.Decoder, tok json.Token, depth int) error {
+	if buf.Len() > maxFormattedJSONBytes {
+		return errors.New("JSON value exceeds maximum size")
+	}
+	switch val := tok.(type) {
+	case json.Delim:
+		if val != '{' && val != '[' {
+			return errors.New("response is not JSON")
+		}
+		if depth > maxJSONDepth {
+			return errors.New("JSON nesting depth exceeded")
+		}
+		buf.WriteRune(rune(val))
+		first := true
+		for dec.More() {
+			if !first {
+				buf.WriteByte(',')
+			}
+			first = false
+			if val == '{' {
+				kTok, err := dec.Token()
+				if err != nil {
+					return fmt.Errorf("response is not JSON: %w", err)
+				}
+				kb, err := json.Marshal(kTok)
+				if err != nil {
+					return err
+				}
+				buf.Write(kb)
+				buf.WriteByte(':')
+			}
+			next, err := dec.Token()
+			if err != nil {
+				return fmt.Errorf("response is not JSON: %w", err)
+			}
+			if err := writeCompactJSON(buf, dec, next, depth+1); err != nil {
+				return err
+			}
+			if buf.Len() > maxFormattedJSONBytes {
+				return errors.New("JSON value exceeds maximum size")
+			}
+		}
+		closeTok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("response is not JSON: %w", err)
+		}
+		closeDelim, ok := closeTok.(json.Delim)
+		if !ok {
+			return errors.New("response is not JSON")
+		}
+		buf.WriteRune(rune(closeDelim))
+	case json.Number:
+		buf.WriteString(val.String())
 	default:
 		b, err := json.Marshal(val)
-		return string(b), err
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
 	}
+	if buf.Len() > maxFormattedJSONBytes {
+		return errors.New("JSON value exceeds maximum size")
+	}
+	return nil
 }

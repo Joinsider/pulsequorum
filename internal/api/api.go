@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/joinsider/pulsequorum/internal/alert"
@@ -131,6 +132,11 @@ type Handlers struct {
 	// testChannelLimiter and testChannelSem guard synchronous channel tests.
 	testChannelLimiter *ratelimit.Limiter
 	testChannelSem     chan struct{}
+	// testMonitorLimiter, testMonitorSem, and testMonitorActive guard on-demand monitor tests.
+	testMonitorLimiter *ratelimit.Limiter
+	testMonitorSem     chan struct{}
+	testMonitorMu      sync.Mutex
+	testMonitorActive  map[string]int
 }
 
 var _ gen.StrictServerInterface = (*Handlers)(nil)
@@ -174,11 +180,20 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		statusPages:        &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
 		schemas:            &configsecret.Schemas{Registry: deps.Registry},
 		testChannelLimiter: &ratelimit.Limiter{Rate: 0.2, Burst: 5, Limit: 4096, Now: deps.Now},
-		testChannelSem:     make(chan struct{}, 8)}
+		testChannelSem:     make(chan struct{}, 8),
+		testMonitorLimiter: &ratelimit.Limiter{Rate: 1.0, Burst: 10, Limit: 4096, Now: deps.Now},
+		testMonitorSem:     make(chan struct{}, 8),
+		testMonitorActive:  make(map[string]int)}
+	writeRequestErr := func(w http.ResponseWriter, _ *http.Request, err error) {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			WriteProblem(w, http.StatusRequestEntityTooLarge, "Payload Too Large", "request body exceeds maximum allowed size")
+			return
+		}
+		WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
+	}
 	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
-		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
-		},
+		RequestErrorHandlerFunc: writeRequestErr,
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			var p *Problem
 			switch {
@@ -199,11 +214,9 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	mux.HandleFunc("POST "+PushPathPrefix+"{token}", h.servePush)
 	mux.HandleFunc("GET "+StatusPagePathPrefix+"{slug}", h.serveStatusPage)
 	gen.HandlerWithOptions(strict, gen.StdHTTPServerOptions{
-		BaseURL:    BaseURL,
-		BaseRouter: mux,
-		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
-		},
+		BaseURL:          BaseURL,
+		BaseRouter:       mux,
+		ErrorHandlerFunc: writeRequestErr,
 	})
 }
 

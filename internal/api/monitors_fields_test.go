@@ -73,7 +73,7 @@ func TestMonitorBoundaryValuesAccepted(t *testing.T) {
 		{"retries zero", map[string]any{"retries": 0}},
 		{"retries ten", map[string]any{"retries": 10}},
 		{"recovery threshold ten", map[string]any{"recoveryThreshold": 10}},
-		{"timeout equal to 80 %", map[string]any{"intervalSeconds": 100, "timeoutSeconds": 80}},
+		{"timeout equal to 80 % capped at max", map[string]any{"intervalSeconds": 60, "timeoutSeconds": 48}},
 		{"tags at the limit", map[string]any{"tags": manyTags(maxTags)}},
 		{"description at the limit", map[string]any{"description": strings.Repeat("d", maxDescription)}},
 	}

@@ -152,15 +152,16 @@ describe('form validation', () => {
     expect(form.controls['intervalSeconds'].valid).toBe(true);
   });
 
-  it('limits the timeout to 80 % of the interval and re-checks it when the interval changes', () => {
-    const form = filled({ intervalSeconds: 60, timeoutSeconds: 48 });
-    expect(form.controls['timeoutSeconds'].valid).toBe(true);
+  it('limits the timeout to 80 % of the interval capped at 48 s and re-checks it when the interval changes', () => {
+    const form = filled({ intervalSeconds: 30, timeoutSeconds: 25 });
+    expect(form.controls['timeoutSeconds'].errors).toEqual({ timeoutLimit: { max: 24 } });
 
-    form.controls['timeoutSeconds'].setValue(49);
-    expect(form.controls['timeoutSeconds'].errors).toEqual({ timeoutLimit: { max: 48 } });
+    form.controls['intervalSeconds'].setValue(60);
+    expect(form.controls['timeoutSeconds'].valid).toBe(true);
 
     form.controls['intervalSeconds'].setValue(100);
-    expect(form.controls['timeoutSeconds'].valid).toBe(true);
+    form.controls['timeoutSeconds'].setValue(49);
+    expect(form.controls['timeoutSeconds'].errors).toEqual({ timeoutLimit: { max: 48 } });
   });
 
   it('checks the timeout on creation with a prefilled interval', () => {

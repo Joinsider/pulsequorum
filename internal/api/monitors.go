@@ -427,7 +427,13 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 	if err != nil {
 		return nil, &Problem{Status: http.StatusUnprocessableEntity, Title: "Unprocessable Entity", Detail: err.Error()}
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TimeoutSeconds)*time.Second)
+	release, err := h.acquireTestMonitorSlot(p.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	timeout := min(max(m.TimeoutSeconds, 1), maxTimeoutSeconds)
+	checkCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 	cfg, err := configsecret.ResolveMonitor(ctx, h.keyring(), m)
 	if err != nil {
@@ -440,6 +446,51 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 	}
 	res.Message = checker.SanitizeMessage(res.Message)
 	return gen.TestMonitor200JSONResponse(toAPICheckResult(res, h.deps.NodeID, started)), nil
+}
+
+const maxConcurrentMonitorTestsPerTenant = 2
+
+func (h *Handlers) acquireTestMonitorSlot(tenantID string) (func(), error) {
+	if h.testMonitorLimiter != nil {
+		if ok, retryAfter := h.testMonitorLimiter.Allow(tenantID); !ok {
+			secs := max(1, int((retryAfter+time.Second-1)/time.Second))
+			return nil, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+				Detail: "too many monitor test requests", RetryAfter: secs}
+		}
+	}
+	if h.testMonitorSem != nil {
+		select {
+		case h.testMonitorSem <- struct{}{}:
+		default:
+			return nil, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+				Detail: "too many concurrent monitor tests", RetryAfter: 1}
+		}
+	}
+	h.testMonitorMu.Lock()
+	if h.testMonitorActive == nil {
+		h.testMonitorActive = make(map[string]int)
+	}
+	if h.testMonitorActive[tenantID] >= maxConcurrentMonitorTestsPerTenant {
+		h.testMonitorMu.Unlock()
+		if h.testMonitorSem != nil {
+			<-h.testMonitorSem
+		}
+		return nil, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+			Detail: "too many concurrent monitor tests for this tenant", RetryAfter: 1}
+	}
+	h.testMonitorActive[tenantID]++
+	h.testMonitorMu.Unlock()
+	return func() {
+		h.testMonitorMu.Lock()
+		h.testMonitorActive[tenantID]--
+		if h.testMonitorActive[tenantID] <= 0 {
+			delete(h.testMonitorActive, tenantID)
+		}
+		h.testMonitorMu.Unlock()
+		if h.testMonitorSem != nil {
+			<-h.testMonitorSem
+		}
+	}, nil
 }
 
 // ListHeartbeats returns raw heartbeats of a monitor, oldest first.
@@ -590,8 +641,8 @@ func validateMonitorTiming(in *gen.MonitorInput, doc *cluster.MonitorDocument, a
 	doc.TimeoutSeconds = min(doc.IntervalSeconds*8/10, maxTimeoutSeconds)
 	if in.TimeoutSeconds != nil {
 		doc.TimeoutSeconds = *in.TimeoutSeconds
-		if doc.TimeoutSeconds < 1 || doc.TimeoutSeconds*10 > doc.IntervalSeconds*8 {
-			add("/timeoutSeconds", "must be at least 1 and at most 80 % of the interval")
+		if doc.TimeoutSeconds < 1 || doc.TimeoutSeconds > maxTimeoutSeconds || doc.TimeoutSeconds*10 > doc.IntervalSeconds*8 {
+			add("/timeoutSeconds", fmt.Sprintf("must be between 1 and %d and at most 80 %% of the interval", maxTimeoutSeconds))
 		}
 	}
 	checkOptionalRange(in.Retries, &doc.Retries, 0, 10, "/retries", "must be between 0 and 10", add)
