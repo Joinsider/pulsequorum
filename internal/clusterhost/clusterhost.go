@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -267,6 +268,7 @@ type Host struct {
 	dataDir          string
 	sec              clusternet.Security
 	log              *slog.Logger
+	closing          atomic.Bool
 	wg               sync.WaitGroup
 
 	// leaderMu guards the cached connection to the current leader, which
@@ -425,11 +427,21 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	})
 	pb.RegisterProbeServiceServer(h.grpc, h.ProbeGW)
 	h.wg.Go(func() {
-		if err := mux.Serve(); err != nil {
+		if err := mux.Serve(); err != nil && !h.closing.Load() {
 			opts.Log.Error("cluster port stopped", "err", err)
+			if opts.OnFatal != nil {
+				opts.OnFatal(err)
+			}
 		}
 	})
-	h.wg.Go(func() { _ = h.grpc.Serve(mux.GRPCListener()) })
+	h.wg.Go(func() {
+		if err := h.grpc.Serve(mux.GRPCListener()); err != nil && !errors.Is(err, grpc.ErrServerStopped) && !h.closing.Load() {
+			opts.Log.Error("cluster gRPC server stopped", "err", err)
+			if opts.OnFatal != nil {
+				opts.OnFatal(err)
+			}
+		}
+	})
 	opts.Log.Info("cluster port listening", "addr", mux.Addr().String(), "advertise", opts.Advertise, "joining", opts.Prepared.Joining)
 	return h, nil
 }
@@ -654,6 +666,7 @@ func (h *Host) issuer() clusterpki.IssueFunc {
 
 // Close stops gRPC, Raft and the cluster port.
 func (h *Host) Close() error {
+	h.closing.Store(true)
 	h.stopGRPC()
 	err := h.Node.Shutdown()
 	_ = h.mux.Close()

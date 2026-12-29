@@ -355,13 +355,13 @@ func TestPeerIdentityFromContext(t *testing.T) {
 
 func TestAuthorizeDeniesUnknownMethodAndMissingPeer(t *testing.T) {
 	levels := map[string]Access{"/x.Svc/Open": Anonymous, "/x.Svc/Voter": VoterOnly}
-	if err := authorize(context.Background(), levels, "/x.Svc/Unknown"); status.Code(err) != codes.PermissionDenied {
+	if err := authorize(context.Background(), levels, "/x.Svc/Unknown", nil); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("unknown method: %v", err)
 	}
-	if err := authorize(context.Background(), levels, "/x.Svc/Open"); err != nil {
+	if err := authorize(context.Background(), levels, "/x.Svc/Open", nil); err != nil {
 		t.Errorf("anonymous method: %v", err)
 	}
-	if err := authorize(context.Background(), levels, "/x.Svc/Voter"); status.Code(err) != codes.Unauthenticated {
+	if err := authorize(context.Background(), levels, "/x.Svc/Voter", nil); status.Code(err) != codes.Unauthenticated {
 		t.Errorf("voter method without peer: %v", err)
 	}
 }
