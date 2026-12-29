@@ -141,9 +141,10 @@ func (h *Host) followActiveCA(ctx context.Context, w *caWatch) {
 }
 
 // certStale reports whether the node certificate does not come from the active
-// CA, or was issued before the cluster recorded certificates. The latter is
-// replaced once, so that an emergency rotation, which accepts only recorded
-// certificates, does not lock this node out (ADR 0039, 7).
+// CA, or was issued before the cluster recorded certificates or their
+// fingerprints. The latter is replaced once, so that an emergency rotation,
+// which accepts only recorded certificates, does not lock this node out
+// (ADR 0039, 7, ADR 0049).
 func (h *Host) certStale(ctx context.Context) (bool, error) {
 	leaf := h.Cert.Leaf()
 	if leaf == nil {
@@ -165,9 +166,12 @@ func (h *Host) certStale(ctx context.Context) (bool, error) {
 	if err != nil || level < cluster.CARotationCommandLevel {
 		return false, err
 	}
-	_, err = h.state.GetIssuedCert(ctx, pki.SerialString(leaf))
+	rec, err := h.state.GetIssuedCert(ctx, pki.SerialString(leaf))
 	if errors.Is(err, store.ErrNotFound) {
 		return true, nil
 	}
-	return false, err
+	if err != nil {
+		return false, err
+	}
+	return level >= cluster.HardeningCommandLevel && rec.CertFingerprint == "", nil
 }

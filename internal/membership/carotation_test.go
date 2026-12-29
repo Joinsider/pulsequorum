@@ -71,7 +71,7 @@ func newCAFixture(t *testing.T) *caFixture {
 	for _, id := range []string{caSelf, "v2", "v3"} {
 		f.setStatus(id, f.oldFP, f.oldFP)
 		serial := "serial-" + id
-		f.issued[serial] = store.IssuedCert{Serial: serial, NodeID: id, CAFingerprint: f.oldFP}
+		f.issued[serial] = store.IssuedCert{Serial: serial, NodeID: id, CAFingerprint: f.oldFP, CertFingerprint: "leaf-" + id}
 	}
 	f.auth = &clusterpki.Authority{State: caTestState{f: f}, Cluster: caTestRaft{f}, Keyring: caTestKeys{}, Now: f.clock}
 	f.rot = &CARotator{
@@ -827,6 +827,17 @@ func TestDo(t *testing.T) {
 			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
 			return err
 		}, want: ErrCARotationBlocked},
+		{name: "emergency with a record from before the update", run: func(t *testing.T, f *caFixture) error {
+			f.issued["serial-v2"] = store.IssuedCert{Serial: "serial-v2", NodeID: "v2", CAFingerprint: f.oldFP}
+			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
+			return err
+		}, want: ErrCARotationBlocked},
+		{name: "emergency with a record without fingerprint below its level", run: func(t *testing.T, f *caFixture) error {
+			f.level = cluster.HardeningCommandLevel - 1
+			f.issued["serial-v2"] = store.IssuedCert{Serial: "serial-v2", NodeID: "v2", CAFingerprint: f.oldFP}
+			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
+			return err
+		}},
 		{name: "emergency with an unreachable voter", run: func(t *testing.T, f *caFixture) error {
 			f.setUnreachable("v3")
 			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})

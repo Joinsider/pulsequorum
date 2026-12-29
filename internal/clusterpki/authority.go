@@ -10,6 +10,7 @@ package clusterpki
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -59,6 +60,11 @@ var ErrRotationInProgress = errors.New("a CA rotation is in progress; retry when
 var ErrRenewalLimitExceeded = errors.New("certificate renewal limit exceeded")
 
 const maxActiveUnexpiredCertsPerNode = 6
+
+// renewalRetryWindow is how long a node can still renew with a certificate
+// whose record has no fingerprint after it got a newer one. The answer of the
+// first renewal may have been lost, and the node must not be locked out then.
+const renewalRetryWindow = 24 * time.Hour
 
 // Applier proposes commands to the Raft cluster.
 type Applier interface {
@@ -283,8 +289,12 @@ func (a *Authority) record(ctx context.Context, leaf *x509.Certificate, nodeID, 
 	if level < cluster.CARotationCommandLevel {
 		return nil
 	}
-	res, err := a.Cluster.Apply(ctx, cluster.NewRecordIssuedCertificate(uuid.NewString(),
-		pki.SerialString(leaf), nodeID, caFingerprint, leaf.NotAfter.UnixMilli()))
+	certFingerprint := ""
+	if level >= cluster.HardeningCommandLevel {
+		certFingerprint = pki.LeafFingerprint(leaf)
+	}
+	res, err := a.Cluster.Apply(ctx, cluster.NewRecordIssuedCertificateWithFingerprint(uuid.NewString(),
+		pki.SerialString(leaf), nodeID, caFingerprint, leaf.NotAfter.UnixMilli(), certFingerprint))
 	if err == nil {
 		err = res.Err
 	}
@@ -343,6 +353,31 @@ func (a *Authority) AcceptLeaf(ctx context.Context, leaf *x509.Certificate) erro
 	case err != nil:
 		return fmt.Errorf("read issued certificate: %w", err)
 	case rec.NodeID != id.NodeID || rec.CAFingerprint != compromised.Fingerprint:
+		return ErrUntrustedLeaf
+	}
+	if rec.CertFingerprint != "" {
+		return matchRecord(rec, leaf)
+	}
+	// The serial and the node ID of a certificate are public, so a record
+	// without the fingerprint does not prove that this is the certificate.
+	level, err := a.State.CommandLevel(ctx)
+	if err != nil {
+		return fmt.Errorf("read command level: %w", err)
+	}
+	if level >= cluster.HardeningCommandLevel {
+		return ErrUntrustedLeaf
+	}
+	return nil
+}
+
+// matchRecord checks that leaf is the recorded certificate and not another one
+// with the same serial (ADR 0049). A record from before command level 17 has no
+// fingerprint and matches.
+func matchRecord(rec store.IssuedCert, leaf *x509.Certificate) error {
+	if rec.CertFingerprint == "" {
+		return nil
+	}
+	if subtle.ConstantTimeCompare([]byte(rec.CertFingerprint), []byte(pki.LeafFingerprint(leaf))) != 1 {
 		return ErrUntrustedLeaf
 	}
 	return nil
@@ -554,12 +589,25 @@ func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.
 	// (audit #58) while leaving room for CA rotation bundle cleanup.
 	now := a.now()
 	notDue := now.Before(pki.RenewAt(current)) && issuer.Equal(bundle[0])
-	_, getErr := a.State.GetIssuedCert(ctx, pki.SerialString(current))
+	rec, getErr := a.State.GetIssuedCert(ctx, pki.SerialString(current))
 	unrecorded := errors.Is(getErr, store.ErrNotFound)
 	if getErr != nil && !unrecorded {
 		return Issued{}, fmt.Errorf("read issued certificate: %w", getErr)
 	}
-	if unrecorded || notDue {
+	// A forged certificate that copies a recorded serial gets no real one.
+	if getErr == nil {
+		if err := matchRecord(rec, current); err != nil {
+			return Issued{}, err
+		}
+	}
+	// A record without a fingerprint does not prove the certificate either. It
+	// is good for the renewal that replaces it, not for another one later.
+	level, err := a.State.CommandLevel(ctx)
+	if err != nil {
+		return Issued{}, fmt.Errorf("read command level: %w", err)
+	}
+	unproven := !unrecorded && level >= cluster.HardeningCommandLevel && rec.CertFingerprint == ""
+	if unrecorded || unproven || notDue {
 		all, listErr := a.State.ListIssuedCerts(ctx)
 		if listErr != nil {
 			return Issued{}, fmt.Errorf("read issued certificates: %w", listErr)
@@ -573,6 +621,9 @@ func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.
 				continue
 			}
 			if unrecorded && c.CAFingerprint == issuerFP {
+				return Issued{}, ErrUntrustedLeaf
+			}
+			if unproven && c.CertFingerprint != "" && c.IssuedMs <= nowMs-renewalRetryWindow.Milliseconds() {
 				return Issued{}, ErrUntrustedLeaf
 			}
 			if c.CAFingerprint == activeFP {

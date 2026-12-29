@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math/big"
@@ -140,6 +141,13 @@ func IssuerOf(leaf *x509.Certificate, cas []*x509.Certificate) *x509.Certificate
 
 // SerialString is the canonical form of a serial number in the revocation list.
 func SerialString(cert *x509.Certificate) string { return cert.SerialNumber.Text(16) }
+
+// LeafFingerprint is the lower-case hex SHA-256 of the whole certificate. In
+// contrast to the serial, nobody can give it to another certificate.
+func LeafFingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return hex.EncodeToString(sum[:])
+}
 
 // CA is the cluster certificate authority.
 type CA struct {

@@ -353,6 +353,10 @@ func (c *CARotator) checkRecorded(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	level, err := c.State.CommandLevel(ctx)
+	if err != nil {
+		return fmt.Errorf("read command level: %w", err)
+	}
 	var missing []string
 	for _, v := range voters {
 		if v.status == nil {
@@ -365,6 +369,8 @@ func (c *CARotator) checkRecorded(ctx context.Context) error {
 			missing = append(missing, v.member.ID+" has a certificate that was not recorded")
 		case err != nil:
 			return fmt.Errorf("read issued certificate: %w", err)
+		case level >= cluster.HardeningCommandLevel && rec.CertFingerprint == "":
+			missing = append(missing, v.member.ID+" has a certificate from before the update, which it replaces on its own")
 		}
 	}
 	if len(missing) > 0 {

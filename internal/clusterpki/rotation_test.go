@@ -5,9 +5,13 @@ package clusterpki
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -89,7 +93,7 @@ func TestIssuedCertificatesAreRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec, err := e.state.GetIssuedCert(e.ctx, pki.SerialString(issued.Leaf))
-	if err != nil || rec.NodeID != node || rec.CAFingerprint != pki.Fingerprint(e.currentCA(t).Cert) {
+	if err != nil || rec.NodeID != node || rec.CAFingerprint != pki.Fingerprint(e.currentCA(t).Cert) || rec.CertFingerprint != pki.LeafFingerprint(issued.Leaf) {
 		t.Fatalf("record = %+v, %v", rec, err)
 	}
 }
@@ -333,5 +337,117 @@ func TestReissueReplacesACertificateThatIsNotDue(t *testing.T) {
 	}
 	if len(nc.BundleFingerprints()) != 2 {
 		t.Errorf("bundle after Reissue = %v, want both CAs", nc.BundleFingerprints())
+	}
+}
+
+// forgeWithSerial signs a certificate with the stolen CA key that copies the
+// serial and identity of like, which are public.
+func forgeWithSerial(t *testing.T, ca *pki.CA, like *x509.Certificate) *x509.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: like.SerialNumber, Subject: like.Subject, URIs: like.URIs, DNSNames: like.DNSNames, IPAddresses: like.IPAddresses,
+		NotBefore: like.NotBefore, NotAfter: like.NotAfter, KeyUsage: like.KeyUsage, ExtKeyUsage: like.ExtKeyUsage,
+		BasicConstraintsValid: like.BasicConstraintsValid, ExtraExtensions: nil,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.Cert, key.Public(), ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// TestForgedCertificateWithRecordedSerial covers audit #50 and #144: the serial
+// and node ID of a record do not help the thief of the CA key.
+func TestForgedCertificateWithRecordedSerial(t *testing.T) {
+	e := newEnv(t)
+	e.raiseLevel(t)
+	old := e.currentCA(t)
+	good, err := e.auth.IssueSelf(e.ctx, uuid.NewString(), csr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := forgeWithSerial(t, old, good.Leaf)
+	if id, err := pki.IdentityOf(forged); err != nil || id != good.Identity {
+		t.Fatalf("identity of the forged certificate = %+v, %v; the test needs %+v", id, err, good.Identity)
+	}
+
+	// Before any rotation the forged certificate must not buy a recorded one.
+	if _, err := e.auth.Renew(e.ctx, good.Identity, forged, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+		t.Errorf("renewal before the rotation: err = %v, want ErrUntrustedLeaf", err)
+	}
+	next := e.addCA(t, true)
+	for _, phase := range []string{"trust", "issue"} {
+		if err := e.verify(t, good.Leaf); err != nil {
+			t.Errorf("%s: recorded leaf: %v", phase, err)
+		}
+		if err := e.verify(t, forged); !errors.Is(err, ErrUntrustedLeaf) {
+			t.Errorf("%s: forged leaf: err = %v, want ErrUntrustedLeaf", phase, err)
+		}
+		if _, err := e.auth.Renew(e.ctx, good.Identity, forged, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+			t.Errorf("%s: renewal of the forged leaf: err = %v, want ErrUntrustedLeaf", phase, err)
+		}
+		if phase == "trust" {
+			e.apply(t, cluster.NewActivateClusterCA(uuid.NewString(), testActor, pki.Fingerprint(next.Cert)))
+		}
+	}
+}
+
+// TestRecordWithoutFingerprint: a record from before the update still allows a
+// renewal, but proves nothing in an emergency rotation at command level 17.
+func TestRecordWithoutFingerprint(t *testing.T) {
+	for level, want := range map[uint32]error{cluster.HardeningCommandLevel - 1: nil, cluster.HardeningCommandLevel: ErrUntrustedLeaf} {
+		e := newEnv(t)
+		e.apply(t, cluster.NewSetFeatureLevel(uuid.NewString(), cluster.HardeningCommandLevel-1))
+		issued, err := e.auth.IssueSelf(e.ctx, uuid.NewString(), csr(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if level == cluster.HardeningCommandLevel {
+			e.raiseLevel(t)
+		}
+		renewed, err := e.auth.Renew(e.ctx, issued.Identity, issued.Leaf, csr(t))
+		if err != nil {
+			t.Fatalf("level %d: renewal: %v", level, err)
+		}
+		e.addCA(t, true)
+		if err := e.verify(t, issued.Leaf); !errors.Is(err, want) {
+			t.Errorf("level %d: old record in the emergency: err = %v, want %v", level, err, want)
+		}
+		if err := e.verify(t, renewed.Leaf); err != nil {
+			t.Errorf("level %d: renewed certificate: %v", level, err)
+		}
+	}
+}
+
+// TestOldRecordRenewsOnlyOnce: the serial of a certificate from before the
+// update is public. Once its node has a certificate with a fingerprint, the
+// thief of the CA key cannot use the old serial to get a recorded one.
+func TestOldRecordRenewsOnlyOnce(t *testing.T) {
+	e := newEnv(t)
+	e.apply(t, cluster.NewSetFeatureLevel(uuid.NewString(), cluster.HardeningCommandLevel-1))
+	issued, err := e.auth.IssueSelf(e.ctx, uuid.NewString(), csr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged := forgeWithSerial(t, e.currentCA(t), issued.Leaf)
+	e.raiseLevel(t)
+	if _, err := e.auth.Renew(e.ctx, issued.Identity, issued.Leaf, csr(t)); err != nil {
+		t.Fatal(err)
+	}
+	// The answer may have been lost, so the node may ask again for a while.
+	if _, err := e.auth.Renew(e.ctx, issued.Identity, issued.Leaf, csr(t)); err != nil {
+		t.Errorf("retry of the renewal: %v", err)
+	}
+	e.clock = e.clock.Add(renewalRetryWindow + 5*time.Minute)
+	if _, err := e.auth.Renew(e.ctx, issued.Identity, forged, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+		t.Errorf("renewal with the old serial after the window: err = %v, want ErrUntrustedLeaf", err)
 	}
 }
