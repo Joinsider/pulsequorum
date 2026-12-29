@@ -15,9 +15,11 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/joinsider/pulsequorum/internal/checker"
 )
@@ -60,11 +62,11 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	start := time.Now()
 	cfg, err := parse(raw)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
 	}
 	ranges, err := parseStatusRanges(cfg.ExpectedStatus)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
 	}
 
 	// The client certificate is parsed per check and lives only in this call
@@ -74,7 +76,7 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	if cc := cfg.ClientCertificate; cc != nil {
 		cert, err := loadClientCertificate(cc)
 		if err != nil {
-			return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+			return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
 		}
 		if certWarning, err = clientCertValidity(cert.Leaf, c.clock(env), *cfg.TLSExpiryWarningDays); err != nil {
 			return checker.Down(err, 0, nil)
@@ -103,7 +105,7 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 
 	req, err := c.request(httptrace.WithClientTrace(ctx, obs.trace()), env, cfg)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
 	}
 
 	resp, err := client.Do(req)
@@ -129,7 +131,7 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 		return checker.Down(err, latency, details)
 	}
 
-	res := checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: resp.Status, Details: details}
+	res := checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: formatHTTPStatus(resp.StatusCode), Details: details}
 	if info := obs.tlsInfo(); info != nil && *cfg.TLSExpiryWarningDays > 0 {
 		left := info.notAfter.Sub(c.clock(env)).Hours() / 24
 		if left < float64(*cfg.TLSExpiryWarningDays) {
@@ -154,8 +156,8 @@ func (s *clientCertSession) addDetails(d map[string]any) {
 		return
 	}
 	leaf := s.cert.Leaf
-	d["clientCertSubject"] = leaf.Subject.String()
-	d["clientCertIssuer"] = leaf.Issuer.String()
+	d["clientCertSubject"] = checker.SanitizeString(leaf.Subject.String(), 512)
+	d["clientCertIssuer"] = checker.SanitizeString(leaf.Issuer.String(), 512)
 	d["clientCertNotAfter"] = leaf.NotAfter.UTC().Format(time.RFC3339)
 	d["clientCertSent"] = s.wasSent()
 }
@@ -373,11 +375,27 @@ func evaluate(cfg *Config, ranges []statusRange, code int, body []byte, latencyM
 	return nil
 }
 
+func formatHTTPStatus(code int) string {
+	if text := http.StatusText(code); text != "" {
+		return strconv.Itoa(code) + " " + text
+	}
+	return strconv.Itoa(code)
+}
+
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	cut := 0
+	for i, r := range s {
+		next := i + utf8.RuneLen(r)
+		if next > n {
+			break
+		}
+		cut = next
+	}
+	return s[:cut] + "…"
 }
 
 func ms(d time.Duration) int { return int(d.Milliseconds()) }
@@ -467,12 +485,12 @@ func (o *observer) details(resp *http.Response, redirects int) map[string]any {
 	}
 	if o.tls != nil {
 		d["tlsExpiresAt"] = o.tls.notAfter.UTC().Format(time.RFC3339)
-		d["tlsSubject"] = o.tls.subject
-		d["tlsIssuer"] = o.tls.issuer
+		d["tlsSubject"] = checker.SanitizeString(o.tls.subject, 512)
+		d["tlsIssuer"] = checker.SanitizeString(o.tls.issuer, 512)
 		d["tlsVersion"] = tls.VersionName(o.tls.version)
 	}
 	if o.tlsErr != nil {
-		d["tlsError"] = o.tlsErr.Error()
+		d["tlsError"] = checker.SanitizeString(o.tlsErr.Error(), 512)
 	}
 	return d
 }

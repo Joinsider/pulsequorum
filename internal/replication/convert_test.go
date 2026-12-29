@@ -70,3 +70,20 @@ func TestPositionRoundTrip(t *testing.T) {
 		t.Errorf("round trip = %+v, want %+v", got, in)
 	}
 }
+
+func TestHeartbeatSanitizesDirtyRows(t *testing.T) {
+	in := makeHB("node-a", "inc-1", 9)
+	in.Message = "bad\xff\xfe" + string(make([]byte, 2000))
+	in.Details = json.RawMessage(`{"broken":`)
+	pbHB := heartbeatToPB(in)
+	if len(pbHB.GetMessage()) > 1024 {
+		t.Fatalf("pb message len = %d, want <= 1024", len(pbHB.GetMessage()))
+	}
+	if got := string(pbHB.GetDetailsJson()); got != `{"truncated":true}` {
+		t.Fatalf("pb details = %q, want truncated marker", got)
+	}
+	pbHB.DetailsJson = []byte("invalid")
+	if got := string(heartbeatFromPB(pbHB).Details); got != "invalid" {
+		t.Fatalf("fromPB details = %q, want raw invalid so rejectReason drops it", got)
+	}
+}

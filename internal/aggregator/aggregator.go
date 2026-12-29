@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/scheduler"
@@ -468,6 +469,9 @@ func (a *Aggregator) evaluate(ctx context.Context, w *watch, k int64, responsibl
 	case err == nil:
 		w.t.status = to
 		log.Info("monitor status changed", "reports", len(reports))
+	case errors.Is(err, cluster.ErrEncodeCommand):
+		log.Error("encoding status change failed; skipping round", "err", err)
+		return nil
 	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrNotFound), errors.Is(err, cluster.ErrNotApplied):
 		log.Debug("status change superseded", "err", err)
 		return errSuperseded
@@ -490,7 +494,7 @@ func incidentOf(id string, reports []store.Heartbeat) *store.Incident {
 			continue
 		}
 		if len(inc.AffectedNodes) == 0 {
-			inc.Cause = r.Message
+			inc.Cause = checker.SanitizeMessage(r.Message)
 			inc.ErrorClass = r.ErrorClass
 		}
 		inc.AffectedNodes = append(inc.AffectedNodes, r.NodeID)

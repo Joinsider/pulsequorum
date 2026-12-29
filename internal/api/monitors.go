@@ -438,6 +438,7 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 	if res.Status == checker.StatusNone {
 		return nil, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: res.Message}
 	}
+	res.Message = checker.SanitizeMessage(res.Message)
 	return gen.TestMonitor200JSONResponse(toAPICheckResult(res, h.deps.NodeID, started)), nil
 }
 

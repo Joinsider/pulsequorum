@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nicholas-fedor/shoutrrr"
 	"github.com/nicholas-fedor/shoutrrr/pkg/types"
@@ -357,14 +358,14 @@ func (s *Sender) sendWebhook(ctx context.Context, t Target, p cluster.AlertPaylo
 		return nil
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden,
 		resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusGone:
-		return &DeliveryError{Permanent: true, Msg: webhookAnsweredPrefix + resp.Status}
+		return &DeliveryError{Permanent: true, Msg: webhookAnsweredPrefix + formatHTTPStatus(resp.StatusCode)}
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return &DeliveryError{
 			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), s.now()),
-			Msg:        webhookAnsweredPrefix + resp.Status,
+			Msg:        webhookAnsweredPrefix + formatHTTPStatus(resp.StatusCode),
 		}
 	}
-	return &DeliveryError{Msg: webhookAnsweredPrefix + resp.Status}
+	return &DeliveryError{Msg: webhookAnsweredPrefix + formatHTTPStatus(resp.StatusCode)}
 }
 
 // shoutrrrLogger routes the library's log output to slog at debug level,
@@ -381,9 +382,25 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
+func formatHTTPStatus(code int) string {
+	if text := http.StatusText(code); text != "" {
+		return strconv.Itoa(code) + " " + text
+	}
+	return strconv.Itoa(code)
+}
+
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	cut := 0
+	for i, r := range s {
+		next := i + utf8.RuneLen(r)
+		if next > n {
+			break
+		}
+		cut = next
+	}
+	return s[:cut] + "…"
 }

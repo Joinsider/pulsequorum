@@ -229,7 +229,11 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	}
 
 	answers := render(qtype, resp.Answer)
-	details["answers"] = answers
+	stored, trimmed := boundedAnswers(answers)
+	details["answers"] = stored
+	if trimmed {
+		details["answersTruncated"] = true
+	}
 	if len(answers) == 0 {
 		return checker.Result{Status: checker.StatusDown, LatencyMs: latency, ErrorClass: checker.ClassDNS,
 			Message: fmt.Sprintf("no %s records for %s", cfg.RecordType, cfg.Hostname), Details: details}
@@ -237,7 +241,39 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	if err := match(qtype, cfg, answers); err != nil {
 		return checker.Down(err, latency, details)
 	}
-	return checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: summarize(answers), Details: details}
+	return checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: checker.SanitizeMessage(summarize(answers)), Details: details}
+}
+
+const (
+	maxAnswerEntryBytes  = 512
+	maxAnswerEntries     = 64
+	maxAnswersTotalBytes = 10 << 10
+)
+
+func boundedAnswers(answers []string) ([]string, bool) {
+	if len(answers) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, min(len(answers), maxAnswerEntries))
+	total := 0
+	trimmed := false
+	for _, a := range answers {
+		if len(out) >= maxAnswerEntries {
+			trimmed = true
+			break
+		}
+		entry := checker.SanitizeString(a, maxAnswerEntryBytes)
+		if len(entry) != len(a) {
+			trimmed = true
+		}
+		if total+len(entry) > maxAnswersTotalBytes {
+			trimmed = true
+			break
+		}
+		out = append(out, entry)
+		total += len(entry)
+	}
+	return out, trimmed
 }
 
 // summarize lists up to five answers for the result message.
@@ -349,6 +385,7 @@ func render(qtype uint16, rrs []dns.RR) []string {
 		default:
 			continue
 		}
+		v = strings.ToValidUTF8(v, "\uFFFD")
 		out = append(out, normalize(qtype, v))
 	}
 	slices.Sort(out)

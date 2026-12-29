@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -68,6 +69,7 @@ func (w *HeartbeatWriter) Record(ctx context.Context, o Outcome) {
 	if err != nil || o.Result.Details == nil {
 		details = []byte("{}")
 	}
+	details = checker.SanitizeDetailsJSON(details)
 	hb := store.Heartbeat{
 		NodeID:      w.nodeID,
 		Incarnation: w.incarnation,
@@ -78,7 +80,7 @@ func (w *HeartbeatWriter) Record(ctx context.Context, o Outcome) {
 		Status:      store.CheckStatus(o.Result.Status),
 		LatencyMs:   o.Result.LatencyMs,
 		ErrorClass:  string(o.Result.ErrorClass),
-		Message:     o.Result.Message,
+		Message:     checker.SanitizeMessage(o.Result.Message),
 		Details:     details,
 	}
 	select {

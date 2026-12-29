@@ -23,6 +23,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/joinsider/pulsequorum/internal/backoff"
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
@@ -788,10 +789,7 @@ func probeMonitorEqual(a, b *pb.ProbeMonitor) bool {
 func heartbeatsToPB(hbs []store.Heartbeat) []*pb.Heartbeat {
 	out := make([]*pb.Heartbeat, len(hbs))
 	for i, h := range hbs {
-		details := h.Details
-		if len(details) == 0 {
-			details = []byte("{}")
-		}
+		details := checker.SanitizeDetailsJSON(h.Details)
 		out[i] = &pb.Heartbeat{
 			NodeId:      h.NodeID,
 			Incarnation: h.Incarnation,
@@ -802,7 +800,7 @@ func heartbeatsToPB(hbs []store.Heartbeat) []*pb.Heartbeat {
 			Status:      pb.CheckStatus(h.Status), //nolint:gosec // G115: status values 1..3
 			LatencyMs:   uint32(min(max(h.LatencyMs, 0), math.MaxUint32)),
 			ErrorClass:  cluster.ErrorClassToProto(h.ErrorClass),
-			Message:     h.Message,
+			Message:     checker.SanitizeMessage(h.Message),
 			DetailsJson: details,
 		}
 	}

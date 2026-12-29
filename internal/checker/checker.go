@@ -7,9 +7,12 @@
 package checker
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Status is the outcome of a single check on a single node.
@@ -55,8 +58,14 @@ const (
 	ClassInternal    ErrorClass = "internal"
 )
 
+// Message and detail limits stored with heartbeats and replicated over gRPC.
+const (
+	MaxMessageBytes = 1024
+	MaxDetailsBytes = 16 << 10
+)
+
 // maxMessageLen limits stored messages (requirements 11.2: max. 1 KB).
-const maxMessageLen = 1024
+const maxMessageLen = MaxMessageBytes
 
 // Result is the outcome of one check.
 type Result struct {
@@ -75,10 +84,53 @@ func Down(err error, latencyMs int, details map[string]any) Result {
 }
 
 func truncate(s string) string {
-	if len(s) <= maxMessageLen {
+	return SanitizeMessage(s)
+}
+
+// SanitizeString replaces invalid UTF-8 sequences with the replacement
+// character and cuts s on a rune boundary so the result is at most maxBytes
+// long (including "..." when maxBytes > 3 and truncation happens).
+func SanitizeString(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
 		return s
 	}
-	return s[:maxMessageLen-3] + "..."
+	suffix := ""
+	limit := maxBytes
+	if maxBytes > 3 {
+		suffix = "..."
+		limit = maxBytes - len(suffix)
+	}
+	cut := 0
+	for i, r := range s {
+		next := i + utf8.RuneLen(r)
+		if next > limit {
+			break
+		}
+		cut = next
+	}
+	return s[:cut] + suffix
+}
+
+// SanitizeMessage ensures a check message is valid UTF-8 and fits within
+// MaxMessageBytes.
+func SanitizeMessage(s string) string {
+	return SanitizeString(s, MaxMessageBytes)
+}
+
+// SanitizeDetailsJSON returns a copy of raw if it is valid UTF-8 JSON within
+// MaxDetailsBytes, "{}" when empty, or {"truncated":true} otherwise.
+func SanitizeDetailsJSON(raw []byte) json.RawMessage {
+	if len(raw) == 0 {
+		return json.RawMessage("{}")
+	}
+	if len(raw) > MaxDetailsBytes || !utf8.Valid(raw) || !json.Valid(raw) {
+		return json.RawMessage(`{"truncated":true}`)
+	}
+	return json.RawMessage(bytes.Clone(raw))
 }
 
 // Env carries the dependencies of a check.
