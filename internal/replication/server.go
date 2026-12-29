@@ -27,6 +27,9 @@ const (
 	maxFetchLimit         = 5000
 	maxPushBatch          = 1000
 	maxFetchResponseBytes = 3 << 20
+	maxWatermarksBytes    = 3 << 20
+	maxNodeIDBytes        = 128
+	maxIncarnationBytes   = 64
 	maxMessageBytes       = 1024
 	maxDetailsBytes       = 16 << 10
 )
@@ -67,17 +70,33 @@ func (s *Server) GetWatermarks(ctx context.Context, _ *pb.GetWatermarksRequest) 
 	if err != nil {
 		return nil, s.storeErr("read own sequence", err)
 	}
-	found := false
-	for i := range positions {
-		if positions[i].NodeID == s.NodeID && positions[i].Incarnation == own {
-			positions[i].Seq = last
-			found = true
+	ordered := make([]*pb.StreamPosition, 0, len(positions)+1)
+	used := 0
+	appendWithinCap := func(p store.StreamPosition) bool {
+		if len(p.Incarnation) > maxIncarnationBytes {
+			return true
+		}
+		pbPos := &pb.StreamPosition{NodeId: p.NodeID, Incarnation: p.Incarnation, Seq: p.Seq}
+		sz := proto.Size(&pb.GetWatermarksResponse{Positions: []*pb.StreamPosition{pbPos}})
+		if used+sz > maxWatermarksBytes {
+			return false
+		}
+		ordered = append(ordered, pbPos)
+		used += sz
+		return true
+	}
+	if last > 0 && len(own) <= maxIncarnationBytes {
+		appendWithinCap(store.StreamPosition{NodeID: s.NodeID, Incarnation: own, Seq: last})
+	}
+	for _, p := range positions {
+		if p.NodeID == s.NodeID && p.Incarnation == own {
+			continue
+		}
+		if !appendWithinCap(p) {
+			break
 		}
 	}
-	if !found && last > 0 {
-		positions = append(positions, store.StreamPosition{NodeID: s.NodeID, Incarnation: own, Seq: last})
-	}
-	return &pb.GetWatermarksResponse{Positions: positionsToPB(positions)}, nil
+	return &pb.GetWatermarksResponse{Positions: ordered}, nil
 }
 
 // FetchRange returns up to limit heartbeats of one stream with seq in
@@ -169,14 +188,17 @@ func (s *Server) persist(ctx context.Context, req *pb.StreamHeartbeatsRequest) (
 			s.OnStored(valid)
 		}
 	}
-	positions, err := s.Metrics.StreamPositions(ctx)
-	if err != nil {
-		return nil, s.storeErr("read positions", err)
-	}
 	persisted := make([]store.StreamPosition, 0, len(touched))
-	for _, p := range positions {
-		if touched[streamKey{node: p.NodeID, inc: p.Incarnation}] {
-			persisted = append(persisted, p)
+	for k := range touched {
+		if k.node == "" || k.inc == "" {
+			continue
+		}
+		seq, found, err := s.Metrics.StreamPosition(ctx, k.node, k.inc)
+		if err != nil {
+			return nil, s.storeErr("read position", err)
+		}
+		if found {
+			persisted = append(persisted, store.StreamPosition{NodeID: k.node, Incarnation: k.inc, Seq: seq})
 		}
 	}
 	return &pb.StreamHeartbeatsResponse{Persisted: positionsToPB(persisted)}, nil
@@ -189,6 +211,8 @@ func rejectReason(h store.Heartbeat, selfNode, own string) string {
 	switch {
 	case h.NodeID == "" || h.Incarnation == "":
 		return "missing stream key"
+	case len(h.NodeID) > maxNodeIDBytes || len(h.Incarnation) > maxIncarnationBytes:
+		return "stream key too large"
 	case h.TenantID == "" || h.MonitorID == "":
 		return "missing tenant or monitor"
 	case h.Seq == 0:

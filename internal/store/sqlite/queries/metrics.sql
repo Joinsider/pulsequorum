@@ -200,11 +200,28 @@ ON CONFLICT (node_id, incarnation) DO UPDATE SET seq = MAX(seq, excluded.seq);
 -- name: ListStreamPositions :many
 SELECT node_id, incarnation, seq FROM stream_positions ORDER BY node_id, incarnation;
 
+-- name: ListNodeStreamPositions :many
+SELECT node_id, incarnation, seq FROM stream_positions WHERE node_id = ? ORDER BY incarnation;
+
+-- name: DeleteStreamPosition :exec
+DELETE FROM stream_positions WHERE node_id = ? AND incarnation = ?;
+
+-- name: StreamHasHeartbeats :one
+SELECT EXISTS(SELECT 1 FROM heartbeats WHERE node_id = ? AND incarnation = ?) AS has_rows;
+
 -- name: ListStreamSeqsAfter :many
 -- Seqs only, to find the contiguous run above a position; the heartbeats primary
 -- key serves the range.
 SELECT seq FROM heartbeats
 WHERE node_id = sqlc.arg(node_id) AND incarnation = sqlc.arg(incarnation) AND seq > sqlc.arg(after_seq)
+ORDER BY seq
+LIMIT sqlc.arg(row_limit);
+
+-- name: ListStreamSeqsRange :many
+-- Seqs only within (after_seq, until_seq], backed by the heartbeats primary key.
+SELECT seq FROM heartbeats
+WHERE node_id = sqlc.arg(node_id) AND incarnation = sqlc.arg(incarnation)
+  AND seq > sqlc.arg(after_seq) AND seq <= sqlc.arg(until_seq)
 ORDER BY seq
 LIMIT sqlc.arg(row_limit);
 

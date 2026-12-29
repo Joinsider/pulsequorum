@@ -382,6 +382,13 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		AntiEntropyInterval: opts.ReplicationInterval,
 		Now:                 clock,
 		OnStored:            opts.OnHeartbeatsStored,
+		IsRevokedNode: func(_ context.Context, nodeID string) bool {
+			if h.Revocations == nil {
+				return false
+			}
+			_, ok := h.Revocations.RevokedNode(nodeID)
+			return ok
+		},
 	})
 	// A peer that resumes heartbeats or joins the configuration gets an
 	// immediate anti-entropy pass (ADR 0012 B6). Followers do not see these

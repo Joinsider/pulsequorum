@@ -30,9 +30,56 @@ const (
 	maxSnapshotChunk     = 500
 	maxRemovedChunk      = 10_000
 	maxWireChunkBytes    = 3 << 20
+	maxIncarnationBytes  = 64
+	maxSubNameBytes      = 128
+	maxSubRegionBytes    = 64
+	maxSubVersionBytes   = 64
+	maxSubCaps           = 32
+	maxSubCapBytes       = 64
+	maxSubLabels         = 32
+	maxSubLabelKeyBytes  = 64
+	maxSubLabelValBytes  = 256
 	monitorPageSize      = 1000
 	registerProbeTimeout = 10 * time.Second
 )
+
+func validIncarnation(s string) bool {
+	if len(s) == 0 || len(s) > maxIncarnationBytes {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func validateSubscribeRequest(req *pb.SubscribeRequest) error {
+	if !validIncarnation(req.GetIncarnation()) {
+		return status.Error(codes.InvalidArgument, "invalid incarnation")
+	}
+	if len(req.GetName()) > maxSubNameBytes || len(req.GetRegion()) > maxSubRegionBytes || len(req.GetVersion()) > maxSubVersionBytes {
+		return status.Error(codes.InvalidArgument, "subscribe metadata exceeds allowed length")
+	}
+	if len(req.GetCapabilities()) > maxSubCaps {
+		return status.Error(codes.InvalidArgument, "too many capabilities")
+	}
+	for _, capName := range req.GetCapabilities() {
+		if len(capName) > maxSubCapBytes {
+			return status.Error(codes.InvalidArgument, "capability name too long")
+		}
+	}
+	if len(req.GetLabels()) > maxSubLabels {
+		return status.Error(codes.InvalidArgument, "too many labels")
+	}
+	for k, v := range req.GetLabels() {
+		if len(k) > maxSubLabelKeyBytes || len(v) > maxSubLabelValBytes {
+			return status.Error(codes.InvalidArgument, "label key or value too long")
+		}
+	}
+	return nil
+}
 
 type resolvedMonitor struct {
 	hash  string
@@ -50,6 +97,12 @@ func (s *Server) Subscribe(req *pb.SubscribeRequest, stream pb.ProbeService_Subs
 	caller, level, err := s.verifyProbe(ctx)
 	if err != nil {
 		return err
+	}
+	if err := validateSubscribeRequest(req); err != nil {
+		return err
+	}
+	if ok, retryAfter := s.subLimiter.Allow(caller.NodeID); !ok {
+		return status.Errorf(codes.ResourceExhausted, "subscribe rate limited; retry after %s", retryAfter.Round(time.Millisecond))
 	}
 
 	sctx, cancel := context.WithCancel(ctx)
@@ -126,25 +179,52 @@ func (s *Server) runSubscribeLoop(
 
 	var debounce *time.Timer
 	var debounceC <-chan time.Time
-	scheduleRecompute := func() {
-		debounce, debounceC = resetDebounceTimer(debounce, s.opts.DebounceInterval)
-	}
-	defer func() {
+	var debounceFirst time.Time
+	maxWait := 4 * s.opts.DebounceInterval
+	stopDebounce := func() {
 		if debounce != nil {
-			debounce.Stop()
+			if !debounce.Stop() {
+				select {
+				case <-debounce.C:
+				default:
+				}
+			}
 		}
-	}()
+		debounceC = nil
+		debounceFirst = time.Time{}
+	}
+	runRecompute := func() error {
+		stopDebounce()
+		var err error
+		lastHashes, lastVoters, err = s.handleRecompute(ctx, caller, lastHashes, lastVoters, stream)
+		return err
+	}
+	defer stopDebounce()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ch:
-			scheduleRecompute()
+			now := s.now()
+			if debounceFirst.IsZero() {
+				debounceFirst = now
+			}
+			elapsed := now.Sub(debounceFirst)
+			if elapsed >= maxWait {
+				if err := runRecompute(); err != nil {
+					return err
+				}
+				continue
+			}
+			debounce, debounceC = resetDebounceTimer(debounce, min(s.opts.DebounceInterval, maxWait-elapsed))
 		case <-poll.C:
-			scheduleRecompute()
+			if err := runRecompute(); err != nil {
+				return err
+			}
 		case <-debounceC:
 			debounceC = nil
+			debounceFirst = time.Time{}
 			var err error
 			lastHashes, lastVoters, err = s.handleRecompute(ctx, caller, lastHashes, lastVoters, stream)
 			if err != nil {
@@ -199,6 +279,9 @@ func (s *Server) handleRecompute(
 	upserts, removed, nextHashes := diffMonitors(lastHashes, snap.monitors)
 	if len(upserts) == 0 && len(removed) == 0 && len(voterDelta) == 0 {
 		return lastHashes, lastVoters, nil
+	}
+	if len(removed) > 0 {
+		s.sessions.recordRemoved(caller.NodeID, removed, s.now())
 	}
 	if err := s.sendDeltas(ctx, snap.revision, upserts, removed, voterDelta, stream); err != nil {
 		return lastHashes, lastVoters, err
@@ -256,6 +339,11 @@ func (s *Server) syncProbeRegistration(ctx context.Context, caller pki.Identity,
 	if same || s.opts.Cluster == nil {
 		return
 	}
+	now := s.now()
+	if existing.Incarnation == req.GetIncarnation() && !s.allowRegSync(caller.NodeID, now) {
+		return
+	}
+	s.recordRegSync(caller.NodeID, now)
 	cmd := cluster.NewRegisterProbe(uuid.NewString(), store.Node{
 		ID:            caller.NodeID,
 		Name:          req.GetName(),
@@ -510,16 +598,11 @@ func (s *Server) streamPositionFor(ctx context.Context, nodeID, incarnation stri
 	if s.opts.Metrics == nil || incarnation == "" {
 		return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation}
 	}
-	positions, err := s.opts.Metrics.StreamPositions(ctx)
-	if err != nil {
+	seq, found, err := s.opts.Metrics.StreamPosition(ctx, nodeID, incarnation)
+	if err != nil || !found {
 		return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation}
 	}
-	for _, p := range positions {
-		if p.NodeID == nodeID && p.Incarnation == incarnation {
-			return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation, Seq: p.Seq}
-		}
-	}
-	return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation}
+	return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation, Seq: seq}
 }
 
 func (s *Server) currentVoters() []*pb.NodeInfo {

@@ -55,6 +55,7 @@ var DefaultRetention = Retention{Raw: 30 * 24 * time.Hour, Hourly: 365 * 24 * ti
 
 // JobOptions configure a Job.
 type JobOptions struct {
+	NodeID  string
 	State   store.State
 	Metrics store.Metrics
 	// Vacuum returns freed pages of metrics.db to the file system.
@@ -403,7 +404,50 @@ func (j *Job) retain(ctx context.Context, now time.Time) error {
 	if total > 0 {
 		j.opts.Logger.Info("retention deleted expired data", "rows", total)
 		if j.opts.Vacuum != nil {
-			return j.opts.Vacuum(ctx)
+			if err := j.opts.Vacuum(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	return j.pruneEmptyStreamPositions(ctx)
+}
+
+func (j *Job) pruneEmptyStreamPositions(ctx context.Context) error {
+	rep, ok := j.opts.Metrics.(store.Replicated)
+	if !ok {
+		return nil
+	}
+	positions, err := rep.StreamPositions(ctx)
+	if err != nil {
+		return fmt.Errorf("list stream positions: %w", err)
+	}
+	if len(positions) == 0 {
+		return nil
+	}
+	nodes, err := j.opts.State.ListNodes(ctx)
+	if err != nil {
+		return fmt.Errorf("list nodes for stream pruning: %w", err)
+	}
+	active := make(map[string]string, len(nodes))
+	for _, n := range nodes {
+		active[n.ID] = n.Incarnation
+	}
+	ownInc := rep.Incarnation()
+	for _, p := range positions {
+		if j.opts.NodeID != "" && p.NodeID == j.opts.NodeID && p.Incarnation == ownInc {
+			continue
+		}
+		if inc, ok := active[p.NodeID]; ok && inc == p.Incarnation {
+			continue
+		}
+		has, err := rep.StreamHasHeartbeats(ctx, p.NodeID, p.Incarnation)
+		if err != nil {
+			return fmt.Errorf("check stream %s/%s heartbeats: %w", p.NodeID, p.Incarnation, err)
+		}
+		if !has {
+			if err := rep.DeleteStreamPosition(ctx, p.NodeID, p.Incarnation); err != nil {
+				return fmt.Errorf("delete empty stream position %s/%s: %w", p.NodeID, p.Incarnation, err)
+			}
 		}
 	}
 	return nil

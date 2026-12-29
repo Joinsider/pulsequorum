@@ -131,6 +131,20 @@ func (q *Queries) DeleteStreamHeartbeatsUpTo(ctx context.Context, arg DeleteStre
 	return result.RowsAffected()
 }
 
+const deleteStreamPosition = `-- name: DeleteStreamPosition :exec
+DELETE FROM stream_positions WHERE node_id = ? AND incarnation = ?
+`
+
+type DeleteStreamPositionParams struct {
+	NodeID      string
+	Incarnation string
+}
+
+func (q *Queries) DeleteStreamPosition(ctx context.Context, arg DeleteStreamPositionParams) error {
+	_, err := q.db.ExecContext(ctx, deleteStreamPosition, arg.NodeID, arg.Incarnation)
+	return err
+}
+
 const getMeta = `-- name: GetMeta :one
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
@@ -471,6 +485,33 @@ func (q *Queries) ListHeartbeats(ctx context.Context, arg ListHeartbeatsParams) 
 			&i.Message,
 			&i.DetailsJson,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listNodeStreamPositions = `-- name: ListNodeStreamPositions :many
+SELECT node_id, incarnation, seq FROM stream_positions WHERE node_id = ? ORDER BY incarnation
+`
+
+func (q *Queries) ListNodeStreamPositions(ctx context.Context, nodeID string) ([]StreamPosition, error) {
+	rows, err := q.db.QueryContext(ctx, listNodeStreamPositions, nodeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []StreamPosition{}
+	for rows.Next() {
+		var i StreamPosition
+		if err := rows.Scan(&i.NodeID, &i.Incarnation, &i.Seq); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -967,6 +1008,52 @@ func (q *Queries) ListStreamSeqsOlderThan(ctx context.Context, arg ListStreamSeq
 	return items, nil
 }
 
+const listStreamSeqsRange = `-- name: ListStreamSeqsRange :many
+SELECT seq FROM heartbeats
+WHERE node_id = ?1 AND incarnation = ?2
+  AND seq > ?3 AND seq <= ?4
+ORDER BY seq
+LIMIT ?5
+`
+
+type ListStreamSeqsRangeParams struct {
+	NodeID      string
+	Incarnation string
+	AfterSeq    int64
+	UntilSeq    int64
+	RowLimit    int64
+}
+
+// Seqs only within (after_seq, until_seq], backed by the heartbeats primary key.
+func (q *Queries) ListStreamSeqsRange(ctx context.Context, arg ListStreamSeqsRangeParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, listStreamSeqsRange,
+		arg.NodeID,
+		arg.Incarnation,
+		arg.AfterSeq,
+		arg.UntilSeq,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []int64{}
+	for rows.Next() {
+		var seq int64
+		if err := rows.Scan(&seq); err != nil {
+			return nil, err
+		}
+		items = append(items, seq)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUnreportedDegradedAlerts = `-- name: ListUnreportedDegradedAlerts :many
 SELECT id, tenant_id, monitor_id, channel_id, status, since_ms, sent_ms, outcome, reachable, total, reporters, reported FROM degraded_alerts WHERE reported = 0 ORDER BY id LIMIT ?1
 `
@@ -1149,6 +1236,22 @@ func (q *Queries) PurgeSeriesOfTenant(ctx context.Context, arg PurgeSeriesOfTena
 		return 0, err
 	}
 	return result.RowsAffected()
+}
+
+const streamHasHeartbeats = `-- name: StreamHasHeartbeats :one
+SELECT EXISTS(SELECT 1 FROM heartbeats WHERE node_id = ? AND incarnation = ?) AS has_rows
+`
+
+type StreamHasHeartbeatsParams struct {
+	NodeID      string
+	Incarnation string
+}
+
+func (q *Queries) StreamHasHeartbeats(ctx context.Context, arg StreamHasHeartbeatsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, streamHasHeartbeats, arg.NodeID, arg.Incarnation)
+	var has_rows bool
+	err := row.Scan(&has_rows)
+	return has_rows, err
 }
 
 const unackedStats = `-- name: UnackedStats :one

@@ -86,7 +86,28 @@ func OpenMetrics(ctx context.Context, dataDir string, opts MetricsOptions) (*Met
 		_ = db.Close()
 		return nil, err
 	}
+	if err := m.pruneOversizedStreamPositions(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return m, nil
+}
+
+const maxStreamIncarnationBytes = 64
+
+func (m *MetricsStore) pruneOversizedStreamPositions(ctx context.Context) error {
+	positions, err := m.StreamPositions(ctx)
+	if err != nil {
+		return fmt.Errorf("list stream positions: %w", err)
+	}
+	for _, p := range positions {
+		if len(p.Incarnation) > maxStreamIncarnationBytes {
+			if err := m.DeleteStreamPosition(ctx, p.NodeID, p.Incarnation); err != nil {
+				return fmt.Errorf("prune oversized stream position %s: %w", p.NodeID, err)
+			}
+		}
+	}
+	return nil
 }
 
 func (m *MetricsStore) loadIncarnation(ctx context.Context) (string, error) {
@@ -259,6 +280,94 @@ func (m *MetricsStore) StreamPositions(ctx context.Context) ([]store.StreamPosit
 		})
 	}
 	return out, nil
+}
+
+// StreamPosition returns the stored position of one stream, and whether it exists.
+func (m *MetricsStore) StreamPosition(ctx context.Context, nodeID, incarnation string) (uint64, bool, error) {
+	seq, err := m.q.GetStreamPosition(ctx, metricsdb.GetStreamPositionParams{NodeID: nodeID, Incarnation: incarnation})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, mapErr(err)
+	}
+	return uint64(max(seq, 0)), true, nil
+}
+
+// NodeStreamPositions returns the positions of all known incarnations of one node.
+func (m *MetricsStore) NodeStreamPositions(ctx context.Context, nodeID string) ([]store.StreamPosition, error) {
+	rows, err := m.q.ListNodeStreamPositions(ctx, nodeID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	out := make([]store.StreamPosition, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, store.StreamPosition{
+			NodeID:      r.NodeID,
+			Incarnation: r.Incarnation,
+			Seq:         uint64(max(r.Seq, 0)),
+		})
+	}
+	return out, nil
+}
+
+// DeleteStreamPosition removes a stream position entry.
+func (m *MetricsStore) DeleteStreamPosition(ctx context.Context, nodeID, incarnation string) error {
+	if err := metricsdb.New(m.db.writer).DeleteStreamPosition(ctx, metricsdb.DeleteStreamPositionParams{
+		NodeID:      nodeID,
+		Incarnation: incarnation,
+	}); err != nil {
+		return fmt.Errorf("delete stream position %s/%s: %w", nodeID, incarnation, mapErr(err))
+	}
+	return nil
+}
+
+// StreamHasHeartbeats reports whether any heartbeat rows remain for the stream.
+func (m *MetricsStore) StreamHasHeartbeats(ctx context.Context, nodeID, incarnation string) (bool, error) {
+	has, err := m.q.StreamHasHeartbeats(ctx, metricsdb.StreamHasHeartbeatsParams{
+		NodeID:      nodeID,
+		Incarnation: incarnation,
+	})
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return has, nil
+}
+
+// StreamSeqsAfter returns up to limit seqs of one stream with
+// afterSeq < seq <= untilSeq in ascending order, and whether more follow.
+// untilSeq 0 means no upper bound.
+func (m *MetricsStore) StreamSeqsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]uint64, bool, error) {
+	after, err := toInt64(afterSeq)
+	if err != nil {
+		return nil, false, err
+	}
+	until := int64(math.MaxInt64)
+	if untilSeq != 0 {
+		if until, err = toInt64(untilSeq); err != nil {
+			return nil, false, err
+		}
+	}
+	limit = clampLimit(limit, 1, maxHeartbeatLimit)
+	rows, err := m.q.ListStreamSeqsRange(ctx, metricsdb.ListStreamSeqsRangeParams{
+		NodeID:      nodeID,
+		Incarnation: incarnation,
+		AfterSeq:    after,
+		UntilSeq:    until,
+		RowLimit:    int64(limit + 1),
+	})
+	if err != nil {
+		return nil, false, mapErr(err)
+	}
+	more := len(rows) > limit
+	if more {
+		rows = rows[:limit]
+	}
+	out := make([]uint64, len(rows))
+	for i, s := range rows {
+		out[i] = uint64(max(s, 0))
+	}
+	return out, more, nil
 }
 
 // AdvanceStreamPosition raises the position of a stream to pos.Seq; a lower seq

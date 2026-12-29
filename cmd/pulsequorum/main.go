@@ -668,7 +668,7 @@ func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voter
 		})
 	})
 	maintenanceJob := uptime.NewJob(uptime.JobOptions{
-		State: deps.state, Metrics: deps.metrics, Logger: deps.log, Compaction: deps.cfg.RawCompaction,
+		NodeID: deps.creds.nodeID, State: deps.state, Metrics: deps.metrics, Logger: deps.log, Compaction: deps.cfg.RawCompaction,
 		Retention: uptime.Retention{Raw: deps.cfg.RetentionRaw, Hourly: deps.cfg.RetentionHourly, Daily: deps.cfg.RetentionDaily},
 		Vacuum:    func(ctx context.Context) error { return deps.metrics.DB().IncrementalVacuum(ctx, 0) },
 		// Late heartbeats of other voters are waited for before rollup and compaction (FA-REP-03).

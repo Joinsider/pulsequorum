@@ -84,6 +84,13 @@ func (f *faultMetrics) HeartbeatsAfter(ctx context.Context, nodeID, incarnation 
 	return f.Replicated.HeartbeatsAfter(ctx, nodeID, incarnation, afterSeq, untilSeq, limit)
 }
 
+func (f *faultMetrics) StreamSeqsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]uint64, bool, error) {
+	if err := f.errs["StreamSeqsAfter"]; err != nil {
+		return nil, false, err
+	}
+	return f.Replicated.StreamSeqsAfter(ctx, nodeID, incarnation, afterSeq, untilSeq, limit)
+}
+
 // gapSubStream records the responses sent on a Subscribe stream and fails
 // every Send with err when set.
 type gapSubStream struct {
@@ -464,7 +471,7 @@ func TestUploadDiscardedWalkLookupFails(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			env := seededGapEnv(t)
-			env.metricsFault.errs = map[string]error{"HeartbeatsAfter": errors.New("read failed")}
+			env.metricsFault.errs = map[string]error{"StreamSeqsAfter": errors.New("read failed")}
 			_, err := env.upload(env.hb(tc.discarded, "m-gone"))
 			if got := status.Code(err); got != codes.Unavailable {
 				t.Fatalf("code = %v, want Unavailable (err=%v)", got, err)

@@ -1307,10 +1307,22 @@ type Replicated interface {
 
 	// StreamPositions returns the position of every stream known locally.
 	StreamPositions(ctx context.Context) ([]StreamPosition, error)
+	// StreamPosition returns the stored position of one stream, and whether it exists.
+	StreamPosition(ctx context.Context, nodeID, incarnation string) (uint64, bool, error)
+	// NodeStreamPositions returns the positions of all known incarnations of one node.
+	NodeStreamPositions(ctx context.Context, nodeID string) ([]StreamPosition, error)
+	// DeleteStreamPosition removes a stream position entry.
+	DeleteStreamPosition(ctx context.Context, nodeID, incarnation string) error
+	// StreamHasHeartbeats reports whether any heartbeat rows remain for the stream.
+	StreamHasHeartbeats(ctx context.Context, nodeID, incarnation string) (bool, error)
 	// AdvanceStreamPosition raises a stream's position to seq; a lower seq is
 	// ignored. Anti-entropy calls it after storing a page fetched from a peer
 	// whose position covers it.
 	AdvanceStreamPosition(ctx context.Context, pos StreamPosition) error
+	// StreamSeqsAfter returns up to limit seqs of one stream with
+	// afterSeq < seq <= untilSeq in ascending order, and whether more follow.
+	// untilSeq 0 means no upper bound.
+	StreamSeqsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]uint64, bool, error)
 	// HeartbeatsAfter returns up to limit heartbeats of one stream with
 	// afterSeq < seq <= untilSeq in seq order, and whether more follow.
 	HeartbeatsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]Heartbeat, bool, error)

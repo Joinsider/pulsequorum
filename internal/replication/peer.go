@@ -280,7 +280,10 @@ func (w *worker) catchUp(ctx context.Context, client pb.ReplicationServiceClient
 	var firstErr error
 	for _, rp := range wm.GetPositions() {
 		key := streamKey{node: rp.GetNodeId(), inc: rp.GetIncarnation()}
-		if key.node == "" || key.inc == "" || (key.node == w.r.opts.NodeID && key.inc == own) {
+		if key.node == "" || key.inc == "" || len(key.inc) > maxIncarnationBytes || (key.node == w.r.opts.NodeID && key.inc == own) {
+			continue
+		}
+		if w.r.opts.IsRevokedNode != nil && w.r.opts.IsRevokedNode(ctx, key.node) {
 			continue
 		}
 		if rp.GetSeq() <= have[key] {

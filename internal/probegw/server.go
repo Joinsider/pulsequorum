@@ -10,6 +10,7 @@ import (
 	"context"
 	"crypto/x509"
 	"log/slog"
+	"sync"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -20,19 +21,26 @@ import (
 	"github.com/joinsider/pulsequorum/internal/configsecret"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/pki"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/scheduler"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
 const (
-	defaultTickInterval     = 5 * time.Second
-	defaultDebounceInterval = 250 * time.Millisecond
-	defaultBufferMaxAge     = 24 * time.Hour
-	defaultPerProbeMinRate  = 10.0
-	defaultPerProbeBurst    = 2000
-	defaultGlobalRate       = 20000.0
-	defaultGlobalBurst      = 20000
-	fallbackPollInterval    = 10 * time.Second
+	defaultTickInterval         = 5 * time.Second
+	defaultDebounceInterval     = 250 * time.Millisecond
+	defaultBufferMaxAge         = 24 * time.Hour
+	defaultPerProbeMinRate      = 10.0
+	defaultPerProbeBurst        = 2000
+	defaultGlobalRate           = 20000.0
+	defaultGlobalBurst          = 20000
+	defaultSubscribeRate        = 0.2
+	defaultSubscribeBurst       = 5
+	defaultSubscribeLimiterKeys = 4096
+	probeBucketIdleMax          = 30 * time.Minute
+	maxProbeBuckets             = 4096
+	regSyncCooldown             = time.Minute
+	fallbackPollInterval        = 10 * time.Second
 )
 
 // Cluster is the part of cluster.Node the probe gateway uses.
@@ -70,14 +78,27 @@ type Options struct {
 	identity func(context.Context) (pki.Identity, bool)
 }
 
+type probeBucketEntry struct {
+	bucket   *tokenBucket
+	lastUsed time.Time
+}
+
 // Server implements pb.ProbeServiceServer on the voter's cluster port.
 type Server struct {
 	pb.UnimplementedProbeServiceServer
 
-	opts     Options
-	sessions *sessionRegistry
-	global   *tokenBucket
-	log      *slog.Logger
+	opts       Options
+	sessions   *sessionRegistry
+	global     *tokenBucket
+	subLimiter *ratelimit.Limiter
+
+	bucketMu     sync.Mutex
+	probeBuckets map[string]*probeBucketEntry
+
+	regSyncMu   sync.Mutex
+	lastRegSync map[string]time.Time
+
+	log *slog.Logger
 }
 
 var _ pb.ProbeServiceServer = (*Server)(nil)
@@ -110,11 +131,67 @@ func New(opts Options) *Server {
 		log = slog.Default()
 	}
 	return &Server{
-		opts:     opts,
-		sessions: newSessionRegistry(),
-		global:   newTokenBucket(opts.GlobalRate, float64(opts.GlobalBurst), opts.Clock),
-		log:      log,
+		opts:         opts,
+		sessions:     newSessionRegistry(),
+		global:       newTokenBucket(opts.GlobalRate, float64(opts.GlobalBurst), opts.Clock),
+		subLimiter:   &ratelimit.Limiter{Rate: defaultSubscribeRate, Burst: defaultSubscribeBurst, Limit: defaultSubscribeLimiterKeys, Now: opts.Clock},
+		probeBuckets: make(map[string]*probeBucketEntry),
+		lastRegSync:  make(map[string]time.Time),
+		log:          log,
 	}
+}
+
+func (s *Server) probeBucket(nodeID string, rate float64) *tokenBucket {
+	now := s.now()
+	s.bucketMu.Lock()
+	defer s.bucketMu.Unlock()
+	for id, e := range s.probeBuckets {
+		if id != nodeID && now.Sub(e.lastUsed) > probeBucketIdleMax {
+			delete(s.probeBuckets, id)
+		}
+	}
+	if e, ok := s.probeBuckets[nodeID]; ok {
+		e.lastUsed = now
+		e.bucket.setRate(rate)
+		return e.bucket
+	}
+	for len(s.probeBuckets) >= maxProbeBuckets {
+		var oldestID string
+		var oldestTime time.Time
+		for id, e := range s.probeBuckets {
+			if oldestID == "" || e.lastUsed.Before(oldestTime) {
+				oldestID = id
+				oldestTime = e.lastUsed
+			}
+		}
+		delete(s.probeBuckets, oldestID)
+	}
+	b := newTokenBucket(rate, float64(s.opts.PerProbeBurst), s.opts.Clock)
+	s.probeBuckets[nodeID] = &probeBucketEntry{bucket: b, lastUsed: now}
+	return b
+}
+
+func (s *Server) evictProbeState(nodeID string) {
+	s.bucketMu.Lock()
+	delete(s.probeBuckets, nodeID)
+	s.bucketMu.Unlock()
+
+	s.regSyncMu.Lock()
+	delete(s.lastRegSync, nodeID)
+	s.regSyncMu.Unlock()
+}
+
+func (s *Server) allowRegSync(nodeID string, now time.Time) bool {
+	s.regSyncMu.Lock()
+	defer s.regSyncMu.Unlock()
+	last, ok := s.lastRegSync[nodeID]
+	return !ok || now.Sub(last) >= regSyncCooldown
+}
+
+func (s *Server) recordRegSync(nodeID string, now time.Time) {
+	s.regSyncMu.Lock()
+	defer s.regSyncMu.Unlock()
+	s.lastRegSync[nodeID] = now
 }
 
 // Sessions returns the active probe sessions connected to this voter for GetStatus.
@@ -182,6 +259,7 @@ func (s *Server) evictRevokedSessions(ctx context.Context) {
 		if revokedSet[id] {
 			s.log.Warn("closing active session of revoked probe", "node_id", id)
 			s.sessions.cancelNode(id)
+			s.evictProbeState(id)
 			continue
 		}
 		if regMap != nil {
@@ -189,6 +267,7 @@ func (s *Server) evictRevokedSessions(ctx context.Context) {
 			if !ok || n.Role != store.NodeRoleProbe {
 				s.log.Warn("closing active session of unregistered probe", "node_id", id)
 				s.sessions.cancelNode(id)
+				s.evictProbeState(id)
 			}
 		}
 	}
