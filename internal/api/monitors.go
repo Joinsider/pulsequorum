@@ -844,6 +844,9 @@ func (h *Handlers) validateMonitorConfig(ctx context.Context, tenantID, monType 
 			return nil, err
 		}
 		if !privateOnly {
+			if !h.deps.DNSPublicResolver && h.deps.Registry.NeedsPublicResolver(monType, cfg) {
+				add("/config/resolver", "SSRF protection is on: this record type needs a public resolver")
+			}
 			if err := h.deps.Registry.ValidateTargets(monType, cfg, h.deps.SSRFPolicy); err != nil {
 				if err := appendValidationFields(err, add); err != nil {
 					return nil, err

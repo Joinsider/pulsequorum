@@ -202,9 +202,15 @@ func TestBlockedAnswers(t *testing.T) {
 	if res := check(t, sys, guarded, map[string]any{"hostname": "a.test"}); res.Status != checker.StatusUp {
 		t.Errorf("public answer: %s/%s %s", res.Status, res.ErrorClass, res.Message)
 	}
-	// Record types without addresses are not affected.
-	if res := check(t, sys, guarded, map[string]any{"hostname": "meta.test", "recordType": "CNAME"}); res.Status != checker.StatusUp {
-		t.Errorf("CNAME: %s/%s %s", res.Status, res.ErrorClass, res.Message)
+	// Other record types need a public resolver (ADR 0049, audit #111).
+	cname := map[string]any{"hostname": "meta.test", "recordType": "CNAME"}
+	if res := check(t, sys, guarded, cname); res.Status != checker.StatusDown || strings.Contains(fmt.Sprint(res), "md.test") {
+		t.Errorf("CNAME through the system resolver: %+v", res)
+	}
+	sys.publicDialer = &checker.Dialer{}
+	guarded.DNSPublicResolvers = []checker.DNSResolver{{Transport: "tcp", Address: dead}, {Transport: "udp", Address: server}}
+	if res := check(t, sys, guarded, cname); res.Status != checker.StatusUp || res.Details["resolver"] != "public" {
+		t.Errorf("CNAME through the second public resolver: %+v", res)
 	}
 }
 
@@ -226,6 +232,8 @@ func TestValidation(t *testing.T) {
 	for _, cfg := range []string{
 		`{"hostname":"example.com"}`,
 		`{"hostname":"_sip._tcp.example.com","recordType":"SRV","resolver":"1.1.1.1"}`,
+		`{"hostname":"example.com","resolver":"dns.example.net","transport":"dot"}`,
+		`{"hostname":"example.com","resolver":"https://dns.example.net/dns-query","transport":"doh"}`,
 		`{"hostname":"example.com.","resolver":"[2606:4700::1111]:53","expected":["1.2.3.4"],"matchMode":"equals"}`,
 	} {
 		if err := reg.Validate(Type, json.RawMessage(cfg)); err != nil {
@@ -237,6 +245,10 @@ func TestValidation(t *testing.T) {
 		`{"hostname":"bad host"}`,
 		`{"hostname":"example.com","resolver":"dns.google"}`,
 		`{"hostname":"example.com","resolver":"0x08080808"}`,
+		`{"hostname":"example.com","transport":"dot"}`,
+		`{"hostname":"example.com","transport":"doh"}`,
+		`{"hostname":"example.com","resolver":"9.9.9.9","transport":"doh"}`,
+		`{"hostname":"example.com","resolver":"https://dns.example.net/dns-query","transport":"dot"}`,
 		`{"hostname":"example.com","matchMode":"equals"}`,
 		`{"hostname":"example.com","recordType":"PTR"}`,
 	} {

@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/probepolicy"
 	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
@@ -191,7 +192,10 @@ type Config struct {
 	// SSRFProtection is auto, on or off (FA-SEC-SSRF); auto enables it in
 	// multi-tenant (Zitadel) mode.
 	SSRFProtection string
-	AuthMode       AuthMode
+	// DNSPublicResolvers answer DNS checks for records other than A and AAAA
+	// while SSRF protection is on (DNS_PUBLIC_RESOLVER, ADR 0049).
+	DNSPublicResolvers []checker.DNSResolver
+	AuthMode           AuthMode
 	// AuthModeAlias is set when AUTH_MODE=zitadel was given. The mode is then
 	// AuthOIDC with the zitadel profile; main logs a notice (ADR 0027).
 	AuthModeAlias bool
@@ -441,6 +445,11 @@ func loadSecurity(get func(string, string) string, getenv func(string) string, c
 	default:
 		errs = append(errs, fmt.Errorf("SSRF_PROTECTION: must be auto, on or off, got %q", cfg.SSRFProtection))
 	}
+	resolvers, err := checker.ParsePublicDNSResolvers(get("DNS_PUBLIC_RESOLVER", ""))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("DNS_PUBLIC_RESOLVER: %w", err))
+	}
+	cfg.DNSPublicResolvers = resolvers
 	return errs
 }
 

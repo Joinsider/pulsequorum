@@ -195,6 +195,9 @@ type Env struct {
 	// Now is the wall clock of the node, used for certificate validity and
 	// expiry decisions; nil means time.Now. Latencies stay monotonic (ADR 0020).
 	Now func() time.Time
+	// DNSPublicResolvers answer DNS checks that must not use the system resolver
+	// while SSRF protection is on (DNS_PUBLIC_RESOLVER, ADR 0049).
+	DNSPublicResolvers []DNSResolver
 	// Pushes is the push state of the cluster for push monitors (ADR 0045); nil
 	// on probes, which never run them.
 	Pushes PushSource

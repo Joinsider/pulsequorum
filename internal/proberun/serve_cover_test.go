@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joinsider/pulsequorum/internal/checker/dnscheck"
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/icmpcheck"
 	"github.com/joinsider/pulsequorum/internal/config"
@@ -106,8 +107,8 @@ func TestDetectProbeCapabilitiesFollowsICMPMode(t *testing.T) {
 	if mode != icmpcheck.ModeOff {
 		t.Errorf("mode = %q, want off", mode)
 	}
-	if !slices.Equal(caps, []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability}) {
-		t.Errorf("capabilities = %v, want only those of the HTTP checker", caps)
+	if !slices.Equal(caps, []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, dnscheck.Capability}) {
+		t.Errorf("capabilities = %v, want only those without ICMP", caps)
 	}
 
 	mode, caps = detectProbeCapabilities(t.Context(), config.Config{ICMPMode: icmpcheck.ModeAuto}, log)

@@ -23,6 +23,7 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/checker"
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
+	"github.com/joinsider/pulsequorum/internal/checker/dnscheck"
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/icmpcheck"
 	"github.com/joinsider/pulsequorum/internal/config"
@@ -147,6 +148,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		UserAgent: "Pulsequorum/" + version.Version,
 		ICMPMode:  icmpMode,
 		Now:       clock,
+
+		DNSPublicResolvers: cfg.DNSPublicResolvers,
 	}
 
 	heartbeats, err := scheduler.NewHeartbeatWriter(ctx, metrics, nodeID, log)
@@ -247,7 +250,7 @@ func detectProbeCapabilities(ctx context.Context, cfg config.Config, log *slog.L
 	} else {
 		log.Info("ICMP mode", "mode", icmpMode)
 	}
-	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability}
+	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, dnscheck.Capability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}

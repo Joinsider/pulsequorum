@@ -52,6 +52,7 @@ services:
       LOG_FORMAT: json           # json | text
       # ICMP_MODE: auto          # auto | privileged | unprivileged | off (docs/operations/icmp.md)
       # SSRF_PROTECTION: auto    # auto | on | off
+      # DNS_PUBLIC_RESOLVER: "9.9.9.9"  # public probes: for DNS checks other than A/AAAA (docs/operations/ssrf.md)
     # Read-only root filesystem (ADR 0044). Writable paths: /data (volume below) and /tmp (tmpfs).
     read_only: true
     tmpfs:

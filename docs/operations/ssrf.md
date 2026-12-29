@@ -86,7 +86,24 @@ A DNS check resolves the name via a resolver. With active protection:
 - Every A and AAAA answer (also via CNAME chains) is checked against the blocked ranges, regardless of which resolver was queried.
 - If an answer lies in a blocked range, the result is **DOWN** with the error class `ssrf_blocked`. The message and details then contain **no** addresses, only the reason (for example `answer in a blocked range: private`).
 - If no resolver is specified, the system resolver is shown as `system`.
-- Other query types (TXT, MX, NS, etc.) remain unchanged. MX and NS targets are names, not addresses.
+- Other record types (TXT, MX, NS, CNAME, etc.) are never looked up through the system resolver, because their answers can describe the operator's network (ADR 0049). They need a public resolver: either the field "resolver" of the monitor or `DNS_PUBLIC_RESOLVER` on the node.
+
+`DNS_PUBLIC_RESOLVER` is a comma-separated list. The node tries the entries in order:
+
+| Example | Transport |
+|---|---|
+| `9.9.9.9` or `udp://9.9.9.9:53` | UDP, with TCP for large answers |
+| `tcp://9.9.9.9` | TCP |
+| `tls://dns.quad9.net` | DNS over TLS, port 853 |
+| `https://dns.quad9.net/dns-query` | DNS over HTTPS (RFC 8484) |
+
+Private addresses are refused at startup and when connecting. Set the variable on all voters **and** on all public probes. Without it, saving such a monitor without a resolver returns 422, and existing ones go **DOWN** with the message "SSRF protection is on: set a public resolver …".
+
+**Before updating to the version with command level 17:** if the protection is on and there are DNS monitors for other record types without a resolver, set `DNS_PUBLIC_RESOLVER` first. Otherwise these monitors report an outage after the update. Private probes with `SSRF_PROTECTION=off` keep using their local resolver.
+
+### DNS over TLS and DNS over HTTPS
+
+A monitor can query its resolver over `dot` (IP address or name, default port 853) or `doh` (an `https` URL). The certificate is always checked against the name or address of the resolver. Connections go through the same address check as all other targets, a DNS over HTTPS server cannot redirect the query, and answers above 64 KiB are refused. The API accepts these transports once every voter reports the capability `dns-dot-doh`; older probes report such monitors as a configuration error until they are updated.
 
 The query itself, that is, the name the tenant asks for, is not a target and is not blocked.
 

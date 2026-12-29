@@ -86,6 +86,8 @@ type Deps struct {
 	// SSRFPolicy checks the destination hosts of saved monitors; nil when
 	// SSRF protection is off (ADR 0030).
 	SSRFPolicy checker.AddressPolicy
+	// DNSPublicResolver reports whether DNS_PUBLIC_RESOLVER is set (ADR 0049).
+	DNSPublicResolver bool
 	// CheckEnv runs on-demand checks (POST /monitors/{id}/test).
 	CheckEnv *checker.Env
 	NodeID   string

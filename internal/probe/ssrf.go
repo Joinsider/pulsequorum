@@ -24,6 +24,8 @@ type Policy struct {
 	targets *probepolicy.Targets
 }
 
+var _ checker.SSRFReporter = (*Policy)(nil)
+
 // reasonTargetPolicy is the BlockedError reason of the local target policy.
 const reasonTargetPolicy = "local probe target policy"
 
@@ -72,14 +74,13 @@ func (p *Policy) CheckAddrPort(ap netip.AddrPort) error {
 	return nil
 }
 
+// SSRFActive implements checker.SSRFReporter.
+func (p *Policy) SSRFActive() bool {
+	return p.localSSRF || (!p.privateProbe && p.remoteSSRF.Load())
+}
+
 func (p *Policy) checkSSRF(ip netip.Addr) error {
-	if p.privateProbe {
-		if p.localSSRF {
-			return p.block.Check(ip)
-		}
-		return nil
-	}
-	if p.localSSRF || p.remoteSSRF.Load() {
+	if p.SSRFActive() {
 		return p.block.Check(ip)
 	}
 	return nil

@@ -116,6 +116,7 @@ func TestLoadInvalid(t *testing.T) {
 		{"raw retention too short", map[string]string{"RETENTION_RAW_DAYS": "2"}, "RETENTION_RAW_DAYS"},
 		{"hourly retention not a number", map[string]string{"RETENTION_HOURLY_DAYS": "1y"}, "RETENTION_HOURLY_DAYS"},
 		{"daily retention negative", map[string]string{"RETENTION_DAILY_DAYS": "-1"}, "RETENTION_DAILY_DAYS"},
+		{"private public resolver", map[string]string{"DNS_PUBLIC_RESOLVER": "9.9.9.9,10.0.0.53"}, "DNS_PUBLIC_RESOLVER"},
 		{"ssrf protection", map[string]string{"SSRF_PROTECTION": "maybe"}, "SSRF_PROTECTION"},
 		{"alert attempts not a number", map[string]string{"ALERT_MAX_ATTEMPTS": "many"}, "ALERT_MAX_ATTEMPTS"},
 		{"alert attempts zero", map[string]string{"ALERT_MAX_ATTEMPTS": "0"}, "ALERT_MAX_ATTEMPTS"},

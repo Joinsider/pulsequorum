@@ -29,6 +29,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/checker"
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
+	"github.com/joinsider/pulsequorum/internal/checker/dnscheck"
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/icmpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/pushcheck"
@@ -312,7 +313,7 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 	// certificates in HTTP monitors (ADR 0042), http-body-secrets the same for
 	// secrets in their body (ADR 0049). push-monitor marks a voter that
 	// judges push monitors (ADR 0045); probes never announce it.
-	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, pushcheck.Capability}
+	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, dnscheck.Capability, pushcheck.Capability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}
@@ -323,6 +324,9 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 		policy = checker.BlockPrivate{}
 	}
 	log.Info("SSRF protection", "enabled", policy != nil, "setting", cfg.SSRFProtection)
+	if policy != nil && len(cfg.DNSPublicResolvers) == 0 {
+		log.Warn("DNS_PUBLIC_RESOLVER is not set: DNS monitors for records other than A and AAAA need their own resolver, see docs/operations/ssrf.md")
+	}
 	dialer := &checker.Dialer{Policy: policy}
 	selfTargets, err := selfcheck.ParseTargets(cfg.SelfCheckTargets)
 	if err != nil {
@@ -503,7 +507,7 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	bg.Go(func() { pushes.Run(ctx) })
 	checkEnv := &checker.Env{
 		Dialer: deps.prober.dialer, UserAgent: "Pulsequorum/" + version.Version, ICMPMode: deps.prober.icmpMode, Now: deps.clock,
-		Pushes: pushes,
+		Pushes: pushes, DNSPublicResolvers: deps.cfg.DNSPublicResolvers,
 	}
 	sender := alert.NewSender(checkEnv.Dialer, deps.log).WithClock(deps.clock)
 	// nodeMetrics is set before any dispatcher runs; the outcome hooks read it.
@@ -738,6 +742,8 @@ func buildAPIDeps(deps voterRuntimeDeps, checkEnv *checker.Env, sender *alert.Se
 		ClockOffsets: deps.host.ClockOffsets,
 		Now:          deps.clock,
 		SSRFPolicy:   deps.prober.policy,
+
+		DNSPublicResolver: len(deps.cfg.DNSPublicResolvers) > 0,
 		// The SSRF setting of each node in the cluster view (ADR 0030).
 		SSRFProtectionByNode: deps.host.SSRFProtectionByNode,
 		// Whether each node still lacks the metrics of its restored backup (ADR 0038, point 5).

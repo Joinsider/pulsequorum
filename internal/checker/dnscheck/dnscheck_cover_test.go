@@ -5,6 +5,9 @@ package dnscheck
 
 import (
 	"encoding/json"
+	"errors"
+	"net/netip"
+	"slices"
 	"testing"
 
 	"github.com/joinsider/pulsequorum/internal/checker"
@@ -32,7 +35,8 @@ func TestResolverAddr(t *testing.T) {
 		{in: "", wantErr: true},
 	}
 	for _, tc := range tests {
-		got, err := resolverAddr(tc.in)
+		r, err := checker.NewDNSResolver(checker.DNSOverUDP, tc.in)
+		got := r.Address
 		if tc.wantErr {
 			if err == nil {
 				t.Errorf("resolverAddr(%q) = %q, want an error", tc.in, got)
@@ -45,6 +49,12 @@ func TestResolverAddr(t *testing.T) {
 	}
 }
 
+// localPolicy is an address policy without SSRF protection, as on a private probe.
+type localPolicy struct{}
+
+func (localPolicy) Check(netip.Addr) error { return nil }
+func (localPolicy) SSRFActive() bool       { return false }
+
 // TestServersChoice: a resolver of the monitor is used with the SSRF-checked
 // dialer, a configured system resolver without it; a broken monitor resolver
 // is refused before anything is contacted.
@@ -52,18 +62,41 @@ func TestServersChoice(t *testing.T) {
 	env := &checker.Env{Dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}}
 
 	c := &Checker{}
-	servers, dialer, err := c.servers(&Config{Resolver: "192.0.2.53"}, env)
-	if err != nil || len(servers) != 1 || servers[0] != "192.0.2.53:53" || dialer != env.Dialer {
-		t.Errorf("monitor resolver: servers %v, dialer %p, err %v", servers, dialer, err)
+	udp := func(addr string) []checker.DNSResolver {
+		return []checker.DNSResolver{{Transport: checker.DNSOverUDP, Address: addr}}
 	}
-	if _, _, err := c.servers(&Config{Resolver: "dns.google"}, env); err == nil {
+	got, err := c.resolvers(&Config{Resolver: "192.0.2.53", Transport: "udp"}, env)
+	if err != nil || !slices.Equal(got.servers, udp("192.0.2.53:53")) || got.dialer != env.Dialer {
+		t.Errorf("monitor resolver: %+v, err %v", got, err)
+	}
+	if _, err := c.resolvers(&Config{Resolver: "dns.google", Transport: "udp"}, env); err == nil {
 		t.Error("a host name as resolver was accepted")
 	}
 
 	sys := &Checker{SystemResolvers: []string{"127.0.0.1:5300"}}
-	servers, dialer, err = sys.servers(&Config{}, env)
-	if err != nil || len(servers) != 1 || servers[0] != "127.0.0.1:5300" || dialer == env.Dialer || dialer.Policy != nil {
-		t.Errorf("system resolver: servers %v, policy %v, err %v", servers, dialer, err)
+	got, err = sys.resolvers(&Config{RecordType: "A", Transport: "udp"}, env)
+	if err != nil || !slices.Equal(got.servers, udp("127.0.0.1:5300")) || got.dialer.Policy != nil {
+		t.Errorf("system resolver: %+v, err %v", got, err)
+	}
+
+	// Other records never reach the system resolver with protection on, and the
+	// operator's resolver has to be public (ADR 0049).
+	mx := &Config{RecordType: "MX", Transport: "tcp"}
+	if _, err := sys.resolvers(mx, env); !errors.Is(err, errNoPublicResolver) {
+		t.Errorf("MX without a public resolver: err %v", err)
+	}
+	env.DNSPublicResolvers = udp("192.0.2.53:53")
+	got, err = sys.resolvers(mx, env)
+	if err != nil || len(got.servers) != 1 || got.servers[0].Transport != "tcp" || got.dialer.Policy != (checker.BlockPrivate{}) {
+		t.Errorf("MX with a public resolver: %+v, err %v", got, err)
+	}
+	if env.DNSPublicResolvers[0].Transport != "udp" {
+		t.Error("the shared configuration was changed")
+	}
+	env.Dialer = &checker.Dialer{Policy: localPolicy{}}
+	got, err = sys.resolvers(mx, env)
+	if err != nil || got.servers[0].Address != "127.0.0.1:5300" {
+		t.Errorf("MX on a private probe without protection: %+v, err %v", got, err)
 	}
 }
 
