@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -265,6 +266,34 @@ func (*Checker) Targets(raw json.RawMessage) ([]checker.Target, error) {
 		return nil, fmt.Errorf("not a valid URL: %w", err)
 	}
 	return []checker.Target{{Field: "/url", Host: u.Hostname()}}, nil
+}
+
+// SecretOrigin implements checker.SecretOriginLister: secrets are bound to the
+// normalized scheme, host, and effective port of the URL.
+func (*Checker) SecretOrigin(raw json.RawMessage) (string, error) {
+	c, err := parse(raw)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(c.URL)
+	if err != nil {
+		return "", fmt.Errorf("not a valid URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if scheme == "" || host == "" {
+		return "", errors.New("URL missing scheme or host")
+	}
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + net.JoinHostPort(host, port), nil
 }
 
 func validHeaderName(name string) bool {

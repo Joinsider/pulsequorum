@@ -6,6 +6,8 @@ package alert
 import (
 	"context"
 	"fmt"
+	"net/url"
+	"strings"
 
 	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -59,14 +61,53 @@ func EncryptHeaders(kr Keyring, channelID string, plain, previous map[string]str
 	return out, nil
 }
 
+// DecryptURL decrypts a stored channel URL using the channel's AAD.
+func DecryptURL(ctx context.Context, kr Keyring, channelID, urlEnc string) (string, error) {
+	u, err := kr.Decrypt(ctx, urlEnc, urlAAD(channelID))
+	if err != nil {
+		return "", fmt.Errorf("decrypt URL of channel %s: %w", channelID, err)
+	}
+	return string(u), nil
+}
+
+// SameURLOrigin reports whether a and b share the same normalized scheme,
+// lowercase hostname, and effective port (defaulting http to 80 and https to 443).
+func SameURLOrigin(a, b string) bool {
+	oa, oka := normalizedOrigin(a)
+	ob, okb := normalizedOrigin(b)
+	return oka && okb && oa == ob
+}
+
+func normalizedOrigin(raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if scheme == "" || host == "" {
+		return "", false
+	}
+	port := u.Port()
+	if port == "" {
+		switch scheme {
+		case "http":
+			port = "80"
+		case "https":
+			port = "443"
+		}
+	}
+	return scheme + "://" + host + ":" + port, true
+}
+
 // DecryptTarget turns a stored channel into a Target with plaintext secrets.
 // The result must only be used for one delivery and never be logged.
 func DecryptTarget(ctx context.Context, kr Keyring, ch store.NotificationChannel) (Target, error) {
-	u, err := kr.Decrypt(ctx, ch.URLEnc, urlAAD(ch.ID))
+	rawURL, err := DecryptURL(ctx, kr, ch.ID, ch.URLEnc)
 	if err != nil {
-		return Target{}, fmt.Errorf("decrypt URL of channel %s: %w", ch.ID, err)
+		return Target{}, err
 	}
-	t := Target{Kind: ch.Kind, URL: string(u), Method: ch.WebhookMethod, Template: ch.WebhookTemplate}
+	t := Target{Kind: ch.Kind, URL: rawURL, Method: ch.WebhookMethod, Template: ch.WebhookTemplate}
 	if len(ch.WebhookHeaders) > 0 {
 		t.Headers = make(map[string]string, len(ch.WebhookHeaders))
 		for name, enc := range ch.WebhookHeaders {

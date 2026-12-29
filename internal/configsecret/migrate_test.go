@@ -71,6 +71,15 @@ func (f *fakeState) ListTenants(context.Context) ([]store.Tenant, error) {
 	return f.tenants, f.tenantsErr
 }
 
+func (f *fakeState) GetMonitor(_ context.Context, tenantID, id string) (store.Monitor, error) {
+	for _, m := range f.monitors[tenantID] {
+		if m.ID == id {
+			return m, nil
+		}
+	}
+	return store.Monitor{}, store.ErrNotFound
+}
+
 func (f *fakeState) ListMonitors(_ context.Context, tenantID string, q store.MonitorQuery) (store.MonitorPage, error) {
 	f.listCalls++
 	if f.monitorsErr != nil {
@@ -197,9 +206,24 @@ func TestMigrateCountsOnlyWhatApplied(t *testing.T) {
 		wantInErr string
 	}{
 		{
-			name:    "conflict is skipped and not an error",
-			results: []cluster.ApplyResult{{Err: &cluster.CommandError{Code: cluster.CodeConflict, Message: "revision"}}},
-			wantN:   0,
+			name: "conflict is retried and succeeds on refreshed revision",
+			results: []cluster.ApplyResult{
+				{Err: &cluster.CommandError{Code: cluster.CodeConflict, Message: "revision"}},
+				{},
+			},
+			wantN: 1,
+		},
+		{
+			name: "persistent conflict returns error so migration retries later",
+			results: []cluster.ApplyResult{
+				{Err: &cluster.CommandError{Code: cluster.CodeConflict, Message: "revision"}},
+				{Err: &cluster.CommandError{Code: cluster.CodeConflict, Message: "revision"}},
+				{Err: &cluster.CommandError{Code: cluster.CodeConflict, Message: "revision"}},
+				{Err: &cluster.CommandError{Code: cluster.CodeConflict, Message: "revision"}},
+			},
+			wantN:     0,
+			wantErr:   true,
+			wantInErr: "concurrent modification",
 		},
 		{
 			name:      "apply error is aggregated with the monitor ID",

@@ -36,9 +36,11 @@ func (h *Handlers) keyring() configsecret.Keyring {
 }
 
 // sealSecrets moves the secrets of doc.Config into doc.Secrets, encrypted for
-// monitorID. previous are the stored secrets of the same monitor and type;
-// the mask keeps them (same semantics as notification channels).
-func (h *Handlers) sealSecrets(doc cluster.MonitorDocument, monitorID string, previous configsecret.Secrets) (cluster.MonitorDocument, error) {
+// monitorID. previous are the stored secrets of the same monitor, type, and
+// destination origin; the mask keeps them (same semantics as notification
+// channels). originChanged selects a clearer error message when a masked value
+// is rejected because the URL origin changed.
+func (h *Handlers) sealSecrets(doc cluster.MonitorDocument, monitorID string, previous configsecret.Secrets, originChanged bool) (cluster.MonitorDocument, error) {
 	paths, err := h.schemas.Paths(doc.Type)
 	if err != nil {
 		return cluster.MonitorDocument{}, err
@@ -46,9 +48,13 @@ func (h *Handlers) sealSecrets(doc cluster.MonitorDocument, monitorID string, pr
 	config, sec, err := configsecret.Split(h.keyring(), paths, monitorID, doc.Config, previous)
 	var maskErr *configsecret.MaskError
 	if errors.As(err, &maskErr) {
+		msg := "a masked value can only keep a stored secret; enter the value"
+		if originChanged {
+			msg = "destination URL origin changed; re-enter secret value instead of ***"
+		}
 		return cluster.MonitorDocument{}, &Problem{Status: http.StatusUnprocessableEntity, Title: "Validation Failed",
 			Detail: "the monitor configuration is invalid", Fields: []checker.FieldError{{
-				Field: "/config" + maskErr.Pointer, Message: "a masked value can only keep a stored secret; enter the value",
+				Field: "/config" + maskErr.Pointer, Message: msg,
 			}}}
 	}
 	if err != nil {

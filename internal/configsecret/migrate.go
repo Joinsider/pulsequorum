@@ -97,32 +97,50 @@ func Migrate(ctx context.Context, opts MigrationOptions) (int, error) {
 	return count, errors.Join(errs...)
 }
 
+const maxMigrationConflictRetries = 3
+
+var errMigrationConflict = errors.New("concurrent modification during secret migration")
+
 func migrateMonitor(ctx context.Context, opts MigrationOptions, m store.Monitor) (bool, error) {
-	paths, err := opts.Schemas.Paths(m.Type)
-	if err != nil || len(paths) == 0 {
-		return false, err
+	cur := m
+	for attempt := 0; attempt <= maxMigrationConflictRetries; attempt++ {
+		paths, err := opts.Schemas.Paths(cur.Type)
+		if err != nil || len(paths) == 0 {
+			return false, err
+		}
+		plain, err := HasPlaintext(paths, cur.Config)
+		if err != nil || !plain {
+			return false, err
+		}
+		config, sec, err := Split(opts.Keyring, paths, cur.ID, cur.Config, cur.Secrets)
+		if err != nil {
+			return false, err
+		}
+		doc := cluster.MonitorDocumentFrom(cur)
+		doc.Config, doc.Secrets = config, sec
+		cmd, err := cluster.NewPutMonitor(uuid.NewString(), cur.TenantID, cur.ID, doc, cur.Revision)
+		if err != nil {
+			return false, err
+		}
+		res, err := opts.Cluster.Apply(ctx, cmd)
+		if err == nil {
+			err = res.Err
+		}
+		var cmdErr *cluster.CommandError
+		if !errors.As(err, &cmdErr) || cmdErr.Code != cluster.CodeConflict {
+			return err == nil, err
+		}
+		if attempt == maxMigrationConflictRetries {
+			return false, errMigrationConflict
+		}
+		reloaded, gerr := opts.State.GetMonitor(ctx, cur.TenantID, cur.ID)
+		if errors.Is(gerr, store.ErrNotFound) {
+			return false, nil
+		}
+		if gerr != nil {
+			return false, gerr
+		}
+		cur = reloaded
 	}
-	plain, err := HasPlaintext(paths, m.Config)
-	if err != nil || !plain {
-		return false, err
-	}
-	config, sec, err := Split(opts.Keyring, paths, m.ID, m.Config, m.Secrets)
-	if err != nil {
-		return false, err
-	}
-	doc := cluster.MonitorDocumentFrom(m)
-	doc.Config, doc.Secrets = config, sec
-	cmd, err := cluster.NewPutMonitor(uuid.NewString(), m.TenantID, m.ID, doc, m.Revision)
-	if err != nil {
-		return false, err
-	}
-	res, err := opts.Cluster.Apply(ctx, cmd)
-	if err == nil {
-		err = res.Err
-	}
-	var cmdErr *cluster.CommandError
-	if errors.As(err, &cmdErr) && cmdErr.Code == cluster.CodeConflict {
-		return false, nil // changed concurrently; the next pass sees the new revision
-	}
-	return err == nil, err
+	return false, errMigrationConflict
 }

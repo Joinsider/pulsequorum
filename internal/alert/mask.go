@@ -10,7 +10,14 @@ import (
 )
 
 // Query parameters shown unmasked: they name recipients, not credentials.
-var publicParams = []string{"chats", "channel", "channels", "to", "from", "fromaddress", "toaddresses", "title", "priority", "tags", "devices", "events", "rooms", "host", "port"}
+var publicParams = []string{"chats", "channel", "channels", "to", "from", "fromaddress", "toaddresses", "title", "priority", "tags", "devices", "events", "rooms", "port"}
+
+// isPublicHostScheme reports whether the URL host names a server rather than
+// holding a credential or API key (non-urlHostServices Shoutrrr schemes).
+func isPublicHostScheme(rawScheme string) bool {
+	scheme, _, _ := strings.Cut(strings.ToLower(rawScheme), "+")
+	return scheme == "http" || scheme == "https" || urlHostServices[scheme]
+}
 
 // Mask replaces secrets in display, logs and API responses; in an update
 // it means "keep the stored value".
@@ -28,7 +35,13 @@ func MaskURL(raw string) string {
 	if u.User != nil {
 		out += Mask + "@"
 	}
-	out += u.Host
+	if u.Host != "" {
+		if isPublicHostScheme(u.Scheme) {
+			out += u.Host
+		} else {
+			out += Mask
+		}
+	}
 	if strings.Trim(u.Path, "/") != "" || u.Opaque != "" {
 		out += "/" + Mask
 	}
@@ -66,6 +79,9 @@ func secretParts(raw string) []string {
 		if p, ok := u.User.Password(); ok {
 			parts = append(parts, p)
 		}
+	}
+	if u.Host != "" && !isPublicHostScheme(u.Scheme) {
+		parts = append(parts, u.Host, u.Hostname())
 	}
 	parts = append(parts, strings.Split(u.Path, "/")...)
 	for _, vs := range u.Query() {

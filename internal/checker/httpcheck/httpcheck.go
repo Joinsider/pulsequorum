@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ type Checker struct {
 var _ checker.Checker = (*Checker)(nil)
 var _ checker.TargetLister = (*Checker)(nil)
 var _ checker.ClusterCapabilityRequirer = (*Checker)(nil)
+var _ checker.SecretOriginLister = (*Checker)(nil)
 
 func init() { checker.Default.Register(&Checker{}) }
 
@@ -91,12 +93,33 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	redirects := 0
 	client := &http.Client{
 		Transport: transport,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if !*cfg.FollowRedirects {
 				return http.ErrUseLastResponse
 			}
 			if len(via) > cfg.MaxRedirects {
 				return &checker.AssertionError{Msg: fmt.Sprintf("stopped after %d redirects", cfg.MaxRedirects)}
+			}
+			if len(via) > 0 {
+				downgraded := false
+				for _, prev := range via {
+					if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+						downgraded = true
+						break
+					}
+				}
+				if downgraded || !sameRedirectOrigin(via[0].URL, req.URL) {
+					req.Header.Del("Authorization")
+					req.Header.Del("Proxy-Authorization")
+					req.Header.Del("Cookie")
+					for name := range cfg.Headers {
+						if strings.EqualFold(name, "Host") {
+							req.Host = ""
+						} else {
+							req.Header.Del(name)
+						}
+					}
+				}
 			}
 			redirects = len(via)
 			return nil
@@ -438,6 +461,35 @@ func truncate(s string, n int) string {
 		cut = next
 	}
 	return s[:cut] + "…"
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	}
+	return ""
+}
+
+func sameRedirectOrigin(orig, next *url.URL) bool {
+	if orig == nil || next == nil || !strings.EqualFold(orig.Hostname(), next.Hostname()) {
+		return false
+	}
+	origScheme := strings.ToLower(orig.Scheme)
+	nextScheme := strings.ToLower(next.Scheme)
+	if origScheme == "https" && nextScheme != "https" {
+		return false
+	}
+	origPort, nextPort := effectivePort(orig), effectivePort(next)
+	if origScheme == "http" && nextScheme == "https" && origPort == "80" && nextPort == "443" {
+		return true
+	}
+	return origPort == nextPort
 }
 
 func ms(d time.Duration) int { return int(d.Milliseconds()) }

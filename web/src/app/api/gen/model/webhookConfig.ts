@@ -16,7 +16,7 @@ import type { WebhookConfigMethod } from './webhookConfigMethod';
 export interface WebhookConfig {
   url: string;
   method?: WebhookConfigMethod;
-  /** Stored encrypted; values are masked on read */
+  /** Stored encrypted; values are masked on read. Keeping `***` on update requires an unchanged webhook URL origin (scheme, host, port), otherwise 422. */
   headers?: WebhookConfigHeaders;
   /**
      * JSON template with placeholders such as {{monitor.name}}, {{status}},

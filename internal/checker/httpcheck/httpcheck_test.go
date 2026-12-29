@@ -102,6 +102,75 @@ func TestRedirectLimit(t *testing.T) {
 	expect(t, res, checker.StatusDown, checker.ClassAssertion)
 }
 
+func TestRedirectHeaderStripping(t *testing.T) {
+	var gotAPIKey, gotAuth, gotCookie atomic.Value
+	target := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey.Store(r.Header.Get("X-Api-Key"))
+		gotAuth.Store(r.Header.Get("Authorization"))
+		gotCookie.Store(r.Header.Get("Cookie"))
+		_, _ = w.Write([]byte("ok"))
+	})
+
+	// Same-origin redirect keeps configured headers and Authorization.
+	var sameAuth, sameKey atomic.Value
+	sameOrigin := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/end", http.StatusFound)
+			return
+		}
+		sameAuth.Store(r.Header.Get("Authorization"))
+		sameKey.Store(r.Header.Get("X-Api-Key"))
+		_, _ = w.Write([]byte("ok"))
+	})
+	res := run(t, &Checker{}, 5*time.Second, map[string]any{
+		"url":     sameOrigin.URL + "/start",
+		"headers": map[string]any{"X-Api-Key": "secret-key"},
+		"auth":    map[string]any{"type": "bearer", "token": "secret-tok"},
+	})
+	expect(t, res, checker.StatusUp, checker.ClassNone)
+	if sameAuth.Load() != "Bearer secret-tok" || sameKey.Load() != "secret-key" {
+		t.Errorf("same-origin redirect stripped headers: auth=%v key=%v", sameAuth.Load(), sameKey.Load())
+	}
+
+	// Cross-origin (different port) redirect strips custom secret headers, Authorization, and Cookie.
+	redirect := newServer(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+	})
+	res = run(t, &Checker{}, 5*time.Second, map[string]any{
+		"url":     redirect.URL + "/start",
+		"headers": map[string]any{"X-Api-Key": "secret-key", "Cookie": "sid=abc"},
+		"auth":    map[string]any{"type": "bearer", "token": "secret-tok"},
+	})
+	expect(t, res, checker.StatusUp, checker.ClassNone)
+	if gotAPIKey.Load() != "" || gotAuth.Load() != "" || gotCookie.Load() != "" {
+		t.Errorf("cross-origin redirect leaked headers: key=%q auth=%q cookie=%q", gotAPIKey.Load(), gotAuth.Load(), gotCookie.Load())
+	}
+
+	// HTTPS -> HTTP downgrade redirect strips custom secret headers and Authorization.
+	httpsRedirect := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/downgraded", http.StatusFound)
+	}))
+	t.Cleanup(httpsRedirect.Close)
+	gotAPIKey.Store("unset")
+	gotAuth.Store("unset")
+	gotCookie.Store("unset")
+	res = run(t, &Checker{RootCAs: certPoolOf(httpsRedirect.Certificate())}, 5*time.Second, map[string]any{
+		"url":     httpsRedirect.URL + "/start",
+		"headers": map[string]any{"X-Api-Key": "secret-key", "Cookie": "sid=abc"},
+		"auth":    map[string]any{"type": "bearer", "token": "secret-tok"},
+	})
+	expect(t, res, checker.StatusUp, checker.ClassNone)
+	if gotAPIKey.Load() != "" || gotAuth.Load() != "" || gotCookie.Load() != "" {
+		t.Errorf("https->http redirect leaked headers: key=%q auth=%q cookie=%q", gotAPIKey.Load(), gotAuth.Load(), gotCookie.Load())
+	}
+}
+
+func certPoolOf(cert *x509.Certificate) *x509.CertPool {
+	pool := x509.NewCertPool()
+	pool.AddCert(cert)
+	return pool
+}
+
 func TestKeywordAndJSONPath(t *testing.T) {
 	srv := newServer(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/json" {

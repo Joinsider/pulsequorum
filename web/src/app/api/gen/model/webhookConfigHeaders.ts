@@ -12,6 +12,6 @@
  */
 
 /**
- * Stored encrypted; values are masked on read
+ * Stored encrypted; values are masked on read. Keeping `***` on update requires an unchanged webhook URL origin (scheme, host, port), otherwise 422.
  */
 export type WebhookConfigHeaders = {[key: string]: string};

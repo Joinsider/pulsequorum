@@ -90,7 +90,7 @@ func (h *Handlers) channelDocument(ctx context.Context, tenantID, id string, in 
 	case gen.Shoutrrr:
 		target, keepURL, err = shoutrrrTarget(in, sameKind)
 	case gen.Webhook:
-		target, keepURL, err = h.webhookTarget(id, in, current, sameKind, &doc)
+		target, keepURL, err = h.webhookTarget(ctx, id, in, current, sameKind, &doc)
 	default:
 		return cluster.ChannelDocument{}, invalidChannel("kind must be shoutrrr or webhook")
 	}
@@ -137,7 +137,7 @@ func shoutrrrTarget(in *gen.NotificationChannelInput, sameKind bool) (alert.Targ
 	}
 }
 
-func (h *Handlers) webhookTarget(id string, in *gen.NotificationChannelInput, current *store.NotificationChannel, sameKind bool, doc *cluster.ChannelDocument) (alert.Target, bool, error) {
+func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.NotificationChannelInput, current *store.NotificationChannel, sameKind bool, doc *cluster.ChannelDocument) (alert.Target, bool, error) {
 	if in.Webhook == nil {
 		return alert.Target{}, false, invalidChannel("webhook settings are required for kind webhook")
 	}
@@ -159,9 +159,18 @@ func (h *Handlers) webhookTarget(id string, in *gen.NotificationChannelInput, cu
 		}
 		keepURL = true
 	}
+	allowKeepHeaders := sameKind
+	originChanged := false
+	if sameKind && !keepURL {
+		oldURL, err := alert.DecryptURL(ctx, h.deps.Keyring, current.ID, current.URLEnc)
+		if err != nil || !alert.SameURLOrigin(oldURL, target.URL) {
+			allowKeepHeaders = false
+			originChanged = true
+		}
+	}
 	doc.WebhookMethod, doc.WebhookTemplate = target.Method, target.Template
 	if w.Headers != nil {
-		enc, err := h.encryptWebhookHeaders(id, *w.Headers, current, sameKind)
+		enc, err := h.encryptWebhookHeaders(id, *w.Headers, current, allowKeepHeaders, originChanged)
 		if err != nil {
 			return alert.Target{}, false, err
 		}
@@ -170,9 +179,9 @@ func (h *Handlers) webhookTarget(id string, in *gen.NotificationChannelInput, cu
 	return target, keepURL, nil
 }
 
-func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, current *store.NotificationChannel, sameKind bool) (map[string]string, error) {
+func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, current *store.NotificationChannel, allowKeep, originChanged bool) (map[string]string, error) {
 	var previous map[string]string
-	if sameKind {
+	if allowKeep {
 		previous = current.WebhookHeaders
 	}
 	for name := range headers {
@@ -182,6 +191,9 @@ func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, c
 	}
 	enc, err := alert.EncryptHeaders(h.deps.Keyring, id, headers, previous, alert.Mask)
 	if err != nil {
+		if originChanged {
+			return nil, invalidChannel("headers: destination URL origin changed; re-enter secret header values")
+		}
 		return nil, invalidChannel("headers: a masked value can only keep an existing header")
 	}
 	return enc, nil

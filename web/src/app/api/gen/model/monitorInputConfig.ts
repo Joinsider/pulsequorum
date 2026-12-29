@@ -15,8 +15,9 @@
  * Type-specific configuration, validated against the type's JSON schema.
  * Fields marked `writeOnly` in that schema are secrets (ADR 0015): they are
  * stored encrypted and returned as `***`. On update, `***` or an omitted
- * field keeps the stored secret (same type only), a new value replaces it
- * and an empty string removes it. `***` without a stored secret is a 422.
+ * field keeps the stored secret only when the monitor type and destination
+ * URL origin (scheme, host, port) are unchanged (otherwise 422); a new value
+ * replaces it and an empty string removes it. `***` without a stored secret is a 422.
  * Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042).
  */
 export type MonitorInputConfig = { [key: string]: unknown };

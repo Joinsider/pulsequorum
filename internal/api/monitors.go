@@ -225,7 +225,7 @@ func (h *Handlers) CreateMonitor(ctx context.Context, req gen.CreateMonitorReque
 		return nil, err
 	}
 	m, err := h.create(ctx, p, requestID(p.TenantID, req.Params.IdempotencyKey), "", func(id string) (cluster.MonitorDocument, error) {
-		return h.sealSecrets(doc, id, nil)
+		return h.sealSecrets(doc, id, nil, false)
 	})
 	if err != nil {
 		return nil, err
@@ -285,10 +285,20 @@ func (h *Handlers) UpdateMonitor(ctx context.Context, req gen.UpdateMonitorReque
 		return nil, err
 	}
 	var previous configsecret.Secrets
+	originChanged := false
 	if current.Type == doc.Type {
-		previous = current.Secrets // a type change drops all stored secrets
+		sameOrigin := true
+		oldOrigin, hasOrigin, oldErr := h.deps.Registry.SecretOrigin(current.Type, current.Config)
+		newOrigin, _, newErr := h.deps.Registry.SecretOrigin(doc.Type, doc.Config)
+		if hasOrigin && (oldErr != nil || newErr != nil || oldOrigin != newOrigin) {
+			sameOrigin = false
+			originChanged = true
+		}
+		if sameOrigin {
+			previous = current.Secrets // a type or origin change drops all stored secrets
+		}
 	}
-	if doc, err = h.sealSecrets(doc, current.ID, previous); err != nil {
+	if doc, err = h.sealSecrets(doc, current.ID, previous, originChanged); err != nil {
 		return nil, err
 	}
 	if err := h.validateResolved(ctx, doc, current.ID); err != nil {

@@ -180,3 +180,10 @@ type CapabilityRequirer interface {
 type ClusterCapabilityRequirer interface {
 	RequiredClusterCapabilities(cfg json.RawMessage) []string
 }
+
+// SecretOriginLister is implemented by checkers whose writeOnly secrets
+// are bound to a destination origin (scheme, host, port). Changing the
+// origin invalidates masked ("***") and omitted kept secrets on update.
+type SecretOriginLister interface {
+	SecretOrigin(cfg json.RawMessage) (string, error)
+}
