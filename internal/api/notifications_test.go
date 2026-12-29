@@ -233,6 +233,16 @@ func TestUpdateWebhookOriginBinding(t *testing.T) {
 	if res.code != http.StatusOK {
 		t.Fatalf("cross-origin webhook update with fresh header = %d %s", res.code, res.body)
 	}
+
+	// Oversized webhook bodyTemplate rejected with 422.
+	res = e.do("POST", channelsPath, admin, map[string]any{
+		"name": "big-tpl", "kind": "webhook", "webhook": map[string]any{
+			"url": srv1.URL + "/tpl", "bodyTemplate": `{"x":"` + strings.Repeat("a", maxWebhookTemplateBytes) + `"}`,
+		},
+	})
+	if res.code != http.StatusUnprocessableEntity {
+		t.Fatalf("oversized bodyTemplate = %d %s, want 422", res.code, res.body)
+	}
 }
 
 func TestInvalidChannelInput(t *testing.T) {

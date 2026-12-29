@@ -225,7 +225,14 @@ func (h *Handlers) CreateMonitor(ctx context.Context, req gen.CreateMonitorReque
 		return nil, err
 	}
 	m, err := h.create(ctx, p, requestID(p.TenantID, req.Params.IdempotencyKey), "", func(id string) (cluster.MonitorDocument, error) {
-		return h.sealSecrets(doc, id, nil, false)
+		sealed, err := h.sealSecrets(doc, id, nil, false)
+		if err != nil {
+			return cluster.MonitorDocument{}, err
+		}
+		if err := checkMonitorDocumentSize(sealed); err != nil {
+			return cluster.MonitorDocument{}, err
+		}
+		return sealed, nil
 	})
 	if err != nil {
 		return nil, err
@@ -299,6 +306,9 @@ func (h *Handlers) UpdateMonitor(ctx context.Context, req gen.UpdateMonitorReque
 		}
 	}
 	if doc, err = h.sealSecrets(doc, current.ID, previous, originChanged); err != nil {
+		return nil, err
+	}
+	if err := checkMonitorDocumentSize(doc); err != nil {
 		return nil, err
 	}
 	if err := h.validateResolved(ctx, doc, current.ID); err != nil {
@@ -675,6 +685,24 @@ func checkOptionalRange(val, dst *int, lo, hi int, field, msg string, add func(s
 	}
 }
 
+const (
+	maxAssignedNodes       = 100
+	maxMonitorChannels     = 50
+	maxTenantDocumentBytes = 512 << 10
+)
+
+func checkMonitorDocumentSize(doc cluster.MonitorDocument) error {
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > maxTenantDocumentBytes {
+		return &Problem{Status: http.StatusUnprocessableEntity, Title: problemTitleValidationFailed,
+			Detail: "monitor configuration exceeds maximum allowed size"}
+	}
+	return nil
+}
+
 func (h *Handlers) validateMonitorAssignment(ctx context.Context, tenantID string, in *gen.Assignment, add func(string, string)) (store.Assignment, error) {
 	a := store.Assignment{Mode: string(gen.AssignmentModeAll)}
 	if in == nil {
@@ -694,6 +722,8 @@ func (h *Handlers) validateMonitorAssignment(ctx context.Context, tenantID strin
 		add("/assignment/count", "required for mode count")
 	case a.Mode == string(gen.AssignmentModeNodes) && len(a.Nodes) == 0:
 		add("/assignment/nodes", "required for mode nodes")
+	case a.Mode == string(gen.AssignmentModeNodes) && len(a.Nodes) > maxAssignedNodes:
+		add("/assignment/nodes", fmt.Sprintf("at most %d nodes", maxAssignedNodes))
 	case a.Mode == string(gen.AssignmentModeNodes):
 		if err := h.validateAssignedNodes(ctx, tenantID, a.Nodes, add); err != nil {
 			return store.Assignment{}, err
@@ -706,8 +736,15 @@ func (h *Handlers) validateMonitorAssignment(ctx context.Context, tenantID strin
 // Only voters, public probes, and private probes owned by tenantID are admitted;
 // foreign private probes return the same "unknown node" error as nonexistent IDs.
 // Without a registry (single voter before its first registration) any node ID is
-// accepted (ADR 0017).
+// accepted (ADR 0017). Duplicate node IDs are always rejected.
 func (h *Handlers) validateAssignedNodes(ctx context.Context, tenantID string, nodeIDs []string, add func(string, string)) error {
+	seen := make(map[string]bool, len(nodeIDs))
+	for i, id := range nodeIDs {
+		if seen[id] {
+			add(fmt.Sprintf("/assignment/nodes/%d", i), "duplicate node")
+		}
+		seen[id] = true
+	}
 	registry, err := h.deps.State.ListNodes(ctx)
 	if err != nil {
 		return err
@@ -849,6 +886,10 @@ func (h *Handlers) monitorChannels(ctx context.Context, tenantID string, ids *[]
 			}
 		}
 		return out, nil
+	}
+	if len(*ids) > maxMonitorChannels {
+		add("/notificationChannelIds", fmt.Sprintf("at most %d notification channels", maxMonitorChannels))
+		return nil, nil
 	}
 	out := make([]string, 0, len(*ids))
 	seen := make(map[string]bool, len(*ids))

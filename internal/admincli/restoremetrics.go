@@ -63,7 +63,7 @@ func runRestoreMetrics(ctx context.Context, cfg config.Config, args []string, en
 		return errors.New("this cluster was not restored from a backup; there are no restored metrics to import")
 	}
 	if !withMetrics {
-		return fmt.Errorf("this cluster was restored from backup %s without metrics; there is nothing to import", marker)
+		return fmt.Errorf("this cluster was restored from backup %q without metrics; there is nothing to import", marker)
 	}
 
 	f, err := os.Open(*in)
@@ -75,14 +75,14 @@ func runRestoreMetrics(ctx context.Context, cfg config.Config, args []string, en
 	sum, err := backup.RestoreMetrics(ctx, cfg.DataDir, marker, f, opener)
 	switch {
 	case errors.Is(err, backup.ErrMetricsImported):
-		_, _ = fmt.Fprintf(env.Stdout, "the metrics of backup %s are already imported on this node; nothing changed\n", marker)
+		_, _ = fmt.Fprintf(env.Stdout, "the metrics of backup %q are already imported on this node; nothing changed\n", marker)
 		return nil
 	case errors.Is(err, backup.ErrNoMetrics):
-		return fmt.Errorf("%s contains no metrics", *in)
+		return fmt.Errorf("%q contains no metrics", *in)
 	case err != nil:
-		return fmt.Errorf("import metrics from %s: %w", *in, err)
+		return fmt.Errorf("import metrics from %q: %w", *in, err)
 	}
-	_, _ = fmt.Fprintf(env.Stdout, "imported the metrics of backup %s from %s\n", marker, *in)
+	_, _ = fmt.Fprintf(env.Stdout, "imported the metrics of backup %q from %q\n", marker, *in)
 	printMetricsCounts(env.Stdout, sum.Counts)
 	return nil
 }

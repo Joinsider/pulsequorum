@@ -130,7 +130,7 @@ func TestRestoreDryRun(t *testing.T) {
 		t.Fatalf("dry run: %v; stderr %q", err, stderr.String())
 	}
 	out := stdout.String()
-	for _, want := range []string{restoreTestBackupID, "2023-11-14T22:13:20Z", "source node:     n1", "auth mode:       local", "  plan                         2", "dry run only; rerun with --yes"} {
+	for _, want := range []string{`"` + restoreTestBackupID + `"`, "2023-11-14T22:13:20Z", `source node:     "n1"`, `auth mode:       "local"`, "  plan                         2", "dry run only; rerun with --yes"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, out)
 		}
@@ -191,7 +191,7 @@ func TestRestoreAuthModeWarning(t *testing.T) {
 	if err := runRestore(context.Background(), cfg, []string{"--in", in, "--identity-file", identity}, env); err != nil {
 		t.Fatalf("dry run: %v", err)
 	}
-	if !strings.Contains(stderr.String(), "AUTH_MODE=local") || !strings.Contains(stderr.String(), "AUTH_MODE=oidc") {
+	if !strings.Contains(stderr.String(), `AUTH_MODE="local"`) || !strings.Contains(stderr.String(), "AUTH_MODE=oidc") {
 		t.Errorf("stderr = %q, want the AUTH_MODE warning", stderr.String())
 	}
 	if !strings.Contains(stdout.String(), "dry run only") {
@@ -255,5 +255,20 @@ func TestRestoreMapError(t *testing.T) {
 		if err == nil || err.Error() != tc.want {
 			t.Errorf("mapRestoreError(%v) = %v, want %q", tc.code, err, tc.want)
 		}
+	}
+}
+
+func TestPrintRestorePlanQuotesAndWarnsPublishedStatusPages(t *testing.T) {
+	var out bytes.Buffer
+	s := restoreTestSummary()
+	s.Header.SourceNode = "n1\x1b[31m"
+	s.PublishedStatusPages = 2
+	printRestorePlan(&out, s)
+	got := out.String()
+	if !strings.Contains(got, `source node:     "n1\x1b[31m"`) {
+		t.Errorf("control characters were not escaped:\n%s", got)
+	}
+	if !strings.Contains(got, "2 status page(s) in this backup are published") {
+		t.Errorf("missing published status pages warning:\n%s", got)
 	}
 }

@@ -157,6 +157,38 @@ const (
 	problemTitleServiceUnavailable  = "Service Unavailable"
 )
 
+// statusTrackingWriter records whether response headers or body bytes have
+// already been written, so ResponseErrorHandlerFunc can abort broken streams
+// instead of appending a JSON problem document to a 200 download.
+type statusTrackingWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *statusTrackingWriter) WriteHeader(code int) {
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusTrackingWriter) Write(p []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusTrackingWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusTrackingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func trackResponseStarted(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&statusTrackingWriter{ResponseWriter: w}, r)
+	})
+}
+
 func (p *Problem) Error() string { return fmt.Sprintf("%d %s: %s", p.Status, p.Title, p.Detail) }
 
 // Register mounts all API operations on mux under BaseURL. It panics if the
@@ -195,6 +227,10 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: writeRequestErr,
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			if st, ok := w.(*statusTrackingWriter); ok && st.wroteHeader {
+				log.Error("api streaming response failed after headers sent", "method", r.Method, "path", r.URL.Path, "err", err)
+				panic(http.ErrAbortHandler)
+			}
 			var p *Problem
 			switch {
 			case errors.As(err, &p):
@@ -216,6 +252,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	gen.HandlerWithOptions(strict, gen.StdHTTPServerOptions{
 		BaseURL:          BaseURL,
 		BaseRouter:       mux,
+		Middlewares:      []gen.MiddlewareFunc{trackResponseStarted},
 		ErrorHandlerFunc: writeRequestErr,
 	})
 }

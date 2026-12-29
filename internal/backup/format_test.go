@@ -405,3 +405,15 @@ func TestTypeTables(t *testing.T) {
 		t.Error("IsMetricsType(plan) = true")
 	}
 }
+
+func TestNewReaderRejectsControlCharsInHeader(t *testing.T) {
+	for _, hdr := range []string{
+		strings.Replace(testHeader, `"source_node":"node-1"`, `"source_node":"node-1\u001b[31m"`, 1),
+		strings.Replace(testHeader, `"backup_id":"0195f0a0-0000-7000-8000-000000000001"`, `"backup_id":"bad\nid"`, 1),
+	} {
+		data := craft(t, hdr)
+		if _, err := NewReader(bytes.NewReader(data)); !errors.Is(err, ErrInvalidHeader) {
+			t.Errorf("header %s: err = %v, want ErrInvalidHeader", hdr, err)
+		}
+	}
+}

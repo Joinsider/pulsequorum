@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"unicode"
 )
 
 // FormatName and FormatVersion identify the backup format (ADR 0038). The
@@ -362,7 +363,27 @@ func NewReader(r io.Reader) (*Reader, error) {
 	if rd.header.BackupID == "" {
 		return nil, fmt.Errorf("line 1: %w: backup_id missing", ErrInvalidHeader)
 	}
+	for name, val := range map[string]string{
+		"backup_id":       rd.header.BackupID,
+		"source_node":     rd.header.SourceNode,
+		"auth_mode":       rd.header.AuthMode,
+		"program_version": rd.header.ProgramVersion,
+		"fingerprint":     rd.header.Fingerprint,
+	} {
+		if hasControlChar(val) {
+			return nil, fmt.Errorf("line 1: %w: %s contains control characters", ErrInvalidHeader, name)
+		}
+	}
 	return rd, nil
+}
+
+func hasControlChar(s string) bool {
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 // Header returns the header of the stream.

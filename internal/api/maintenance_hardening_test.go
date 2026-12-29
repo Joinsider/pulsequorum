@@ -50,4 +50,14 @@ func TestMaintenanceWindowLimitsAndBounds(t *testing.T) {
 	if res.code != http.StatusUnprocessableEntity {
 		t.Fatalf("101st window = %d %s, want 422", res.code, res.body)
 	}
+
+	// Reject more than maxMaintenanceMonitorIDs before DB lookups.
+	tooMany := make([]string, maxMaintenanceMonitorIDs+1)
+	for i := range tooMany {
+		tooMany[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+	}
+	res = e.do("POST", "/api/v1/maintenance", editor, windowBody("too-many-monitors", tooMany, onceSchedule(start, end)))
+	if res.code != http.StatusUnprocessableEntity {
+		t.Fatalf("501 monitorIds = %d %s, want 422", res.code, res.body)
+	}
 }

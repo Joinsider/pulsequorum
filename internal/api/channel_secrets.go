@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -137,6 +138,13 @@ func shoutrrrTarget(in *gen.NotificationChannelInput, sameKind bool) (alert.Targ
 	}
 }
 
+const (
+	maxWebhookTemplateBytes    = 64 << 10
+	maxWebhookHeaders          = 50
+	maxWebhookHeaderNameBytes  = 256
+	maxWebhookHeaderValueBytes = 4096
+)
+
 func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.NotificationChannelInput, current *store.NotificationChannel, sameKind bool, doc *cluster.ChannelDocument) (alert.Target, bool, error) {
 	if in.Webhook == nil {
 		return alert.Target{}, false, invalidChannel("webhook settings are required for kind webhook")
@@ -150,6 +158,9 @@ func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.Notific
 		target.Method = string(*w.Method)
 	}
 	if w.BodyTemplate != nil {
+		if len(*w.BodyTemplate) > maxWebhookTemplateBytes {
+			return alert.Target{}, false, invalidChannel(fmt.Sprintf("webhook.bodyTemplate exceeds %d bytes", maxWebhookTemplateBytes))
+		}
 		target.Template = *w.BodyTemplate
 	}
 	keepURL := false
@@ -180,13 +191,19 @@ func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.Notific
 }
 
 func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, current *store.NotificationChannel, allowKeep, originChanged bool) (map[string]string, error) {
+	if len(headers) > maxWebhookHeaders {
+		return nil, invalidChannel(fmt.Sprintf("headers: at most %d headers", maxWebhookHeaders))
+	}
 	var previous map[string]string
 	if allowKeep {
 		previous = current.WebhookHeaders
 	}
-	for name := range headers {
+	for name, v := range headers {
 		if http.CanonicalHeaderKey(name) == "Content-Type" || strings.TrimSpace(name) == "" {
 			return nil, invalidChannel("header " + name + " cannot be set")
+		}
+		if len(name) > maxWebhookHeaderNameBytes || len(v) > maxWebhookHeaderValueBytes {
+			return nil, invalidChannel("headers: header name or value exceeds maximum allowed size")
 		}
 	}
 	enc, err := alert.EncryptHeaders(h.deps.Keyring, id, headers, previous, alert.Mask)
@@ -208,16 +225,23 @@ func (h *Handlers) finalizeChannelDocument(kind gen.NotificationKind, id string,
 				return cluster.ChannelDocument{}, invalidChannel(err.Error())
 			}
 		}
-		return doc, nil
+	} else {
+		if err := h.deps.Alerts.Validate(target); err != nil {
+			return cluster.ChannelDocument{}, invalidChannel(err.Error()) // DeliveryError messages are redacted
+		}
+		enc, err := alert.EncryptURL(h.deps.Keyring, id, target.URL)
+		if err != nil {
+			return cluster.ChannelDocument{}, err
+		}
+		doc.URLEnc = enc
 	}
-	if err := h.deps.Alerts.Validate(target); err != nil {
-		return cluster.ChannelDocument{}, invalidChannel(err.Error()) // DeliveryError messages are redacted
-	}
-	enc, err := alert.EncryptURL(h.deps.Keyring, id, target.URL)
+	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return cluster.ChannelDocument{}, err
 	}
-	doc.URLEnc = enc
+	if len(encoded) > maxTenantDocumentBytes {
+		return cluster.ChannelDocument{}, invalidChannel("notification channel exceeds maximum allowed size")
+	}
 	return doc, nil
 }
 

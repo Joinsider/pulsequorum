@@ -182,7 +182,7 @@ func TestRestoreMetricsHappyPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first run: %v", err)
 	}
-	for _, want := range []string{"imported the metrics of backup " + restoreTestBackupID, "  series                       2", "  uptime_rollup                2", "  latency_minute               2"} {
+	for _, want := range []string{`imported the metrics of backup "` + restoreTestBackupID + `"`, "  series                       2", "  uptime_rollup                2", "  latency_minute               2"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, out)
 		}
@@ -277,7 +277,7 @@ func TestRestoreMetricsPassphraseFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("import with passphrase: %v", err)
 	}
-	if !strings.Contains(out, "imported the metrics of backup "+restoreTestBackupID) {
+	if !strings.Contains(out, `imported the metrics of backup "`+restoreTestBackupID+`"`) {
 		t.Errorf("stdout = %q", out)
 	}
 }

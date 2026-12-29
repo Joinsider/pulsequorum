@@ -46,10 +46,16 @@ type MetricsTarget interface {
 // ErrNoMetrics reports a metrics import from a backup without metrics.
 var ErrNoMetrics = errors.New("backup: the backup contains no metrics")
 
+// ErrTooManySecretKeys reports a backup with more than maxBackupSecretKeys records.
+var ErrTooManySecretKeys = errors.New("backup: too many secret_key records")
+
+const maxBackupSecretKeys = 1000
+
 // Summary is the verified content of a backup.
 type Summary struct {
-	Header Header
-	Counts map[string]int64
+	Header               Header
+	Counts               map[string]int64
+	PublishedStatusPages int64
 }
 
 // Verify decrypts and reads the whole backup, decodes every record and checks
@@ -114,7 +120,7 @@ func read(ctx context.Context, src io.Reader, o Opener, kek *secrets.KEK, tgt Ta
 	if err := im.finish(ctx, h); err != nil {
 		return Summary{}, err
 	}
-	return Summary{Header: h, Counts: rd.Counts()}, nil
+	return Summary{Header: h, Counts: rd.Counts(), PublishedStatusPages: im.publishedStatusPages}, nil
 }
 
 // importer checks the records of one backup and feeds them to its targets;
@@ -124,8 +130,10 @@ type importer struct {
 	state   Target
 	metrics MetricsTarget
 	// keys are the plaintext data keys; they come before all other records.
-	keys     []SecretKey
-	keysDone bool
+	keys                 []SecretKey
+	seenKeyIDs           map[string]struct{}
+	keysDone             bool
+	publishedStatusPages int64
 }
 
 func (im *importer) wipe() { Wipe(im.keys) }
@@ -140,6 +148,11 @@ func (im *importer) record(ctx context.Context, rec Record) error {
 	v, err := decodeRecord(rec)
 	if err != nil {
 		return fmt.Errorf("backup: %s: %w", rec.Type, err)
+	}
+	if rec.Type == TypeStatusPage {
+		if sp, ok := v.(StatusPage); ok && sp.Published {
+			im.publishedStatusPages++
+		}
 	}
 	switch {
 	case IsMetricsType(rec.Type):
@@ -158,12 +171,25 @@ func (im *importer) record(ctx context.Context, rec Record) error {
 // addKey keeps the key before it is validated, so that wipe also clears an
 // invalid one.
 func (im *importer) addKey(rec Record) error {
+	if len(im.keys) >= maxBackupSecretKeys {
+		return ErrTooManySecretKeys
+	}
 	k, err := Decode[SecretKey](rec)
 	if err != nil {
 		return fmt.Errorf("backup: %s: %w", rec.Type, err)
 	}
 	im.keys = append(im.keys, k)
-	return k.Validate()
+	if err := k.Validate(); err != nil {
+		return err
+	}
+	if im.seenKeyIDs == nil {
+		im.seenKeyIDs = make(map[string]struct{})
+	}
+	if _, dup := im.seenKeyIDs[k.KeyID]; dup {
+		return fmt.Errorf("backup: duplicate secret_key %q", k.KeyID)
+	}
+	im.seenKeyIDs[k.KeyID] = struct{}{}
+	return nil
 }
 
 // flushKeys stores the data keys once, wrapped with the master key.
