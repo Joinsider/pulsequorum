@@ -4,6 +4,7 @@
 package stream
 
 import (
+	"errors"
 	"sync"
 	"testing"
 )
@@ -109,5 +110,60 @@ func TestHubCloseIsIdempotentAndRaceFree(t *testing.T) {
 	wg.Wait()
 	if n := h.Subscribers(); n != 0 {
 		t.Errorf("subscribers = %d after close", n)
+	}
+}
+
+func TestHubLimitsAndDoubleCloseCounts(t *testing.T) {
+	h := NewHub(4)
+	h.MaxPerPrincipal = 2
+	h.MaxPerTenant = 3
+	h.MaxTotal = 4
+
+	s1, err := h.SubscribePrincipal("t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2, err := h.SubscribePrincipal("t1", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SubscribePrincipal("t1", "u1"); !errors.Is(err, ErrTooManySubscriptions) {
+		t.Fatalf("per-principal limit err = %v, want ErrTooManySubscriptions", err)
+	}
+
+	// Another principal in t1 is allowed up to MaxPerTenant.
+	s3, err := h.SubscribePrincipal("t1", "u2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SubscribePrincipal("t1", "u3"); !errors.Is(err, ErrTooManySubscriptions) {
+		t.Fatalf("per-tenant limit err = %v, want ErrTooManySubscriptions", err)
+	}
+
+	// Another tenant fills MaxTotal.
+	s4, err := h.SubscribePrincipal("t2", "u1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.SubscribePrincipal("t3", "u1"); !errors.Is(err, ErrTooManySubscriptions) {
+		t.Fatalf("total limit err = %v, want ErrTooManySubscriptions", err)
+	}
+
+	// Double-closing s1 must only decrement counters once.
+	s1.Close()
+	s1.Close()
+	if got := h.Subscribers(); got != 3 {
+		t.Fatalf("subscribers after double close = %d, want 3", got)
+	}
+	s1b, err := h.SubscribePrincipal("t1", "u1")
+	if err != nil {
+		t.Fatalf("resubscribe after close failed: %v", err)
+	}
+	s1b.Close()
+	s2.Close()
+	s3.Close()
+	s4.Close()
+	if got := h.Subscribers(); got != 0 {
+		t.Fatalf("subscribers after closing all = %d, want 0", got)
 	}
 }

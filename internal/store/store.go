@@ -652,6 +652,8 @@ type State interface {
 	// ListNodeIncarnations returns the last known incarnations ordered by node ID (ADR 0025).
 	ListNodeIncarnations(ctx context.Context) ([]NodeIncarnation, error)
 
+	// GetAPIToken returns the API token of the tenant or ErrNotFound (ADR 0031).
+	GetAPIToken(ctx context.Context, tenantID, id string) (APIToken, error)
 	// GetAPITokenBySecretHash returns the API token with the hash or
 	// ErrNotFound (ADR 0031).
 	GetAPITokenBySecretHash(ctx context.Context, secretHash string) (APIToken, error)

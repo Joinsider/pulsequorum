@@ -4,9 +4,11 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"slices"
@@ -31,10 +33,11 @@ const (
 	streamPath = BaseURL + "/stream"
 	// streamRevalidate is how often the user behind a stream is checked again
 	// (disabled, deleted or without read access → closed).
-	streamRevalidate = time.Minute
-	streamPing       = 30 * time.Second
-	streamWrite      = 10 * time.Second
-	streamReadLimit  = 64 << 10
+	streamRevalidate   = time.Minute
+	streamPing         = 30 * time.Second
+	streamWrite        = 10 * time.Second
+	streamCloseTimeout = 5 * time.Second
+	streamReadLimit    = 64 << 10
 	// streamMaxMonitors bounds the monitor filter of one connection.
 	streamMaxMonitors = 1000
 )
@@ -105,11 +108,35 @@ func (h *Handlers) allowedOrigin(r *http.Request) bool {
 	return slices.Contains(h.cfg.CORSOrigins, strings.ToLower(origin)) || h.deps.PublicNodes.Contains(r.Context(), origin)
 }
 
-// revalidate checks that the tenant still exists and is not suspended, in
-// every auth mode (ADR 0027, 0029). With local users it also checks that the
-// user still exists, is enabled and may read. With OIDC there is no local
-// user: the roles come from the token and hold until it expires, when the
-// stream is closed.
+// hijackCaptureWriter captures the underlying net.Conn when websocket.Accept
+// hijacks the connection so close deadlines can be enforced even if the peer
+// stops reading during the close handshake.
+type hijackCaptureWriter struct {
+	http.ResponseWriter
+	conn net.Conn
+}
+
+func (w *hijackCaptureWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		w.conn = conn
+	}
+	return conn, rw, err
+}
+
+func (w *hijackCaptureWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func closeStreamConn(rawConn net.Conn, conn *websocket.Conn, code websocket.StatusCode, reason string) {
+	if rawConn != nil {
+		_ = rawConn.SetDeadline(time.Now().Add(streamCloseTimeout))
+	}
+	_ = conn.Close(code, reason)
+}
+
+// revalidate checks that the tenant still exists, is not suspended, and has not
+// been rebound to another organization. API tokens are checked against the
+// store in every auth mode; local sessions also verify family revocation and
+// user state.
 func (h *Handlers) revalidate(ctx context.Context, p auth.Principal) bool {
 	if h.deps.State == nil {
 		return true
@@ -118,8 +145,24 @@ func (h *Handlers) revalidate(ctx context.Context, p auth.Principal) bool {
 	if err != nil || t.Suspended || t.ID == store.SystemTenantID {
 		return false
 	}
+	if p.OrgID != "" && t.ZitadelOrgID != p.OrgID {
+		return false
+	}
+	if p.ViaToken {
+		tok, err := h.deps.State.GetAPIToken(ctx, p.TenantID, p.UserID)
+		if err != nil || !h.deps.Now().Before(time.UnixMilli(tok.ExpiresMs)) {
+			return false
+		}
+		return auth.Principal{TenantID: tok.TenantID, Roles: []auth.Role{auth.Role(tok.Role)}}.CanRead()
+	}
 	if h.deps.Local == nil {
 		return true
+	}
+	if p.SessionFamilyID != "" {
+		revoked, err := h.deps.State.IsSessionFamilyRevoked(ctx, p.SessionFamilyID)
+		if err != nil || revoked {
+			return false
+		}
 	}
 	u, err := h.deps.State.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil || u.Disabled {
@@ -130,75 +173,93 @@ func (h *Handlers) revalidate(ctx context.Context, p auth.Principal) bool {
 
 // serveStream upgrades to a WebSocket and forwards the tenant's events.
 func (h *Handlers) serveStream(w http.ResponseWriter, r *http.Request) {
-	conn, ticket, filter, ok := h.acceptStream(w, r)
+	rawConn, conn, sub, ticket, ok := h.acceptStream(w, r)
 	if !ok {
 		return
 	}
 	defer func() { _ = conn.CloseNow() }()
-
-	sub := h.deps.Stream.Subscribe(ticket.Principal.TenantID)
 	defer sub.Close()
-	sub.SetMonitors(filter)
 
 	// The request context is not cancelled by http.Server.Shutdown for
 	// hijacked connections; StreamClosing is.
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
-	readErr := readStreamFilters(ctx, conn, sub)
-	h.runStream(ctx, conn, sub, ticket, readErr)
+	readRes := readStreamFilters(ctx, conn, sub)
+	h.runStream(ctx, rawConn, conn, sub, ticket, readRes)
 }
 
-func (h *Handlers) acceptStream(w http.ResponseWriter, r *http.Request) (*websocket.Conn, auth.Ticket, []string, bool) {
+func (h *Handlers) acceptStream(w http.ResponseWriter, r *http.Request) (net.Conn, *websocket.Conn, *stream.Subscription, auth.Ticket, bool) {
 	if h.deps.Tickets == nil || h.deps.Stream == nil {
 		WriteProblem(w, http.StatusServiceUnavailable, problemTitleServiceUnavailable, "live stream is not available on this node")
-		return nil, auth.Ticket{}, nil, false
+		return nil, nil, nil, auth.Ticket{}, false
 	}
 	if !h.allowedOrigin(r) {
 		WriteProblem(w, http.StatusForbidden, "Forbidden", "origin is not allowed")
-		return nil, auth.Ticket{}, nil, false
+		return nil, nil, nil, auth.Ticket{}, false
 	}
 	ticket, err := h.deps.Tickets.Redeem(r.URL.Query().Get("ticket"))
 	if err != nil {
 		WriteProblem(w, http.StatusUnauthorized, "Unauthorized", err.Error())
-		return nil, auth.Ticket{}, nil, false
+		return nil, nil, nil, auth.Ticket{}, false
+	}
+	if !h.revalidate(r.Context(), ticket.Principal) {
+		WriteProblem(w, http.StatusForbidden, "Forbidden", "access revoked")
+		return nil, nil, nil, auth.Ticket{}, false
 	}
 	filter, err := parseMonitorIDs(r.URL.Query()["monitorId"])
 	if err != nil {
 		WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
-		return nil, auth.Ticket{}, nil, false
+		return nil, nil, nil, auth.Ticket{}, false
 	}
+	sub, err := h.deps.Stream.SubscribePrincipal(ticket.Principal.TenantID, ticket.Principal.UserID)
+	if err != nil {
+		if errors.Is(err, stream.ErrTooManySubscriptions) {
+			writeProblem(w, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests", Detail: err.Error(), RetryAfter: 5})
+			return nil, nil, nil, auth.Ticket{}, false
+		}
+		WriteProblem(w, http.StatusInternalServerError, "Internal Server Error", "")
+		return nil, nil, nil, auth.Ticket{}, false
+	}
+	sub.SetMonitors(filter)
 
+	hw := &hijackCaptureWriter{ResponseWriter: w}
 	// The server's read and write timeouts must not end a long-lived stream.
-	rc := http.NewResponseController(w)
+	rc := http.NewResponseController(hw)
 	_ = rc.SetReadDeadline(time.Time{})
 	_ = rc.SetWriteDeadline(time.Time{})
 	// The origin was checked above, exactly instead of by host pattern.
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	conn, err := websocket.Accept(hw, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
-		return nil, auth.Ticket{}, nil, false
+		sub.Close()
+		return nil, nil, nil, auth.Ticket{}, false
 	}
 	conn.SetReadLimit(streamReadLimit)
-	return conn, ticket, filter, true
+	return hw.conn, conn, sub, ticket, true
 }
 
-func readStreamFilters(ctx context.Context, conn *websocket.Conn, sub *stream.Subscription) <-chan error {
+type streamReadResult struct {
+	err           error
+	invalidFilter bool
+}
+
+func readStreamFilters(ctx context.Context, conn *websocket.Conn, sub *stream.Subscription) <-chan streamReadResult {
 	// Reader: filter updates; any read error ends the stream.
-	readErr := make(chan error, 1)
+	readRes := make(chan streamReadResult, 1)
 	go func() {
 		for {
 			_, data, err := conn.Read(ctx)
 			if err != nil {
-				readErr <- err
+				readRes <- streamReadResult{err: err}
 				return
 			}
 			if err := handleStreamFilterMessage(data, sub); err != nil {
-				readErr <- err
+				readRes <- streamReadResult{err: err, invalidFilter: true}
 				return
 			}
 		}
 	}()
-	return readErr
+	return readRes
 }
 
 func handleStreamFilterMessage(data []byte, sub *stream.Subscription) error {
@@ -214,7 +275,7 @@ func handleStreamFilterMessage(data []byte, sub *stream.Subscription) error {
 	return nil
 }
 
-func (h *Handlers) runStream(ctx context.Context, conn *websocket.Conn, sub *stream.Subscription, ticket auth.Ticket, readErr <-chan error) {
+func (h *Handlers) runStream(ctx context.Context, rawConn net.Conn, conn *websocket.Conn, sub *stream.Subscription, ticket auth.Ticket, readRes <-chan streamReadResult) {
 	sessionEnd, stopSession := sessionEndTimer(ticket.SessionEnd, h.deps.Now)
 	defer stopSession()
 
@@ -226,11 +287,11 @@ func (h *Handlers) runStream(ctx context.Context, conn *websocket.Conn, sub *str
 	for {
 		select {
 		case data, ok := <-sub.Events():
-			if !forwardStreamEvent(ctx, conn, sub, data, ok) {
+			if !forwardStreamEvent(ctx, rawConn, conn, sub, data, ok) {
 				return
 			}
-		case err := <-readErr:
-			closeOnStreamReadError(ctx, conn, err)
+		case res := <-readRes:
+			closeOnStreamReadError(ctx, rawConn, conn, res)
 			return
 		case <-ping.C:
 			if !pingStream(ctx, conn) {
@@ -238,14 +299,14 @@ func (h *Handlers) runStream(ctx context.Context, conn *websocket.Conn, sub *str
 			}
 		case <-revalidate.C:
 			if !h.revalidate(ctx, ticket.Principal) {
-				_ = conn.Close(closeForbidden, "access revoked")
+				closeStreamConn(rawConn, conn, closeForbidden, "access revoked")
 				return
 			}
 		case <-sessionEnd:
-			_ = conn.Close(closeSessionEnded, "session expired")
+			closeStreamConn(rawConn, conn, closeSessionEnded, "session expired")
 			return
 		case <-h.deps.StreamClosing:
-			_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+			closeStreamConn(rawConn, conn, websocket.StatusGoingAway, "server shutting down")
 			return
 		case <-ctx.Done():
 			return
@@ -261,10 +322,10 @@ func sessionEndTimer(sessionEnd time.Time, now func() time.Time) (<-chan time.Ti
 	return t.C, func() { t.Stop() }
 }
 
-func forwardStreamEvent(ctx context.Context, conn *websocket.Conn, sub *stream.Subscription, data []byte, ok bool) bool {
+func forwardStreamEvent(ctx context.Context, rawConn net.Conn, conn *websocket.Conn, sub *stream.Subscription, data []byte, ok bool) bool {
 	if !ok {
 		if sub.Overflowed() {
-			_ = conn.Close(closeTooSlow, "client too slow, reconnect")
+			closeStreamConn(rawConn, conn, closeTooSlow, "client too slow, reconnect")
 		}
 		return false
 	}
@@ -281,8 +342,10 @@ func pingStream(ctx context.Context, conn *websocket.Conn) bool {
 	return err == nil
 }
 
-func closeOnStreamReadError(ctx context.Context, conn *websocket.Conn, err error) {
-	if websocket.CloseStatus(err) == -1 && ctx.Err() == nil {
-		_ = conn.Close(websocket.StatusPolicyViolation, "invalid message")
+func closeOnStreamReadError(ctx context.Context, rawConn net.Conn, conn *websocket.Conn, res streamReadResult) {
+	if res.invalidFilter && ctx.Err() == nil {
+		closeStreamConn(rawConn, conn, websocket.StatusPolicyViolation, "invalid message")
+		return
 	}
+	_ = conn.CloseNow()
 }

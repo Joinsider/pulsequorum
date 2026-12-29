@@ -55,6 +55,11 @@ func (h *Handlers) BulkMonitors(ctx context.Context, req gen.BulkMonitorsRequest
 
 	var applied cluster.BatchResult
 	if len(ops) > 0 {
+		if extra := len(ops)/2 - 1; extra > 0 {
+			if err := h.checkWriteLimit(p, extra); err != nil {
+				return nil, err
+			}
+		}
 		res, err := h.apply(ctx, cluster.NewBatch(requestID(p.TenantID, req.Params.IdempotencyKey), p.TenantID, nil, ops))
 		if err != nil {
 			return nil, err

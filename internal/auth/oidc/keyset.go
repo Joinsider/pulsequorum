@@ -164,7 +164,7 @@ func (k *KeySet) Load(ctx context.Context) error {
 	if err := k.readCache(); err != nil {
 		k.opts.Log.Warn("oidc key cache not used", "file", k.opts.CacheFile, "err", err)
 	}
-	if err := k.fetch(ctx); err != nil {
+	if err := k.fetchWithForce(ctx, true); err != nil {
 		k.opts.Log.Warn("oidc key fetch failed", "issuer", k.opts.Issuer, "err", err)
 		if !k.Ready() {
 			return fmt.Errorf("%w: %w", ErrNoKeys, err)
@@ -190,7 +190,7 @@ func (k *KeySet) Run(ctx context.Context) {
 			return
 		case <-timer.C:
 		}
-		if err := k.fetch(ctx); err != nil && ctx.Err() == nil {
+		if err := k.fetchWithForce(ctx, true); err != nil && ctx.Err() == nil {
 			k.opts.Log.Warn("oidc key refresh failed, keeping the last keys", "issuer", k.opts.Issuer, "err", err)
 		}
 	}
@@ -277,30 +277,70 @@ func keyMatchesAlg(key jose.JSONWebKey, alg string) bool {
 // fetch loads discovery (once) and the JWKS. Concurrent callers wait for the
 // running fetch and then return without fetching again if it was recent.
 func (k *KeySet) fetch(ctx context.Context) error {
+	return k.fetchWithForce(ctx, false)
+}
+
+// fetchWithForce performs a key set fetch. When force is true (Load, Run), the
+// MinRefetch cooldown is bypassed and ctx controls the request. When force is
+// false (unknown kid on an incoming request), the fetch is detached from ctx so
+// an aborted request cannot suppress refreshing keys for everyone else.
+func (k *KeySet) fetchWithForce(ctx context.Context, force bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	select {
 	case k.fetching <- struct{}{}:
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-	defer func() { <-k.fetching }()
 
-	started := k.opts.Now()
+	if force {
+		defer func() { <-k.fetching }()
+		err := k.doFetch(ctx)
+		if ctx.Err() == nil {
+			k.mu.Lock()
+			k.lastTry = k.opts.Now()
+			k.mu.Unlock()
+		}
+		if err != nil && k.opts.OnFetchFailure != nil {
+			k.opts.OnFetchFailure()
+		}
+		return err
+	}
+
 	k.mu.Lock()
-	recent := !k.lastTry.IsZero() && started.Sub(k.lastTry) < k.opts.MinRefetch && k.loaded
+	recent := !k.lastTry.IsZero() && k.opts.Now().Sub(k.lastTry) < k.opts.MinRefetch && k.loaded
 	k.mu.Unlock()
 	if recent {
 		// Another caller fetched while we waited, or a refresh just ran.
+		<-k.fetching
 		return nil
 	}
-	k.mu.Lock()
-	k.lastTry = started
-	k.mu.Unlock()
 
-	err := k.doFetch(ctx)
-	if err != nil && k.opts.OnFetchFailure != nil {
-		k.opts.OnFetchFailure()
+	timeout := 2 * k.client.Timeout
+	if timeout <= 0 {
+		timeout = 2 * defaultHTTPTimout
 	}
-	return err
+	fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
+	done := make(chan error, 1)
+	go func() {
+		defer cancel()
+		defer func() { <-k.fetching }()
+		err := k.doFetch(fetchCtx)
+		k.mu.Lock()
+		k.lastTry = k.opts.Now()
+		k.mu.Unlock()
+		if err != nil && k.opts.OnFetchFailure != nil {
+			k.opts.OnFetchFailure()
+		}
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (k *KeySet) doFetch(ctx context.Context) error {

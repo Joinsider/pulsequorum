@@ -50,7 +50,13 @@ type Principal struct {
 	UserID   string
 	Username string
 	TenantID string
-	Roles    []Role
+	// OrgID is the identity provider organization bound to the tenant when
+	// authenticated via multi-tenant OIDC.
+	OrgID string
+	// SessionFamilyID identifies the refresh token family for local access
+	// tokens bound to a session.
+	SessionFamilyID string
+	Roles           []Role
 	// ExpiresAt is when the presented credentials expire; zero if unknown.
 	ExpiresAt time.Time
 	// ViaToken is set when the caller authenticated with an API token

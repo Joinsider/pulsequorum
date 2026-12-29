@@ -4,14 +4,17 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,7 +23,9 @@ import (
 	"github.com/joinsider/pulsequorum/internal/api/gen"
 	"github.com/joinsider/pulsequorum/internal/auth"
 	"github.com/joinsider/pulsequorum/internal/config"
+	"github.com/joinsider/pulsequorum/internal/store"
 	"github.com/joinsider/pulsequorum/internal/stream"
+	"github.com/joinsider/pulsequorum/internal/tenant"
 )
 
 // expiringAuth is headerAuth with a credential expiry.
@@ -305,4 +310,147 @@ func TestStreamClosesSlowClient(t *testing.T) {
 		t.Fatalf("close = %v (%v)", code, err)
 	}
 	waitSubscribers(t, e.hub, 0)
+}
+
+func TestStreamLimitReturns429WithRetryAfter(t *testing.T) {
+	t.Parallel()
+	e := newStreamEnv(t, time.Time{})
+	e.hub.MaxPerPrincipal = 1
+	conn := e.connect(viewer, "")
+	defer func() { _ = conn.CloseNow() }()
+	waitSubscribers(t, e.hub, 1)
+
+	tk := e.ticket(viewer)
+	_, res, err := e.dial("ticket="+tk, "")
+	if res == nil {
+		t.Fatalf("expected 429 response, err = %v", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("status = %d, want 429", res.StatusCode)
+	}
+	if ra := res.Header.Get("Retry-After"); ra != "5" {
+		t.Errorf("Retry-After = %q, want 5", ra)
+	}
+}
+
+func TestStreamRevalidateAPITokenAndOrgRebind(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t) // Local is nil (OIDC-like mode)
+	ctx := t.Context()
+
+	// Seed API token and verify revalidate allows it while valid, then rejects
+	// after revocation or expiry.
+	tokID := "tok_stream_1"
+	err := e.state.Update(ctx, func(tx store.StateTx) error {
+		return tx.InsertAPIToken(ctx, store.APIToken{
+			ID: tokID, TenantID: "default", Scope: auth.APITokenScopeTenant,
+			Name: "ci", Role: string(auth.RoleTenantViewer), SecretHash: auth.HashToken("uct_secret"),
+			CreatedMs: time.Now().UnixMilli(), ExpiresMs: time.Now().Add(time.Hour).UnixMilli(),
+			CreatedByKind: "user", CreatedByID: "u1", CreatedByName: "admin",
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &Handlers{deps: Deps{State: e.state, Now: time.Now}}
+	tokenPrincipal := auth.Principal{UserID: tokID, TenantID: "default", Roles: []auth.Role{auth.RoleTenantViewer}, ViaToken: true}
+	if !h.revalidate(ctx, tokenPrincipal) {
+		t.Fatal("valid API token rejected by revalidate")
+	}
+	if err := e.state.Update(ctx, func(tx store.StateTx) error { return tx.DeleteAPIToken(ctx, "default", tokID) }); err != nil {
+		t.Fatal(err)
+	}
+	if h.revalidate(ctx, tokenPrincipal) {
+		t.Fatal("revoked API token still accepted by revalidate in OIDC mode")
+	}
+
+	// Org rebind invalidates a multi-tenant OIDC stream principal.
+	err = e.state.Update(ctx, func(tx store.StateTx) error {
+		return tx.PutTenant(ctx, store.Tenant{
+			ID: "acme", Name: "Acme", ZitadelOrgID: "org-1", Plan: "default", Limits: []byte("{}"),
+			Source: tenant.SourceAdmin, CreatedMs: 1, UpdatedMs: 1,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	oidcPrincipal := auth.Principal{UserID: "sub-1", TenantID: "acme", OrgID: "org-1", Roles: []auth.Role{auth.RoleTenantViewer}}
+	if !h.revalidate(ctx, oidcPrincipal) {
+		t.Fatal("matching org rejected by revalidate")
+	}
+	err = e.state.Update(ctx, func(tx store.StateTx) error {
+		return tx.PutTenant(ctx, store.Tenant{
+			ID: "acme", Name: "Acme", ZitadelOrgID: "org-2", Plan: "default", Limits: []byte("{}"),
+			Source: tenant.SourceAdmin, CreatedMs: 1, UpdatedMs: 2,
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.revalidate(ctx, oidcPrincipal) {
+		t.Fatal("rebound org still accepted by revalidate")
+	}
+}
+
+type deadlineRecordingConn struct {
+	net.Conn
+	deadlineSet atomic.Bool
+}
+
+func (c *deadlineRecordingConn) SetDeadline(t time.Time) error {
+	if !t.IsZero() {
+		c.deadlineSet.Store(true)
+	}
+	return c.Conn.SetDeadline(t)
+}
+
+type recordingHijackWriter struct {
+	http.ResponseWriter
+	rec atomic.Pointer[deadlineRecordingConn]
+}
+
+func (w *recordingHijackWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
+	if err == nil {
+		rec := &deadlineRecordingConn{Conn: conn}
+		w.rec.Store(rec)
+		return rec, rw, nil
+	}
+	return conn, rw, err
+}
+
+func (w *recordingHijackWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func TestCloseStreamConnSetsDeadline(t *testing.T) {
+	t.Parallel()
+	closed := make(chan bool, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rw := &recordingHijackWriter{ResponseWriter: w}
+		conn, err := websocket.Accept(rw, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			t.Errorf("accept: %v", err)
+			closed <- false
+			return
+		}
+		defer func() { _ = conn.CloseNow() }()
+		rec := rw.rec.Load()
+		closeStreamConn(rec, conn, websocket.StatusGoingAway, "shutdown")
+		closed <- (rec != nil && rec.deadlineSet.Load())
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	client, res, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.CloseNow() }()
+	if !<-closed {
+		t.Fatal("closeStreamConn did not set a deadline on the hijacked connection")
+	}
 }

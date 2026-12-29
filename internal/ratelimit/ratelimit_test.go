@@ -331,3 +331,27 @@ func TestConcurrentAllow(t *testing.T) {
 		}
 	})
 }
+
+func TestAllowN(t *testing.T) {
+	clk := newFakeClock()
+	l := &Limiter{Rate: 2, Burst: 10, Limit: 10, Now: clk.Now}
+
+	if ok, ra := l.AllowN("k", 0); !ok || ra != 0 {
+		t.Fatalf("AllowN(0) = %v, %v", ok, ra)
+	}
+	if ok, ra := l.AllowN("k", 7); !ok || ra != 0 {
+		t.Fatalf("AllowN(7) = %v, %v", ok, ra)
+	}
+	if ok, ra := l.AllowN("k", 4); ok || ra < 500*time.Millisecond || ra > 500*time.Millisecond+tolerance {
+		t.Fatalf("AllowN(4) = %v, %v; want false, ~500ms", ok, ra)
+	}
+	clk.Advance(500 * time.Millisecond)
+	if ok, ra := l.AllowN("k", 4); !ok || ra != 0 {
+		t.Fatalf("AllowN(4) after refill = %v, %v", ok, ra)
+	}
+	// Requests larger than Burst are clamped to Burst instead of blocking forever.
+	clk.Advance(time.Minute)
+	if ok, ra := l.AllowN("k", 999); !ok || ra != 0 {
+		t.Fatalf("AllowN(999) clamped = %v, %v", ok, ra)
+	}
+}

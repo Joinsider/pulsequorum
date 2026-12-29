@@ -18,7 +18,10 @@ import (
 // Identity is what a profile derives from verified claims.
 type Identity struct {
 	TenantID string
-	Roles    []auth.Role
+	// OrgID is the identity provider organization bound to the tenant in
+	// multi-tenant mode; empty otherwise.
+	OrgID string
+	Roles []auth.Role
 }
 
 // Profile maps verified claims to tenant and roles (ADR 0027). Errors wrap
@@ -193,6 +196,8 @@ func (z Zitadel) Map(ctx context.Context, claims map[string]json.RawMessage) (Id
 	default:
 		t, err := z.Tenants.GetTenantByOrg(ctx, org)
 		switch {
+		case errors.Is(err, store.ErrNotFound) && z.PlatformOrgID != "" && org == z.PlatformOrgID:
+			return Identity{}, fmt.Errorf("%w: platform organization is not bound yet", auth.ErrAuthUnavailable)
 		case errors.Is(err, store.ErrNotFound) && z.Provisioner != nil && len(roles) > 0:
 			id, perr := z.Provisioner.Provision(ctx, org, orgName(claims))
 			if perr != nil {
@@ -215,7 +220,11 @@ func (z Zitadel) Map(ctx context.Context, claims map[string]json.RawMessage) (Id
 		return Identity{}, errNoRole
 	}
 	slices.Sort(roles)
-	return Identity{TenantID: tenantID, Roles: roles}, nil
+	orgID := ""
+	if z.Multi {
+		orgID = org
+	}
+	return Identity{TenantID: tenantID, OrgID: orgID, Roles: roles}, nil
 }
 
 // orgName returns the organization name claim, or "" if it is missing or

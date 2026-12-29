@@ -8,12 +8,23 @@
 package stream
 
 import (
+	"errors"
 	"sync"
 )
 
 // DefaultBuffer is the number of events a subscriber may lag behind before it
 // is dropped.
 const DefaultBuffer = 256
+
+// Default subscription limits protecting a node from unbounded live streams.
+const (
+	DefaultMaxPerPrincipal = 16
+	DefaultMaxPerTenant    = 64
+	DefaultMaxTotal        = 500
+)
+
+// ErrTooManySubscriptions is returned when a principal, tenant, or hub limit is reached.
+var ErrTooManySubscriptions = errors.New("too many open live streams")
 
 // Event is one message for the clients of a tenant. Data is the encoded JSON
 // message; it is shared between subscribers and must not be modified.
@@ -28,8 +39,16 @@ type Event struct {
 type Hub struct {
 	buffer int
 
-	mu   sync.Mutex
-	subs map[string]map[*Subscription]struct{} // tenant ID → subscriptions
+	// MaxPerPrincipal, MaxPerTenant, and MaxTotal cap concurrent subscriptions.
+	// Zero disables the respective limit.
+	MaxPerPrincipal int
+	MaxPerTenant    int
+	MaxTotal        int
+
+	mu          sync.Mutex
+	subs        map[string]map[*Subscription]struct{} // tenant ID → subscriptions
+	byPrincipal map[string]int                        // tenant\x00principal → count
+	total       int
 }
 
 // NewHub returns a hub whose subscriptions buffer up to buffer events
@@ -38,15 +57,23 @@ func NewHub(buffer int) *Hub {
 	if buffer <= 0 {
 		buffer = DefaultBuffer
 	}
-	return &Hub{buffer: buffer, subs: map[string]map[*Subscription]struct{}{}}
+	return &Hub{
+		buffer:          buffer,
+		MaxPerPrincipal: DefaultMaxPerPrincipal,
+		MaxPerTenant:    DefaultMaxPerTenant,
+		MaxTotal:        DefaultMaxTotal,
+		subs:            map[string]map[*Subscription]struct{}{},
+		byPrincipal:     map[string]int{},
+	}
 }
 
 // Subscription receives the events of one tenant.
 type Subscription struct {
-	hub      *Hub
-	tenantID string
-	ch       chan []byte
-	done     chan struct{}
+	hub          *Hub
+	tenantID     string
+	principalKey string
+	ch           chan []byte
+	done         chan struct{}
 
 	mu       sync.Mutex
 	monitors map[string]bool // nil = all monitors of the tenant
@@ -55,23 +82,59 @@ type Subscription struct {
 }
 
 // Subscribe opens a subscription for tenantID. The tenant must come from the
-// authenticated principal, never from the client. An empty tenant ID yields a
-// subscription that is already closed.
+// authenticated principal, never from the client. An empty tenant ID or a
+// reached limit yields a subscription that is already closed.
 func (h *Hub) Subscribe(tenantID string) *Subscription {
+	s, err := h.SubscribePrincipal(tenantID, "")
+	if err != nil {
+		closed := &Subscription{hub: h, tenantID: tenantID, ch: make(chan []byte, h.buffer), done: make(chan struct{})}
+		closed.closeLocked()
+		return closed
+	}
+	return s
+}
+
+// SubscribePrincipal opens a subscription for tenantID attributed to
+// principalID, enforcing the hub's total, per-tenant, and per-principal limits.
+func (h *Hub) SubscribePrincipal(tenantID, principalID string) (*Subscription, error) {
 	s := &Subscription{hub: h, tenantID: tenantID, ch: make(chan []byte, h.buffer), done: make(chan struct{})}
 	if tenantID == "" {
 		s.closeLocked()
-		return s
+		return s, nil
+	}
+	var pkey string
+	if principalID != "" {
+		pkey = tenantID + "\x00" + principalID
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.subs == nil {
+		h.subs = map[string]map[*Subscription]struct{}{}
+	}
+	if h.byPrincipal == nil {
+		h.byPrincipal = map[string]int{}
+	}
+	if h.MaxTotal > 0 && h.total >= h.MaxTotal {
+		return nil, ErrTooManySubscriptions
+	}
 	set := h.subs[tenantID]
+	if h.MaxPerTenant > 0 && len(set) >= h.MaxPerTenant {
+		return nil, ErrTooManySubscriptions
+	}
+	if pkey != "" && h.MaxPerPrincipal > 0 && h.byPrincipal[pkey] >= h.MaxPerPrincipal {
+		return nil, ErrTooManySubscriptions
+	}
 	if set == nil {
 		set = map[*Subscription]struct{}{}
 		h.subs[tenantID] = set
 	}
+	s.principalKey = pkey
 	set[s] = struct{}{}
-	return s
+	h.total++
+	if pkey != "" {
+		h.byPrincipal[pkey]++
+	}
+	return s, nil
 }
 
 // Publish delivers e to the subscriptions of e.TenantID. Events without a
@@ -108,9 +171,22 @@ func (h *Hub) remove(s *Subscription) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	set := h.subs[s.tenantID]
+	if _, ok := set[s]; !ok {
+		return
+	}
 	delete(set, s)
 	if len(set) == 0 {
 		delete(h.subs, s.tenantID)
+	}
+	if h.total > 0 {
+		h.total--
+	}
+	if s.principalKey != "" {
+		if n := h.byPrincipal[s.principalKey]; n <= 1 {
+			delete(h.byPrincipal, s.principalKey)
+		} else {
+			h.byPrincipal[s.principalKey] = n - 1
+		}
 	}
 }
 

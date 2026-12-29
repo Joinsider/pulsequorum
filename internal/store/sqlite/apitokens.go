@@ -11,6 +11,17 @@ import (
 	"github.com/joinsider/pulsequorum/internal/store/sqlite/statedb"
 )
 
+// GetAPIToken returns the API token of the tenant or ErrNotFound (ADR 0031).
+func (s *StateStore) GetAPIToken(ctx context.Context, tenantID, id string) (store.APIToken, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, err := s.q.GetAPIToken(ctx, statedb.GetAPITokenParams{TenantID: tenantID, ID: id})
+	if err != nil {
+		return store.APIToken{}, mapErr(err)
+	}
+	return apiTokenFromRow(r), nil
+}
+
 // GetAPITokenBySecretHash returns the API token with the secret hash or ErrNotFound (ADR 0031).
 func (s *StateStore) GetAPITokenBySecretHash(ctx context.Context, secretHash string) (store.APIToken, error) {
 	s.mu.RLock()

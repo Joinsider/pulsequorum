@@ -133,10 +133,12 @@ type Handlers struct {
 	testChannelLimiter *ratelimit.Limiter
 	testChannelSem     chan struct{}
 	// testMonitorLimiter, testMonitorSem, and testMonitorActive guard on-demand monitor tests.
-	testMonitorLimiter *ratelimit.Limiter
-	testMonitorSem     chan struct{}
-	testMonitorMu      sync.Mutex
-	testMonitorActive  map[string]int
+	testMonitorLimiter    *ratelimit.Limiter
+	testMonitorSem        chan struct{}
+	testMonitorMu         sync.Mutex
+	testMonitorActive     map[string]int
+	writePrincipalLimiter *ratelimit.Limiter
+	writeTenantLimiter    *ratelimit.Limiter
 }
 
 var _ gen.StrictServerInterface = (*Handlers)(nil)
@@ -209,13 +211,15 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		panic(err)
 	}
 	h := &Handlers{cfg: cfg, deps: deps, log: log, uptime: &uptime.Service{State: deps.State, Metrics: deps.Metrics},
-		statusPages:        &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
-		schemas:            &configsecret.Schemas{Registry: deps.Registry},
-		testChannelLimiter: &ratelimit.Limiter{Rate: 0.2, Burst: 5, Limit: 4096, Now: deps.Now},
-		testChannelSem:     make(chan struct{}, 8),
-		testMonitorLimiter: &ratelimit.Limiter{Rate: 1.0, Burst: 10, Limit: 4096, Now: deps.Now},
-		testMonitorSem:     make(chan struct{}, 8),
-		testMonitorActive:  make(map[string]int)}
+		statusPages:           &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
+		schemas:               &configsecret.Schemas{Registry: deps.Registry},
+		testChannelLimiter:    &ratelimit.Limiter{Rate: 0.2, Burst: 5, Limit: 4096, Now: deps.Now},
+		testChannelSem:        make(chan struct{}, 8),
+		testMonitorLimiter:    &ratelimit.Limiter{Rate: 1.0, Burst: 10, Limit: 4096, Now: deps.Now},
+		testMonitorSem:        make(chan struct{}, 8),
+		testMonitorActive:     make(map[string]int),
+		writePrincipalLimiter: &ratelimit.Limiter{Rate: 15, Burst: 300, Limit: 20_000, Now: deps.Now},
+		writeTenantLimiter:    &ratelimit.Limiter{Rate: 30, Burst: 500, Limit: 20_000, Now: deps.Now}}
 	writeRequestErr := func(w http.ResponseWriter, _ *http.Request, err error) {
 		var mbe *http.MaxBytesError
 		if errors.As(err, &mbe) {
@@ -224,7 +228,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		}
 		WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
 	}
-	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
+	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{h.rateLimitWrites, backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: writeRequestErr,
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			if st, ok := w.(*statusTrackingWriter); ok && st.wroteHeader {

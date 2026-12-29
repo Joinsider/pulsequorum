@@ -786,13 +786,15 @@ func (l *Local) Authenticate(r *http.Request) (Principal, error) {
 	if err := l.checkTenant(r.Context(), u.TenantID); err != nil {
 		return Principal{}, err
 	}
+	var sessionFamilyID string
 	if familyID, _, hasFamily := strings.Cut(c.ID, ":"); hasFamily && familyID != "" {
 		revoked, err := l.opts.State.IsSessionFamilyRevoked(r.Context(), familyID)
 		if err != nil || revoked {
 			return Principal{}, ErrUnauthenticated
 		}
+		sessionFamilyID = familyID
 	}
-	return Principal{UserID: u.ID, Username: u.Username, TenantID: u.TenantID, Roles: []Role{Role(u.Role)},
+	return Principal{UserID: u.ID, Username: u.Username, TenantID: u.TenantID, SessionFamilyID: sessionFamilyID, Roles: []Role{Role(u.Role)},
 		ExpiresAt: time.Unix(c.ExpiresAt, 0)}, nil
 }
 

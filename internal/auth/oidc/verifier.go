@@ -159,7 +159,7 @@ func (a *Authenticator) Authenticate(r *http.Request) (auth.Principal, error) {
 		return a.deny(c.Subject, err)
 	}
 	return auth.Principal{
-		UserID: c.Subject, Username: c.Subject, TenantID: id.TenantID, Roles: id.Roles,
+		UserID: c.Subject, Username: c.Subject, TenantID: id.TenantID, OrgID: id.OrgID, Roles: id.Roles,
 		ExpiresAt: time.Unix(c.ExpiresAt, 0),
 	}, nil
 }

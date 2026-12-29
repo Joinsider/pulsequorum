@@ -320,6 +320,42 @@ func TestZitadelProvisioning(t *testing.T) {
 			if id.TenantID != tt.wantTen || !slices.Equal(id.Roles, tt.want) {
 				t.Fatalf("identity = %+v, want %s %v", id, tt.wantTen, tt.want)
 			}
+			wantOrg := ""
+			if !tt.single {
+				wantOrg, _ = tt.claims[claimResourceOwner].(string)
+			}
+			if id.OrgID != wantOrg {
+				t.Fatalf("id.OrgID = %q, want %q", id.OrgID, wantOrg)
+			}
 		})
+	}
+}
+
+func TestZitadelPlatformOrgNotBoundIsUnavailableAndNeverProvisions(t *testing.T) {
+	prov := &fakeProvisioner{tenantID: "wrong-tenant"}
+	z := Zitadel{
+		ProjectID:     "proj-1",
+		PlatformOrgID: "org-platform",
+		Multi:         true,
+		Tenants:       fakeTenants{},
+		Provisioner:   prov,
+	}
+	claims := zitadelClaims("org-platform", map[string][]string{"platform-admin": {"org-platform"}})
+	_, err := z.Map(context.Background(), rawClaims(t, claims))
+	if !errors.Is(err, auth.ErrAuthUnavailable) {
+		t.Fatalf("err = %v, want ErrAuthUnavailable", err)
+	}
+	if len(prov.calls) != 0 {
+		t.Fatalf("provisioner called for unbound platform org: %v", prov.calls)
+	}
+
+	// Single-tenancy mode leaves OrgID empty so unbound default tenants still work.
+	zs := Zitadel{ProjectID: "proj-1", PlatformOrgID: "org-platform", Multi: false, DefaultTenantID: "default"}
+	id, err := zs.Map(context.Background(), rawClaims(t, claims))
+	if err != nil {
+		t.Fatalf("single-tenancy map: %v", err)
+	}
+	if id.OrgID != "" {
+		t.Fatalf("single-tenancy id.OrgID = %q, want empty", id.OrgID)
 	}
 }

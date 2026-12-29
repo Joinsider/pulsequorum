@@ -61,12 +61,22 @@ func New(rate float64, burst int) *Limiter {
 // when ok is false and is rounded up, so waiting for it is sufficient. When ok
 // is true the duration is 0.
 func (l *Limiter) Allow(key string) (ok bool, retryAfter time.Duration) {
+	return l.AllowN(key, 1)
+}
+
+// AllowN takes n tokens for key (clamped to Burst if n > Burst). A non-positive
+// n always succeeds without touching the bucket.
+func (l *Limiter) AllowN(key string, n int) (ok bool, retryAfter time.Duration) {
+	if n <= 0 {
+		return true, 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
 	now := l.now()
 	rate := l.rate()
 	burst := float64(l.burst())
+	cost := min(float64(n), burst)
 
 	if l.buckets == nil {
 		l.buckets = make(map[string]*bucket)
@@ -86,11 +96,11 @@ func (l *Limiter) Allow(key string) (ok bool, retryAfter time.Duration) {
 		l.buckets[key] = b
 	}
 
-	if b.tokens >= 1 {
-		b.tokens--
+	if b.tokens >= cost {
+		b.tokens -= cost
 		return true, 0
 	}
-	return false, retryAfterFor(b.tokens, rate)
+	return false, retryAfterForCost(b.tokens, cost, rate)
 }
 
 // now returns the current time from Now, or time.Now if Now is nil.
@@ -166,14 +176,13 @@ func (l *Limiter) evict(now time.Time, rate, burst float64) {
 	}
 }
 
-// retryAfterFor returns the time until the bucket holds one whole token, given
-// its current token count and a positive rate. It is rounded up to the next
-// nanosecond and is never 0.
-func retryAfterFor(tokens, rate float64) time.Duration {
+// retryAfterForCost returns the time until the bucket holds cost tokens,
+// rounded up to the next nanosecond and never 0.
+func retryAfterForCost(tokens, cost, rate float64) time.Duration {
 	if rate <= 0 {
 		return time.Duration(math.MaxInt64)
 	}
-	ns := math.Ceil((1 - tokens) / rate * float64(time.Second))
+	ns := math.Ceil((cost - tokens) / rate * float64(time.Second))
 	if ns >= float64(math.MaxInt64) {
 		return time.Duration(math.MaxInt64)
 	}
