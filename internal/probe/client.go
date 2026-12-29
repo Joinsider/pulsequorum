@@ -820,7 +820,7 @@ func (c *Client) sendUploadBatch(ctx context.Context, stream pb.ProbeService_Upl
 		return false
 	}
 	if end > 0 {
-		*sentUpTo = hbs[end-1].Seq
+		*sentUpTo = hbs[end-1].Seq //nolint:gosec // G602: end is at most len(hbs)
 	}
 	return true
 }

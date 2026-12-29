@@ -5,6 +5,7 @@ package probegw
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -244,7 +245,9 @@ func TestRunSubscribeLoopDebounceMaxWait(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Logf("stopped with: %v", err)
+	}
 	if stream.count() == 0 {
 		t.Fatal("expected runSubscribeLoop to flush after hitting maxWait")
 	}

@@ -97,7 +97,7 @@ func formatDownMessage(err error) string {
 	if err == nil {
 		return ""
 	}
-	switch e := err.(type) {
+	switch e := err.(type) { //nolint:errorlint // wrapped errors are unwrapped step by step below
 	case *url.Error:
 		if e.Err != nil {
 			return formatDownMessage(e.Err)

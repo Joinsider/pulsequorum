@@ -24,6 +24,7 @@ import (
 
 const joinTokensTimeout = time.Minute
 
+//nolint:gosec // G101: help text, not a credential
 const joinTokensUsage = `usage: pulsequorum admin join-tokens <action>
 
 actions:

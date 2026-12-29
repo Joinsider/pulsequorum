@@ -276,7 +276,7 @@ func TestFetchSingleFlightAndRecentSkip(t *testing.T) {
 		open := make(chan struct{})
 		close(open)
 		gate.Store(&open)
-		client := clientWith(h.idp.Client(), rewriteTransport{respond: func(req *http.Request) (*http.Response, error, bool) {
+		client := clientWith(h.idp.Client(), rewriteTransport{respond: func(_ *http.Request) (*http.Response, error, bool) {
 			select {
 			case entered <- struct{}{}:
 			default:

@@ -13,7 +13,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
-const placeholderSecret = "s3cret-value" //nolint:gosec // G101: test fixture, not a credential
+const placeholderSecret = "s3cret-value"
 
 func templateSecretBody(url string, secrets map[string]string) map[string]any {
 	b := webhookBody("hook", url, nil)

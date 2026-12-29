@@ -76,7 +76,7 @@ type slowTenantSender struct {
 	sent        []string
 }
 
-func (s *slowTenantSender) Send(ctx context.Context, t Target, p cluster.AlertPayload) error {
+func (s *slowTenantSender) Send(ctx context.Context, _ Target, p cluster.AlertPayload) error {
 	if p.TenantID == s.blockTenant {
 		select {
 		case <-s.release:
@@ -88,18 +88,6 @@ func (s *slowTenantSender) Send(ctx context.Context, t Target, p cluster.AlertPa
 	s.sent = append(s.sent, p.TenantID)
 	s.mu.Unlock()
 	return nil
-}
-
-func (s *slowTenantSender) count(tenant string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, x := range s.sent {
-		if x == tenant {
-			n++
-		}
-	}
-	return n
 }
 
 func TestSlowChannelDoesNotBlockOtherTenants(t *testing.T) {
@@ -193,20 +181,20 @@ func TestBlockedChannelDoesNotStarveOtherTenants(t *testing.T) {
 
 type staleDueState struct {
 	store.State
-	onCall func(call int, real []store.AlertDelivery) []store.AlertDelivery
+	onCall func(call int, due []store.AlertDelivery) []store.AlertDelivery
 	calls  atomic.Int32
 }
 
 func (s *staleDueState) DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]store.AlertDelivery, error) {
-	real, err := s.State.DueAlertsFair(ctx, nowMs, perChannel, limit)
+	due, err := s.State.DueAlertsFair(ctx, nowMs, perChannel, limit)
 	if err != nil {
 		return nil, err
 	}
 	n := int(s.calls.Add(1))
 	if s.onCall != nil {
-		return s.onCall(n, real), nil
+		return s.onCall(n, due), nil
 	}
-	return real, nil
+	return due, nil
 }
 
 type hookDeliverer struct {
@@ -231,17 +219,17 @@ func TestDispatcherDoesNotRedeliverStaleDueSnapshot(t *testing.T) {
 
 	state := &staleDueState{
 		State: f.state,
-		onCall: func(call int, real []store.AlertDelivery) []store.AlertDelivery {
+		onCall: func(call int, due []store.AlertDelivery) []store.AlertDelivery {
 			if call == 1 {
-				snapshot = append([]store.AlertDelivery(nil), real...)
-				return real
+				snapshot = append([]store.AlertDelivery(nil), due...)
+				return due
 			}
 			if call == 2 {
 				secondInQuery <- struct{}{}
 				<-releaseSecondQuery
 				return snapshot // stale pre-ack snapshot
 			}
-			return real
+			return due
 		},
 	}
 

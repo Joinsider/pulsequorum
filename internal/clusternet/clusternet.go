@@ -37,8 +37,8 @@ const (
 	maxAnonymousConns       = 32
 	maxAnonymousConnsPerIP  = 4
 	maxAnonymousConnAge     = 30 * time.Second
-	acceptBackoffMin        = 5 * time.Millisecond
-	acceptBackoffMax        = time.Second
+	minAcceptBackoff        = 5 * time.Millisecond
+	maxAcceptBackoff        = time.Second
 	dispatchEnqueueTimeout  = 5 * time.Second
 )
 
@@ -107,9 +107,9 @@ func (m *Mux) Serve() error {
 				return fmt.Errorf("accept on cluster port: %w", err)
 			}
 			if backoff == 0 {
-				backoff = acceptBackoffMin
+				backoff = minAcceptBackoff
 			} else {
-				backoff = min(backoff*2, acceptBackoffMax)
+				backoff = min(backoff*2, maxAcceptBackoff)
 			}
 			m.log.Warn("cluster port accept failed, retrying", "err", err, "retry_in", backoff)
 			select {

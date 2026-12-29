@@ -182,7 +182,9 @@ func TestProbeLeavesRemovedVoter(t *testing.T) {
 		}
 	}
 	cancel()
-	<-done
+	if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
+		t.Logf("stopped with: %v", err)
+	}
 	if n := removed.SubscribeCount(); n != 1 {
 		t.Errorf("sessions with the removed voter = %d, want only the first", n)
 	}
