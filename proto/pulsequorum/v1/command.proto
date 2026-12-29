@@ -86,6 +86,7 @@ message Command {
     DeleteStatusPage delete_status_page = 56;
     // Security audit hardening (ADR 0049, command level 17).
     RotateSecretKeys rotate_secret_keys = 57;
+    ReencryptSecrets reencrypt_secrets = 58;
   }
 }
 
@@ -678,4 +679,21 @@ message RotateSecretKeys {
     int64 retired_ms = 4;
   }
   repeated Entry keys = 1;
+}
+
+// ReencryptSecrets replaces encrypted values of one object by the same values
+// under a newer data key (ADR 0049, command level 17). The tenant is that of
+// the command.
+message ReencryptSecrets {
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_MONITOR = 1;
+    KIND_CHANNEL = 2;
+    KIND_SIGNING_KEY = 3;
+  }
+  Kind kind = 1;
+  string id = 2;
+  // Stored ciphertext to new ciphertext. The command is rejected if the object
+  // no longer holds one of them.
+  map<string, string> values = 3;
 }

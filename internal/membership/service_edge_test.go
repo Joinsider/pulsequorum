@@ -426,7 +426,11 @@ func TestServiceJoinVoterEnrollment(t *testing.T) {
 	e := newServiceEnv(t)
 	raft := &fakeRaft{leaderAddr: "x"}
 	svc := fakeLeaderService(t, e, raft)
-	svc.KEKFingerprint = "fp-1"
+	keys, err := e.state.ListSecretKeys(e.ctx)
+	if err != nil || len(keys) == 0 {
+		t.Fatalf("data keys = %v, %v", keys, err)
+	}
+	svc.KEKFingerprint = keys[0].KEKFingerprint
 	tokID, tokSecret := tokenFor(t, e, pki.RoleVoter)
 	id := uuid.NewString()
 	req := &pb.JoinRequest{TokenId: tokID, TokenSecret: tokSecret, CsrDer: joinCSR(t),
@@ -439,7 +443,7 @@ func TestServiceJoinVoterEnrollment(t *testing.T) {
 	if resp.GetClusterId() == "" || len(resp.GetCertificateChainDer()) != 2 || len(resp.GetCaBundleDer()) == 0 {
 		t.Fatalf("response lacks certificate material: %+v", resp)
 	}
-	if resp.GetKekFingerprint() != "fp-1" {
+	if resp.GetKekFingerprint() != svc.KEKFingerprint {
 		t.Errorf("KEK fingerprint = %q", resp.GetKekFingerprint())
 	}
 	if len(resp.GetKek()) != 0 {

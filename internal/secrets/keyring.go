@@ -52,7 +52,7 @@ func NewKeyring(kek *KEK, load KeyLoader) *Keyring {
 }
 
 // Reload reads all data keys and unwraps them. It fails with ErrKEKMismatch
-// if any key is wrapped with another master key.
+// if any key is wrapped with a master key this node does not have.
 func (r *Keyring) Reload(ctx context.Context) error {
 	stored, err := r.load(ctx)
 	if err != nil {
@@ -61,11 +61,10 @@ func (r *Keyring) Reload(ctx context.Context) error {
 	keys := make(map[string]cipher.AEAD, len(stored))
 	active := ""
 	for _, k := range stored {
-		if k.KEKFingerprint != r.kek.Fingerprint {
-			return fmt.Errorf("%w: data key %s is wrapped with master key %s, this node has %s",
-				ErrKEKMismatch, k.KeyID, k.KEKFingerprint, r.kek.Fingerprint)
+		dek, err := r.kek.UnwrapStored(k)
+		if errors.Is(err, ErrKEKMismatch) {
+			return err
 		}
-		dek, err := r.kek.Unwrap(k.KeyID, k.WrappedDEK)
 		if err != nil {
 			return fmt.Errorf("%w: %w", ErrKEKMismatch, err)
 		}
@@ -159,6 +158,26 @@ func (r *Keyring) Decrypt(ctx context.Context, ciphertext, aad string) ([]byte, 
 		return nil, fmt.Errorf("%w: %w", ErrDecrypt, err)
 	}
 	return plain, nil
+}
+
+// RefreshInterval is how often every node reloads the data keys. It bounds how
+// long a joined voter has no active data key, and how long a node encrypts with
+// the previous key after a rotation.
+const RefreshInterval = 10 * time.Second
+
+// Renew encrypts a value again with the active key. It returns false if the
+// value already uses it.
+func (r *Keyring) Renew(ctx context.Context, ciphertext, aad string) (string, bool, error) {
+	if id, ok := KeyID(ciphertext); ok && id == r.ActiveKeyID() {
+		return ciphertext, false, nil
+	}
+	plain, err := r.Decrypt(ctx, ciphertext, aad)
+	if err != nil {
+		return "", false, err
+	}
+	defer clear(plain)
+	out, err := r.Encrypt(plain, aad)
+	return out, err == nil, err
 }
 
 // KeyID returns the key a value is encrypted with, so a rotation job can find

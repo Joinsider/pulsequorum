@@ -20,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/joinsider/pulsequorum/internal/probepolicy"
+	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
 	"github.com/joinsider/pulsequorum/internal/tenant"
 )
@@ -181,6 +182,10 @@ type Config struct {
 	// MasterKey (base64) or MasterKeyFile provide the KEK (ADR 0011). Never log them.
 	MasterKey     string
 	MasterKeyFile string
+	// MasterKeyPrevious or MasterKeyPreviousFile provide the master key that is
+	// being replaced (ADR 0049). Never log them.
+	MasterKeyPrevious     string
+	MasterKeyPreviousFile string
 	// ICMPMode is auto, privileged, unprivileged or off (FA-CHK-31).
 	ICMPMode string
 	// SSRFProtection is auto, on or off (FA-SEC-SSRF); auto enables it in
@@ -416,6 +421,11 @@ func loadSecurity(get func(string, string) string, getenv func(string) string, c
 	cfg.MasterKeyFile = get("MASTER_KEY_FILE", "")
 	if cfg.MasterKey != "" && cfg.MasterKeyFile != "" {
 		errs = append(errs, errors.New("MASTER_KEY and MASTER_KEY_FILE: set only one"))
+	}
+	cfg.MasterKeyPrevious = getenv("MASTER_KEY_PREVIOUS")
+	cfg.MasterKeyPreviousFile = get("MASTER_KEY_PREVIOUS_FILE", "")
+	if cfg.MasterKeyPrevious != "" && cfg.MasterKeyPreviousFile != "" {
+		errs = append(errs, errors.New("MASTER_KEY_PREVIOUS and MASTER_KEY_PREVIOUS_FILE: set only one"))
 	}
 
 	cfg.ICMPMode = get("ICMP_MODE", "auto")
@@ -1165,4 +1175,12 @@ func parseRoleMap(raw string) (map[string]string, error) {
 		m[idp] = role
 	}
 	return m, nil
+}
+
+// MasterKeys returns the configured master keys for secrets.LoadKEKs.
+func (c Config) MasterKeys() secrets.MasterKeys {
+	return secrets.MasterKeys{
+		Key: c.MasterKey, KeyFile: c.MasterKeyFile,
+		Previous: c.MasterKeyPrevious, PreviousFile: c.MasterKeyPreviousFile,
+	}
 }

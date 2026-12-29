@@ -166,6 +166,9 @@ message GetStatusResponse {
   string cert_issuer_fingerprint = 24;
   repeated string trust_bundle_fingerprints = 25;
   string cert_serial = 26;
+  // Fingerprints of the master keys the node has loaded, the one in use first
+  // (ADR 0049). Empty from older nodes.
+  repeated string kek_fingerprints = 27;
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -291,4 +294,7 @@ message NodeCertificateInfo {
   string issuer_fingerprint = 5;
   // The node trusts the CA that is being introduced or active.
   bool trusts_new_ca = 6;
+  // Fingerprints of the master keys a voter has loaded, the one in use first
+  // (ADR 0049). Empty for probes, unreachable and older voters.
+  repeated string kek_fingerprints = 7;
 }

@@ -49,7 +49,7 @@ func TestSecretKeyBootstrapAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := RotateSecretKey(ctx, n, kek, "manual-rotation"); err != nil {
+	if err := RotateSecretKey(ctx, n, st, kek, "manual-rotation"); err != nil {
 		t.Fatal(err)
 	}
 	if err := ring.Reload(ctx); err != nil {

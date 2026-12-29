@@ -29,6 +29,10 @@ func headerAAD(channelID, name string) string {
 	return "notification_channels/" + channelID + "/header/" + name
 }
 
+func templateSecretAAD(channelID, name string) string {
+	return "notification_channels/" + channelID + "/template-secret/" + name
+}
+
 // EncryptURL encrypts a channel URL for the channel ID.
 func EncryptURL(kr Keyring, channelID, plainURL string) (string, error) {
 	enc, err := kr.Encrypt([]byte(plainURL), urlAAD(channelID))
@@ -119,4 +123,35 @@ func DecryptTarget(ctx context.Context, kr Keyring, ch store.NotificationChannel
 		}
 	}
 	return t, nil
+}
+
+// RenewChannel encrypts the secrets of a channel again with the active data key
+// (ADR 0049). It maps the stored ciphertexts to the new ones and leaves out
+// values that already use the key.
+func RenewChannel(ctx context.Context, kr *secrets.Keyring, ch store.NotificationChannel) (map[string]string, error) {
+	out := map[string]string{}
+	renew := func(enc, aad string) error {
+		n, changed, err := kr.Renew(ctx, enc, aad)
+		if err != nil {
+			return fmt.Errorf("channel %s: %w", ch.ID, err)
+		}
+		if changed {
+			out[enc] = n
+		}
+		return nil
+	}
+	if err := renew(ch.URLEnc, urlAAD(ch.ID)); err != nil {
+		return nil, err
+	}
+	for name, enc := range ch.WebhookHeaders {
+		if err := renew(enc, headerAAD(ch.ID, name)); err != nil {
+			return nil, err
+		}
+	}
+	for name, enc := range ch.WebhookTemplateSecrets {
+		if err := renew(enc, templateSecretAAD(ch.ID, name)); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

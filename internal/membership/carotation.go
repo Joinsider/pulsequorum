@@ -503,6 +503,7 @@ func voterInfo(v voterState, r caRotation) (*pb.NodeCertificateInfo, string) {
 	}
 	info.Reachable = true
 	info.IssuerFingerprint = v.status.GetCertIssuerFingerprint()
+	info.KekFingerprints = v.status.GetKekFingerprints()
 	info.TrustsNewCa = slices.Contains(v.status.GetTrustBundleFingerprints(), r.target())
 	return info, followBlocker("voter "+v.member.ID, info, r)
 }

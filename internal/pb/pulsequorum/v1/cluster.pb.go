@@ -649,8 +649,11 @@ type GetStatusResponse struct {
 	CertIssuerFingerprint   string   `protobuf:"bytes,24,opt,name=cert_issuer_fingerprint,json=certIssuerFingerprint,proto3" json:"cert_issuer_fingerprint,omitempty"`
 	TrustBundleFingerprints []string `protobuf:"bytes,25,rep,name=trust_bundle_fingerprints,json=trustBundleFingerprints,proto3" json:"trust_bundle_fingerprints,omitempty"`
 	CertSerial              string   `protobuf:"bytes,26,opt,name=cert_serial,json=certSerial,proto3" json:"cert_serial,omitempty"`
-	unknownFields           protoimpl.UnknownFields
-	sizeCache               protoimpl.SizeCache
+	// Fingerprints of the master keys the node has loaded, the one in use first
+	// (ADR 0049). Empty from older nodes.
+	KekFingerprints []string `protobuf:"bytes,27,rep,name=kek_fingerprints,json=kekFingerprints,proto3" json:"kek_fingerprints,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *GetStatusResponse) Reset() {
@@ -863,6 +866,13 @@ func (x *GetStatusResponse) GetCertSerial() string {
 		return x.CertSerial
 	}
 	return ""
+}
+
+func (x *GetStatusResponse) GetKekFingerprints() []string {
+	if x != nil {
+		return x.KekFingerprints
+	}
+	return nil
 }
 
 // ProbeSession describes an active probe connection on a voter (ADR 0034).
@@ -1584,9 +1594,12 @@ type NodeCertificateInfo struct {
 	// CA of the node's certificate; empty if unknown.
 	IssuerFingerprint string `protobuf:"bytes,5,opt,name=issuer_fingerprint,json=issuerFingerprint,proto3" json:"issuer_fingerprint,omitempty"`
 	// The node trusts the CA that is being introduced or active.
-	TrustsNewCa   bool `protobuf:"varint,6,opt,name=trusts_new_ca,json=trustsNewCa,proto3" json:"trusts_new_ca,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	TrustsNewCa bool `protobuf:"varint,6,opt,name=trusts_new_ca,json=trustsNewCa,proto3" json:"trusts_new_ca,omitempty"`
+	// Fingerprints of the master keys a voter has loaded, the one in use first
+	// (ADR 0049). Empty for probes, unreachable and older voters.
+	KekFingerprints []string `protobuf:"bytes,7,rep,name=kek_fingerprints,json=kekFingerprints,proto3" json:"kek_fingerprints,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *NodeCertificateInfo) Reset() {
@@ -1661,6 +1674,13 @@ func (x *NodeCertificateInfo) GetTrustsNewCa() bool {
 	return false
 }
 
+func (x *NodeCertificateInfo) GetKekFingerprints() []string {
+	if x != nil {
+		return x.KekFingerprints
+	}
+	return nil
+}
+
 var File_pulsequorum_v1_cluster_proto protoreflect.FileDescriptor
 
 const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
@@ -1697,7 +1717,7 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\n" +
 	"error_code\x18\x04 \x01(\tR\terrorCode\x12#\n" +
 	"\rerror_message\x18\x05 \x01(\tR\ferrorMessage\"\x12\n" +
-	"\x10GetStatusRequest\"\xf3\b\n" +
+	"\x10GetStatusRequest\"\x9e\t\n" +
 	"\x11GetStatusResponse\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -1727,7 +1747,8 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\x17cert_issuer_fingerprint\x18\x18 \x01(\tR\x15certIssuerFingerprint\x12:\n" +
 	"\x19trust_bundle_fingerprints\x18\x19 \x03(\tR\x17trustBundleFingerprints\x12\x1f\n" +
 	"\vcert_serial\x18\x1a \x01(\tR\n" +
-	"certSerialB\x12\n" +
+	"certSerial\x12)\n" +
+	"\x10kek_fingerprints\x18\x1b \x03(\tR\x0fkekFingerprintsB\x12\n" +
 	"\x10_ssrf_protection\"\xf1\x01\n" +
 	"\fProbeSession\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12,\n" +
@@ -1801,14 +1822,15 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"notAfterMs\x12\x1d\n" +
 	"\n" +
 	"created_ms\x18\x04 \x01(\x03R\tcreatedMs\x129\n" +
-	"\talgorithm\x18\x05 \x01(\x0e2\x1b.pulsequorum.v1.CAAlgorithmR\talgorithm\"\xc7\x01\n" +
+	"\talgorithm\x18\x05 \x01(\x0e2\x1b.pulsequorum.v1.CAAlgorithmR\talgorithm\"\xf2\x01\n" +
 	"\x13NodeCertificateInfo\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x12\n" +
 	"\x04role\x18\x03 \x01(\tR\x04role\x12\x1c\n" +
 	"\treachable\x18\x04 \x01(\bR\treachable\x12-\n" +
 	"\x12issuer_fingerprint\x18\x05 \x01(\tR\x11issuerFingerprint\x12\"\n" +
-	"\rtrusts_new_ca\x18\x06 \x01(\bR\vtrustsNewCa2\xd6\x04\n" +
+	"\rtrusts_new_ca\x18\x06 \x01(\bR\vtrustsNewCa\x12)\n" +
+	"\x10kek_fingerprints\x18\a \x03(\tR\x0fkekFingerprints2\xd6\x04\n" +
 	"\x0eClusterService\x12A\n" +
 	"\x04Join\x12\x1b.pulsequorum.v1.JoinRequest\x1a\x1c.pulsequorum.v1.JoinResponse\x12e\n" +
 	"\x10RenewCertificate\x12'.pulsequorum.v1.RenewCertificateRequest\x1a(.pulsequorum.v1.RenewCertificateResponse\x12D\n" +

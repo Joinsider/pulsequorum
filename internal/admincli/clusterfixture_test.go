@@ -166,6 +166,11 @@ type fakeCluster struct {
 	rotateResp *pb.RotateCAResponse
 	rotateErr  error
 
+	// onApply, onStatus and onRotate, if set, answer instead of the fields above.
+	onApply  func(*pb.Command) *pb.ApplyResponse
+	onStatus func() *pb.GetStatusResponse
+	onRotate func() *pb.RotateCAResponse
+
 	mu       sync.Mutex
 	applied  []*pb.Command
 	start    *pb.RestoreBackupStart
@@ -178,6 +183,9 @@ func (f *fakeCluster) RotateCA(_ context.Context, req *pb.RotateCARequest) (*pb.
 	f.mu.Lock()
 	f.rotates = append(f.rotates, req)
 	f.mu.Unlock()
+	if f.onRotate != nil {
+		return f.onRotate(), nil
+	}
 	if f.rotateErr != nil {
 		return nil, f.rotateErr
 	}
@@ -195,6 +203,9 @@ func (f *fakeCluster) rotateRequests() []*pb.RotateCARequest {
 }
 
 func (f *fakeCluster) GetStatus(context.Context, *pb.GetStatusRequest) (*pb.GetStatusResponse, error) {
+	if f.onStatus != nil {
+		return f.onStatus(), nil
+	}
 	if f.statusErr != nil {
 		return nil, f.statusErr
 	}
@@ -212,6 +223,9 @@ func (f *fakeCluster) Apply(_ context.Context, req *pb.ApplyRequest) (*pb.ApplyR
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.applied = append(f.applied, req.GetCommand())
+	if f.onApply != nil {
+		return f.onApply(req.GetCommand()), nil
+	}
 	return &pb.ApplyResponse{ErrorCode: f.applyCode}, nil
 }
 

@@ -22,6 +22,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/ratelimit"
+	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -146,6 +147,12 @@ func asciiLower(s string) string {
 		}
 	}
 	return string(b)
+}
+
+// RenewSigningKey encrypts the private part of a signing key again with the
+// active data key (ADR 0049). It returns false if it already uses that key.
+func RenewSigningKey(ctx context.Context, kr *secrets.Keyring, k store.SigningKey) (string, bool, error) {
+	return kr.Renew(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
 }
 
 func privateKeyAAD(kid string) string { return "signing_keys/" + kid + "/private" }

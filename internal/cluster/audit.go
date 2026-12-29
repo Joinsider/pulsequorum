@@ -77,6 +77,7 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_SetStatusPagePublished](): auditAlways,
 	reflect.TypeFor[*pb.Command_DeleteStatusPage]():       auditAlways,
 	reflect.TypeFor[*pb.Command_RotateSecretKeys]():       auditAlways,
+	reflect.TypeFor[*pb.Command_ReencryptSecrets]():       auditAlways,
 
 	// Operational commands: state, alert delivery, sessions, health, history,
 	// system alerts, checkpoints and the pruning itself.
@@ -325,8 +326,17 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return []auditRecord{{tenantID: tenantID, action: "status_page.delete", objectKind: "status_page", objectID: p.DeleteStatusPage.GetId()}}
 	case *pb.Command_RotateSecretKeys:
 		return []auditRecord{systemRecord("secret_keys.rotate", "secret_keys", "all")}
+	case *pb.Command_ReencryptSecrets:
+		return []auditRecord{{tenantID: tenantID, action: "secrets.reencrypt", objectKind: reencryptKinds[p.ReencryptSecrets.GetKind()], objectID: p.ReencryptSecrets.GetId()}}
 	}
 	return nil
+}
+
+// reencryptKinds names the objects of ReencryptSecrets in the audit log.
+var reencryptKinds = map[pb.ReencryptSecrets_Kind]string{
+	pb.ReencryptSecrets_KIND_MONITOR:     "monitor",
+	pb.ReencryptSecrets_KIND_CHANNEL:     "notification_channel",
+	pb.ReencryptSecrets_KIND_SIGNING_KEY: "signing_key",
 }
 
 func auditPutRecords(tenantID, auditAction string, put *pb.PutEntity) []auditRecord {

@@ -86,6 +86,8 @@ type Service struct {
 	// KEKFingerprint is sent to joining voters, so a voter with an external
 	// key can check it uses the same one.
 	KEKFingerprint string
+	// KEKFingerprints are all loaded master keys, reported in GetStatus.
+	KEKFingerprints []string
 	// DialLeader returns a client for the leader at address (mTLS as voter).
 	DialLeader func(address string) (pb.ClusterServiceClient, func(), error)
 	Log        *slog.Logger
@@ -324,9 +326,28 @@ func (s *Service) validateVoterJoin(ctx context.Context, info *pb.NodeInfo) erro
 	} else if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
 	}
+	if err := s.checkMasterKeySettled(ctx); err != nil {
+		return err
+	}
 	// Before the token is spent: a binary that cannot apply the cluster's
 	// command level must not become a voter (ADR 0018).
 	return s.checkJoinLevel(ctx, info)
+}
+
+// checkMasterKeySettled rejects a join while the data keys are still wrapped
+// with the previous master key: the new voter would get, or be compared with,
+// a key that cannot read them (ADR 0049).
+func (s *Service) checkMasterKeySettled(ctx context.Context) error {
+	keys, err := s.State.ListSecretKeys(ctx)
+	if err != nil {
+		return status.Error(codes.Unavailable, "data keys are not readable")
+	}
+	for _, k := range keys {
+		if k.KEKFingerprint != s.KEKFingerprint {
+			return status.Error(codes.Unavailable, `a master key rotation is in progress: run "pulsequorum admin rotate-kek" first`)
+		}
+	}
+	return nil
 }
 
 func (s *Service) redeemJoinToken(ctx context.Context, req *pb.JoinRequest, info *pb.NodeInfo) (clusterpki.Issued, error) {
@@ -644,7 +665,7 @@ func (s *Service) GetStatus(ctx context.Context, _ *pb.GetStatusRequest) (*pb.Ge
 		LastLogIndex: st.LastLogIndex, LastContactMs: st.LastContactMs, LeaderId: st.LeaderID,
 		LeaderAddress: st.LeaderAddress, WallClockUnixMs: s.now().UnixMilli(),
 		SelfCheckConfigured: sc.Configured, SelfCheckFailed: sc.Failed, SelfCheckAtMs: sc.AtMs,
-		SsrfProtection: proto.Bool(s.SSRFProtection),
+		SsrfProtection: proto.Bool(s.SSRFProtection), KekFingerprints: s.KEKFingerprints,
 	}
 	s.Own.fill(out)
 	if s.Own.MetricsImportPending != nil {

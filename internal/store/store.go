@@ -798,6 +798,8 @@ type StateTx interface {
 	// LastIssuedAt returns the stored command time, 0 if none (ADR 0024).
 	LastIssuedAt(ctx context.Context) (int64, error)
 
+	// ListSigningKeys returns all signing keys ordered by creation time and KID.
+	ListSigningKeys(ctx context.Context) ([]SigningKey, error)
 	// ListSecretKeys returns all data encryption keys ordered by creation.
 	ListSecretKeys(ctx context.Context) ([]SecretKey, error)
 	// PutSecretKey creates a DEK or updates its wrapping or retirement; the

@@ -57,7 +57,16 @@ func (s *StateStore) CountUsers(ctx context.Context) (int, error) {
 func (s *StateStore) ListSigningKeys(ctx context.Context) ([]store.SigningKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.q.ListSigningKeys(ctx)
+	return listSigningKeys(ctx, s.q)
+}
+
+// ListSigningKeys returns all signing keys ordered by creation time and KID.
+func (t *stateTx) ListSigningKeys(ctx context.Context) ([]store.SigningKey, error) {
+	return listSigningKeys(ctx, t.q)
+}
+
+func listSigningKeys(ctx context.Context, q *statedb.Queries) ([]store.SigningKey, error) {
+	rows, err := q.ListSigningKeys(ctx)
 	if err != nil {
 		return nil, mapErr(err)
 	}

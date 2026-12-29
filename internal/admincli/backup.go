@@ -76,7 +76,7 @@ func runBackup(ctx context.Context, cfg config.Config, args []string, env Env) e
 		return err
 	}
 	defer src.close()
-	kek, err := secrets.LoadKEK(cfg.DataDir, cfg.MasterKey, cfg.MasterKeyFile)
+	kek, err := secrets.LoadKEKs(cfg.DataDir, cfg.MasterKeys())
 	if err != nil {
 		return fmt.Errorf("master key: %w", err)
 	}

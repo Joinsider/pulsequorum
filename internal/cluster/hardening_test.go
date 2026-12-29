@@ -422,6 +422,7 @@ func TestRotateSecretKeysApply(t *testing.T) {
 	entry := func(id, fp string) *pb.RotateSecretKeys_Entry {
 		return &pb.RotateSecretKeys_Entry{KeyId: id, WrappedDek: []byte("new-" + id), KekFingerprint: fp}
 	}
+	retired := func(e *pb.RotateSecretKeys_Entry) *pb.RotateSecretKeys_Entry { e.RetiredMs = 2500; return e }
 	tests := []struct {
 		name  string
 		level uint32
@@ -436,6 +437,7 @@ func TestRotateSecretKeysApply(t *testing.T) {
 		{"one key missing", HardeningCommandLevel, []*pb.RotateSecretKeys_Entry{entry("k1", "new")}, pb.Actor_KIND_SYSTEM, CodeConflict},
 		{"duplicate", HardeningCommandLevel, []*pb.RotateSecretKeys_Entry{entry("k1", "new"), entry("k1", "new")}, pb.Actor_KIND_SYSTEM, CodeConflict},
 		{"unknown key", HardeningCommandLevel, []*pb.RotateSecretKeys_Entry{entry("k1", "new"), entry("k9", "new")}, pb.Actor_KIND_SYSTEM, CodeConflict},
+		{"all retired", HardeningCommandLevel, []*pb.RotateSecretKeys_Entry{retired(entry("k1", "new")), retired(entry("k2", "new"))}, pb.Actor_KIND_SYSTEM, CodeInvalid},
 		{"two master keys", HardeningCommandLevel, []*pb.RotateSecretKeys_Entry{entry("k1", "new"), entry("k2", "other")}, pb.Actor_KIND_SYSTEM, CodeInvalid},
 	}
 	for _, tt := range tests {
@@ -485,4 +487,67 @@ func TestTemplateSecretsNeedTheLevel(t *testing.T) {
 	}
 	doc.WebhookTemplateSecrets = map[string]string{"Key": "plain"}
 	checkCode(t, h.apply(must(NewPutChannel("r2", "t1", "c2", doc, 0)), 2000).Err, CodeInvalid)
+}
+
+// TestDataKeyUnderAnotherMasterKey: a voter that missed the master key rotation
+// must not store a data key the others cannot read (ADR 0049).
+func TestDataKeyUnderAnotherMasterKey(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		level uint32
+		code  string
+	}{{belowHardening, ""}, {HardeningCommandLevel, CodeConflict}} {
+		h := setupProbeAlertFSM(t, tt.level)
+		h.do(must(NewPutSecretKey("a", "k1", SecretKeyDocument{WrappedDEK: []byte("w"), KEKFingerprint: "new"})), 2000, nil)
+		checkCode(t, h.apply(must(NewPutSecretKey("b", "k2", SecretKeyDocument{WrappedDEK: []byte("w"), KEKFingerprint: "old"})), 2001).Err, tt.code)
+		checkCode(t, h.apply(must(NewPutSecretKey("c", "k3", SecretKeyDocument{WrappedDEK: []byte("w"), KEKFingerprint: "new"})), 2002).Err, "")
+	}
+}
+
+// TestReencryptSecrets covers the compare-and-swap of a data key rotation.
+func TestReencryptSecrets(t *testing.T) {
+	t.Parallel()
+	const oldURL, oldHeader, fresh = "enc:v1:k1:AA", "enc:v1:k1:BB", "enc:v1:k2:CC"
+	target := ReencryptTarget{Kind: pb.ReencryptSecrets_KIND_CHANNEL, TenantID: "t1", ID: "c1"}
+	tests := []struct {
+		name   string
+		level  uint32
+		target ReencryptTarget
+		values map[string]string
+		actor  pb.Actor_Kind
+		code   string
+	}{
+		{"replaced", HardeningCommandLevel, target, map[string]string{oldURL: fresh}, pb.Actor_KIND_SYSTEM, ""},
+		{"below the level", belowHardening, target, map[string]string{oldURL: fresh}, pb.Actor_KIND_SYSTEM, CodeUnsupported},
+		{"by a user", HardeningCommandLevel, target, map[string]string{oldURL: fresh}, pb.Actor_KIND_USER, CodeInvalid},
+		{"changed meanwhile", HardeningCommandLevel, target, map[string]string{oldURL: fresh, "enc:v1:k1:ZZ": fresh}, pb.Actor_KIND_SYSTEM, CodeConflict},
+		{"plaintext", HardeningCommandLevel, target, map[string]string{oldURL: "https://x"}, pb.Actor_KIND_SYSTEM, CodeInvalid},
+		{"retired key", HardeningCommandLevel, target, map[string]string{oldURL: "enc:v1:k1:DD"}, pb.Actor_KIND_SYSTEM, CodeInvalid},
+		{"unknown key", HardeningCommandLevel, target, map[string]string{oldURL: "enc:v1:k9:DD"}, pb.Actor_KIND_SYSTEM, CodeInvalid},
+		{"nothing", HardeningCommandLevel, target, nil, pb.Actor_KIND_SYSTEM, CodeInvalid},
+		{"other tenant", HardeningCommandLevel, ReencryptTarget{Kind: target.Kind, TenantID: "t2", ID: "c1"}, map[string]string{oldURL: fresh}, pb.Actor_KIND_SYSTEM, CodeNotFound},
+		{"no kind", HardeningCommandLevel, ReencryptTarget{TenantID: "t1", ID: "c1"}, map[string]string{oldURL: fresh}, pb.Actor_KIND_SYSTEM, CodeInvalid},
+		{"unknown signing key", HardeningCommandLevel, ReencryptTarget{Kind: pb.ReencryptSecrets_KIND_SIGNING_KEY, ID: "x"}, map[string]string{oldURL: fresh}, pb.Actor_KIND_SYSTEM, CodeNotFound},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := setupProbeAlertFSM(t, tt.level)
+			h.do(must(NewPutSecretKey("k1", "k1", SecretKeyDocument{WrappedDEK: []byte("w"), KEKFingerprint: "f", RetiredMs: 1999})), 2000, nil)
+			h.do(must(NewPutSecretKey("k2", "k2", SecretKeyDocument{WrappedDEK: []byte("w"), KEKFingerprint: "f"})), 2001, nil)
+			doc := channel(store.EventDown)
+			doc.URLEnc, doc.WebhookHeaders = oldURL, map[string]string{"X-Key": oldHeader}
+			h.putChannel(2002, "t1", "c1", doc, nil)
+			cmd := NewReencryptSecrets("re", tt.target, tt.values)
+			cmd.Actor.Kind = tt.actor
+			checkCode(t, h.apply(cmd, 3000).Err, tt.code)
+			want := oldURL
+			if tt.code == "" {
+				want = fresh
+			}
+			if got := h.channelOf("t1", "c1"); got.URLEnc != want || got.WebhookHeaders["X-Key"] != oldHeader {
+				t.Errorf("channel = %q %q, want URL %q and the header unchanged", got.URLEnc, got.WebhookHeaders["X-Key"], want)
+			}
+		})
+	}
 }

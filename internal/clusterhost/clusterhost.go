@@ -429,7 +429,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	restorer := &backup.Restorer{Node: node, State: opts.State, KEK: opts.KEK, Log: opts.Log, DataDir: opts.DataDir}
 	h.service = &membership.Service{
 		Node: node, State: opts.State, Authority: h.Authority, Manager: h.Manager,
-		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, DialLeader: h.dial, Log: opts.Log, Clock: clock,
+		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, KEKFingerprints: opts.KEK.Fingerprints(), DialLeader: h.dial, Log: opts.Log, Clock: clock,
 		SelfCheck: opts.SelfCheck, Own: h.ownSignals(opts), SSRFProtection: opts.SSRFProtection,
 		Restore: restorer.Restore, RestoreSpoolDir: opts.DataDir, Rotator: h.CARotator,
 	}

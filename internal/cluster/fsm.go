@@ -339,6 +339,9 @@ func applyClusterPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command)
 	case *pb.Command_RotateSecretKeys:
 		res, err := applyRotateSecretKeys(ctx, tx, cmd, p.RotateSecretKeys)
 		return res, true, err
+	case *pb.Command_ReencryptSecrets:
+		res, err := applyReencryptSecrets(ctx, tx, cmd, p.ReencryptSecrets)
+		return res, true, err
 	default:
 		return nil, false, nil
 	}
@@ -621,6 +624,9 @@ func applyPutSecretKeyEntity(ctx context.Context, tx store.StateTx, put *pb.PutE
 	}
 	if len(doc.WrappedDEK) == 0 || doc.KEKFingerprint == "" {
 		return nil, invalid("secret key without wrapped key or master key fingerprint")
+	}
+	if err := checkMasterKey(ctx, tx, doc.KEKFingerprint); err != nil {
+		return nil, err
 	}
 	err := tx.PutSecretKey(ctx, store.SecretKey{
 		KeyID: put.GetId(), WrappedDEK: doc.WrappedDEK, KEKFingerprint: doc.KEKFingerprint,

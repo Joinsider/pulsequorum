@@ -122,9 +122,6 @@ func run(args []string) int {
 const (
 	// reconcileInterval bounds how long the scheduler may miss a change signal.
 	reconcileInterval = 30 * time.Second
-	// keyRefreshInterval bounds how long a joined voter has no active data key
-	// and how long a node encrypts with the previous key after a rotation.
-	keyRefreshInterval = 10 * time.Second
 )
 
 type voterProber struct {
@@ -366,7 +363,7 @@ func initClusterCredentials(ctx context.Context, cfg config.Config, clock func()
 	if err != nil {
 		return voterCreds{}, err
 	}
-	kek, err := secrets.LoadKEK(cfg.DataDir, cfg.MasterKey, cfg.MasterKeyFile)
+	kek, err := secrets.LoadKEKs(cfg.DataDir, cfg.MasterKeys())
 	if err != nil {
 		return voterCreds{}, fmt.Errorf("master key: %w", err)
 	}
@@ -374,6 +371,9 @@ func initClusterCredentials(ctx context.Context, cfg config.Config, clock func()
 		return voterCreds{}, err
 	}
 	log.Info("master key loaded", "source", kek.Source, "fingerprint", kek.Fingerprint)
+	if len(kek.Fingerprints()) > 1 {
+		log.Info("previous master key loaded; run \"pulsequorum admin rotate-kek\" once all voters have both keys")
+	}
 	if kek.Source == secrets.SourceGenerated && cfg.AuthMode == config.AuthOIDC && cfg.OIDC.Tenancy == config.TenancyMulti {
 		log.Warn("master key is stored next to the data; set MASTER_KEY_FILE for multi-tenant operation (ADR 0011)")
 	}
@@ -443,7 +443,7 @@ func startCoreBackgroundJobs(ctx context.Context, bg *sync.WaitGroup, deps voter
 	// before catching up and would have no active key. Refresh also picks up
 	// rotated keys on every node.
 	bg.Go(func() {
-		if err := deps.keyring.Refresh(ctx, keyRefreshInterval, deps.log); err != nil {
+		if err := deps.keyring.Refresh(ctx, secrets.RefreshInterval, deps.log); err != nil {
 			stop(err)
 		}
 	})

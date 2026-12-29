@@ -215,30 +215,14 @@ func voterSecurity(ctx context.Context, dataDir, nodeID string, state store.Stat
 // applyOnLeader asks the local node for the leader and proposes cmd there.
 // Followers never forward commands they receive (AP-2.3), so the CLI does.
 func applyOnLeader(ctx context.Context, node localNode, cmd *pb.Command) error {
-	local, err := node.dial()
+	leader, err := dialLeader(ctx, node)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = local.Close() }()
-	st, err := pb.NewClusterServiceClient(local).GetStatus(ctx, &pb.GetStatusRequest{})
+	defer leader.close()
+	resp, err := leader.apply(ctx, cmd)
 	if err != nil {
-		return fmt.Errorf("this node at %s does not answer (is it running?): %w", node.addr, err)
-	}
-	leaderAddr := st.GetLeaderAddress()
-	if leaderAddr == "" {
-		return errNoLeader()
-	}
-	conn := local
-	if !node.is(leaderAddr) {
-		conn, err = clusternet.DialVoter(leaderAddr, node.sec)
-		if err != nil {
-			return fmt.Errorf("connect to the leader at %s: %w", leaderAddr, err)
-		}
-		defer func() { _ = conn.Close() }()
-	}
-	resp, err := pb.NewClusterServiceClient(conn).Apply(ctx, &pb.ApplyRequest{Command: cmd})
-	if err != nil {
-		return fmt.Errorf("apply on the leader at %s: %w", leaderAddr, err)
+		return err
 	}
 	switch resp.GetErrorCode() {
 	case "":
@@ -248,4 +232,44 @@ func applyOnLeader(ctx context.Context, node localNode, cmd *pb.Command) error {
 	default:
 		return fmt.Errorf("rejected: %s: %s", resp.GetErrorCode(), resp.GetErrorMessage())
 	}
+}
+
+// leaderConn is a connection to the current leader.
+type leaderConn struct {
+	addr   string
+	client pb.ClusterServiceClient
+	close  func()
+}
+
+// dialLeader asks the local node for the leader and connects to it.
+func dialLeader(ctx context.Context, node localNode) (leaderConn, error) {
+	conn, err := node.dial()
+	if err != nil {
+		return leaderConn{}, err
+	}
+	st, err := pb.NewClusterServiceClient(conn).GetStatus(ctx, &pb.GetStatusRequest{})
+	if err != nil {
+		_ = conn.Close()
+		return leaderConn{}, fmt.Errorf("this node at %s does not answer (is it running?): %w", node.addr, err)
+	}
+	addr := st.GetLeaderAddress()
+	if addr == "" {
+		_ = conn.Close()
+		return leaderConn{}, errNoLeader()
+	}
+	if !node.is(addr) {
+		_ = conn.Close()
+		if conn, err = clusternet.DialVoter(addr, node.sec); err != nil {
+			return leaderConn{}, fmt.Errorf("connect to the leader at %s: %w", addr, err)
+		}
+	}
+	return leaderConn{addr: addr, client: pb.NewClusterServiceClient(conn), close: func() { _ = conn.Close() }}, nil
+}
+
+func (l leaderConn) apply(ctx context.Context, cmd *pb.Command) (*pb.ApplyResponse, error) {
+	resp, err := l.client.Apply(ctx, &pb.ApplyRequest{Command: cmd})
+	if err != nil {
+		return nil, fmt.Errorf("apply on the leader at %s: %w", l.addr, err)
+	}
+	return resp, nil
 }

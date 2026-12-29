@@ -373,6 +373,14 @@ func BuildState(ctx context.Context, live *sqlite.StateStore, src io.Reader, o O
 	if live == nil || kek == nil {
 		return "", Summary{}, errors.New("backup: restore needs the live store and a master key")
 	}
+	keys, err := live.ListSecretKeys(ctx)
+	if err != nil {
+		return "", Summary{}, fmt.Errorf("backup: read data keys: %w", err)
+	}
+	// During a master key rotation the other voters may only have the old key.
+	if kek, err = kek.InUse(keys); err != nil {
+		return "", Summary{}, fmt.Errorf("backup: %w", err)
+	}
 	path, err = live.BackupCopy(ctx)
 	if err != nil {
 		return "", Summary{}, err

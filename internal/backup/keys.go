@@ -35,7 +35,7 @@ func UnwrapKeys(kek *secrets.KEK, keys []store.SecretKey) ([]SecretKey, error) {
 	}
 	out := make([]SecretKey, 0, len(keys))
 	for _, k := range keys {
-		dek, err := kek.Unwrap(k.KeyID, k.WrappedDEK)
+		dek, err := kek.UnwrapStored(k)
 		if err != nil {
 			Wipe(out)
 			return nil, fmt.Errorf("backup: unwrap data key %s: %w", k.KeyID, err)

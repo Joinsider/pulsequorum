@@ -110,7 +110,7 @@ func minVersion(cmd *pb.Command) uint32 {
 		*pb.Command_SetStatusPagePublished,
 		*pb.Command_DeleteStatusPage:
 		return StatusPageCommandLevel
-	case *pb.Command_RotateSecretKeys:
+	case *pb.Command_RotateSecretKeys, *pb.Command_ReencryptSecrets:
 		return HardeningCommandLevel
 	}
 	return 0

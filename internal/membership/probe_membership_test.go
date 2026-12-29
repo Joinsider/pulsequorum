@@ -378,3 +378,21 @@ func TestRenewRateLimitScopedToCABundleState(t *testing.T) {
 		t.Fatalf("activated phase 4th renew err = %v, want ResourceExhausted rate limit", err)
 	}
 }
+
+// TestVoterJoinDuringMasterKeyRotation: between the restart with the new master
+// key and "admin rotate-kek" a new voter would get a key that does not open the
+// data keys, so its join has to wait (ADR 0049).
+func TestVoterJoinDuringMasterKeyRotation(t *testing.T) {
+	e := newProbeJoinEnv(t)
+	if err := e.svc.checkMasterKeySettled(e.ctx); err != nil {
+		t.Fatalf("settled: %v", err)
+	}
+	e.svc.KEKFingerprint = "new"
+	if err := e.svc.checkMasterKeySettled(e.ctx); status.Code(err) != codes.Unavailable {
+		t.Errorf("before the rewrap: %v, want Unavailable", err)
+	}
+	info := &pb.NodeInfo{Id: uuid.NewString(), AdvertiseAddr: "v9:9443"}
+	if err := e.svc.validateVoterJoin(e.ctx, info); status.Code(err) != codes.Unavailable {
+		t.Errorf("join = %v, want Unavailable", err)
+	}
+}

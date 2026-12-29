@@ -114,7 +114,7 @@ func TestEnsureSecretKeyFailures(t *testing.T) {
 func TestRotateSecretKeyReportsProposalFailure(t *testing.T) {
 	t.Parallel()
 	c := &fakeKeyCoordinator{leader: true, applyErr: errKeysFault}
-	err := RotateSecretKey(t.Context(), c, testKEK(t), "rotate:test")
+	err := RotateSecretKey(t.Context(), c, newAlertFSM(t, t.TempDir()).st, testKEK(t), "rotate:test")
 	if !errors.Is(err, errKeysFault) {
 		t.Fatalf("RotateSecretKey err = %v, want the proposal error", err)
 	}

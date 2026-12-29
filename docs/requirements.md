@@ -668,6 +668,7 @@ Protobuf definitions in `proto/`:
 | `STORAGE_BACKEND` | `embedded` | `embedded` \| `postgres` |
 | `DATABASE_URL` | – | PostgreSQL |
 | `MASTER_KEY_FILE` / `MASTER_KEY` | – | KEK for secrets (mandatory from P1; can be generated on first start) |
+| `MASTER_KEY_PREVIOUS_FILE` / `MASTER_KEY_PREVIOUS` | – | KEK that is being replaced, only during a rotation (ADR 0049) |
 | `RAW_COMPACTION` | `true` | Compaction |
 | `RETENTION_RAW_DAYS` | `30` | Retention of heartbeats and latency minutes in days (at least 3) |
 | `RETENTION_HOURLY_DAYS` | `365` | Retention of hourly rollups in days |
