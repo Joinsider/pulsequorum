@@ -55,6 +55,56 @@ func (s *StateStore) DueAlerts(ctx context.Context, nowMs int64, limit int) ([]s
 	return out, nil
 }
 
+// dueAlertsFairSQL selects due pending deliveries excluding suspended tenants,
+// capped per channel and interleaved fairly across channels. It is written by
+// hand because sqlc cannot parse ROW_NUMBER() window aliases in CTEs.
+const dueAlertsFairSQL = `
+WITH ranked AS (
+    SELECT o.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY o.tenant_id, o.channel_id
+               ORDER BY o.next_attempt_ms, o.alert_key
+           ) AS rn
+    FROM alert_outbox AS o
+    LEFT JOIN tenants AS t ON t.id = o.tenant_id
+    WHERE o.state = 'pending'
+      AND o.next_attempt_ms <= ?
+      AND (o.tenant_id = '_system' OR COALESCE(t.suspended, 0) = 0)
+)
+SELECT tenant_id, alert_key, channel_id, monitor_id, payload_json, attempts,
+       next_attempt_ms, state, last_error, created_ms, updated_ms
+FROM ranked
+WHERE rn <= ?
+ORDER BY rn, next_attempt_ms, alert_key, channel_id
+LIMIT ?`
+
+// DueAlertsFair returns pending deliveries of non-suspended tenants due at
+// nowMs, capped at perChannel entries per channel and interleaved fairly.
+func (s *StateStore) DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]store.AlertDelivery, error) {
+	perChannel = clampLimit(perChannel, 5, 50)
+	limit = clampLimit(limit, defaultPageSize, 5000)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.reader.QueryContext(ctx, dueAlertsFairSQL, nowMs, perChannel, limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]store.AlertDelivery, 0)
+	for rows.Next() {
+		var r statedb.AlertOutbox
+		if err := rows.Scan(&r.TenantID, &r.AlertKey, &r.ChannelID, &r.MonitorID, &r.PayloadJson,
+			&r.Attempts, &r.NextAttemptMs, &r.State, &r.LastError, &r.CreatedMs, &r.UpdatedMs); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, alertFromRow(r))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err)
+	}
+	return out, nil
+}
+
 // CountPendingAlerts returns the number of outbox entries that are not delivered
 // yet (the pulsequorum_outbox_pending metric, ADR 0025).
 func (s *StateStore) CountPendingAlerts(ctx context.Context) (int, error) {

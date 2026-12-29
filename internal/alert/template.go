@@ -212,7 +212,7 @@ func substitute(v any, vals map[string]any) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for k, e := range t {
-			out[substitute(k, vals).(string)] = substitute(e, vals)
+			out[fmt.Sprint(substitute(k, vals))] = substitute(e, vals)
 		}
 		return out
 	}

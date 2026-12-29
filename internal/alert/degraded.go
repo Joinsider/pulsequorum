@@ -106,9 +106,13 @@ type LocalDispatcher struct {
 	pending []*localEntry
 	stopped bool
 
-	// channels holds the rate and bundle state per channel. Only deliverDue
-	// reads and writes it, so it needs no lock.
-	channels map[channelKey]*channelState
+	// chMu guards channels, busy, and tenantActive.
+	chMu         sync.Mutex
+	channels     map[channelKey]*channelState
+	busy         map[channelKey]bool
+	tenantActive map[string]int
+	sem          chan struct{}
+	workersWg    sync.WaitGroup
 }
 
 // localEntry is one pending delivery and its attempts.
@@ -139,10 +143,13 @@ func NewLocalDispatcher(opts LocalDispatcherOptions) *LocalDispatcher {
 	}
 	bundler, _ := opts.Sender.(BundleDeliverer)
 	return &LocalDispatcher{
-		opts:     opts,
-		bundler:  bundler,
-		wake:     make(chan struct{}, 1),
-		channels: make(map[channelKey]*channelState),
+		opts:         opts,
+		bundler:      bundler,
+		wake:         make(chan struct{}, 1),
+		channels:     make(map[channelKey]*channelState),
+		busy:         make(map[channelKey]bool),
+		tenantActive: make(map[string]int),
+		sem:          make(chan struct{}, defaultConcurrency),
 	}
 }
 
@@ -169,7 +176,7 @@ func (d *LocalDispatcher) Run(ctx context.Context) {
 	ticker := time.NewTicker(d.opts.Interval)
 	defer ticker.Stop()
 	for {
-		d.deliverDue(ctx, d.opts.Now())
+		d.dispatchDue(ctx, d.opts.Now())
 		select {
 		case <-ctx.Done():
 			d.stop(ctx.Err())
@@ -180,10 +187,14 @@ func (d *LocalDispatcher) Run(ctx context.Context) {
 	}
 }
 
-// stop ends the dispatcher and fails every pending delivery with err.
+// stop ends the dispatcher, waits for running sends, and fails every pending
+// delivery with err.
 func (d *LocalDispatcher) stop(err error) {
 	d.mu.Lock()
 	d.stopped = true
+	d.mu.Unlock()
+	d.workersWg.Wait()
+	d.mu.Lock()
 	dropped := d.pending
 	d.pending = nil
 	d.mu.Unlock()
@@ -223,13 +234,20 @@ func (d *LocalDispatcher) dropSuspended() []*localEntry {
 	return dropped
 }
 
-// deliverDue sends the due deliveries that the rate limit, the Retry-After
-// block and the bundling window allow at now. Channels run in parallel, the
-// messages of one channel one after the other. It returns when all are done.
+// deliverDue sends the due deliveries and waits for the workers started in
+// this round to finish.
 func (d *LocalDispatcher) deliverDue(ctx context.Context, now time.Time) {
+	d.dispatchDue(ctx, now).Wait()
+}
+
+// dispatchDue starts one worker per idle channel with due entries without
+// waiting for slow channels, so one tenant's slow receiver cannot delay other
+// tenants during a quorum loss.
+func (d *LocalDispatcher) dispatchDue(ctx context.Context, now time.Time) *sync.WaitGroup {
 	d.mu.Lock()
 	var keys []channelKey
 	due := make(map[channelKey][]*localEntry)
+	tenants := make(map[string]bool)
 	dropped := d.dropSuspended()
 	for _, e := range d.pending {
 		if e.nextAttempt.After(now) {
@@ -240,28 +258,62 @@ func (d *LocalDispatcher) deliverDue(ctx context.Context, now time.Time) {
 			keys = append(keys, k)
 		}
 		due[k] = append(due[k], e)
+		tenants[k.tenant] = true
 	}
 	d.mu.Unlock()
 	for _, e := range dropped {
 		finishLocal(e.del, LocalOutcomeFailed, errTenantSuspended)
 	}
 
-	// The channel state is read here, before the goroutines start; each
-	// goroutine then owns its state exclusively.
-	var wg sync.WaitGroup
+	capPerTenant := defaultConcurrency
+	if len(tenants) > 1 {
+		capPerTenant = max(1, defaultConcurrency/2)
+	}
+	var roundWg sync.WaitGroup
 	for _, k := range keys {
+		if ctx.Err() != nil {
+			break
+		}
+		select {
+		case d.sem <- struct{}{}:
+		default:
+			continue
+		}
+		d.chMu.Lock()
+		if d.busy[k] || d.tenantActive[k.tenant] >= capPerTenant {
+			d.chMu.Unlock()
+			<-d.sem
+			continue
+		}
 		st := d.channels[k]
 		if st == nil {
 			st = &channelState{tokens: rateBurst, last: now}
 			d.channels[k] = st
 		}
-		wg.Add(1)
-		go func(st *channelState, entries []*localEntry) {
-			defer wg.Done()
+		d.busy[k] = true
+		d.tenantActive[k.tenant]++
+		d.chMu.Unlock()
+
+		entries := due[k]
+		roundWg.Add(1)
+		d.workersWg.Add(1)
+		go func(k channelKey, st *channelState, entries []*localEntry) {
+			defer func() {
+				d.chMu.Lock()
+				delete(d.busy, k)
+				d.tenantActive[k.tenant]--
+				if d.tenantActive[k.tenant] <= 0 {
+					delete(d.tenantActive, k.tenant)
+				}
+				d.chMu.Unlock()
+				<-d.sem
+				roundWg.Done()
+				d.workersWg.Done()
+			}()
 			d.runChannel(ctx, now, st, entries)
-		}(st, due[k])
+		}(k, st, entries)
 	}
-	wg.Wait()
+	return &roundWg
 }
 
 // runChannel plans and sends the due entries of one channel at now.
@@ -319,13 +371,13 @@ func anyLocalDown(entries []*localEntry) bool {
 func (d *LocalDispatcher) send(ctx context.Context, st *channelState, entries []*localEntry) {
 	var err error
 	if len(entries) == 1 {
-		err = d.opts.Sender.Send(ctx, entries[0].del.Target, entries[0].del.Payload)
+		err = sendWithRecover(d.opts.Logger, func() error { return d.opts.Sender.Send(ctx, entries[0].del.Target, entries[0].del.Payload) })
 	} else {
 		ps := make([]cluster.AlertPayload, len(entries))
 		for i, e := range entries {
 			ps[i] = e.del.Payload
 		}
-		err = d.bundler.SendBundle(ctx, entries[0].del.Target, ps)
+		err = sendWithRecover(d.opts.Logger, func() error { return d.bundler.SendBundle(ctx, entries[0].del.Target, ps) })
 	}
 	if err != nil && ctx.Err() != nil {
 		// Cut short by shutdown: Run fails the entries that are still pending.

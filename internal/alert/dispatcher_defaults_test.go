@@ -26,6 +26,13 @@ func (d dueFailure) DueAlerts(ctx context.Context, nowMs int64, limit int) ([]st
 	return d.State.DueAlerts(ctx, nowMs, limit)
 }
 
+func (d dueFailure) DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]store.AlertDelivery, error) {
+	if d.failDue {
+		return nil, errors.New("outbox unreadable")
+	}
+	return d.State.DueAlertsFair(ctx, nowMs, perChannel, limit)
+}
+
 func (d dueFailure) ListTenants(context.Context) ([]store.Tenant, error) {
 	return nil, errors.New("tenants unreadable")
 }

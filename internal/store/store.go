@@ -560,6 +560,9 @@ type State interface {
 	ListChannels(ctx context.Context, tenantID string) ([]NotificationChannel, error)
 	// DueAlerts returns pending deliveries of all tenants due at nowMs.
 	DueAlerts(ctx context.Context, nowMs int64, limit int) ([]AlertDelivery, error)
+	// DueAlertsFair returns pending deliveries of non-suspended tenants due at
+	// nowMs, capped at perChannel entries per channel and interleaved fairly.
+	DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]AlertDelivery, error)
 	GetAlert(ctx context.Context, alertKey, channelID string) (AlertDelivery, error)
 	GetMaintenanceWindow(ctx context.Context, tenantID, id string) (MaintenanceWindow, error)
 	// ListMaintenanceWindows returns the tenant's windows ordered by name, ID.

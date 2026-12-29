@@ -118,6 +118,59 @@ func TestDeliverDueSkipsSuspendedTenantUntilResumed(t *testing.T) {
 func TestDeliverDueReadsPastSuspendedEntries(t *testing.T) {
 	f := newFixture(t)
 	clk, _ := suspendTestTenant(t, f, 0)
+	// Add a second active tenant with one pending alert.
+	enc, err := EncryptURL(f.kr, "ch-active", "https://hooks.example.com/active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := cluster.NewPutChannel("", "default", "ch-active", cluster.ChannelDocument{
+		Name: "active", Kind: store.ChannelWebhook, URLEnc: enc, Events: []string{store.EventDown},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.node.Apply(f.ctx, ch); err != nil {
+		t.Fatal(err)
+	}
+	mon, err := cluster.NewPutMonitor("", "default", "m-active", cluster.MonitorDocument{
+		Name: "active", Type: "http", IntervalSeconds: 60, TimeoutSeconds: 10,
+		RecoveryThreshold: 1, Assignment: store.Assignment{Mode: "all"},
+		ConsensusPolicy: "majority", NotificationChannelIDs: []string{"ch-active"},
+	}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.node.Apply(f.ctx, mon); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.node.Apply(f.ctx, cluster.NewSetMonitorState(cluster.StateChange{
+		TenantID: "default", MonitorID: "m-active", From: store.StatusPending, To: store.StatusDown,
+		SinceMs: clk.now().UnixMilli(), Incident: &store.Incident{ID: "33333333-3333-3333-3333-333333333333", Cause: "down"},
+	})); err != nil {
+		t.Fatal(err)
+	}
+	// Seed >500 pending entries for the suspended tenant; SQL filtering must
+	// still return the active tenant's alert in a single BatchSize=1 call.
+	if err := f.state.Update(f.ctx, func(tx store.StateTx) error {
+		for i := range 520 {
+			if err := tx.EnqueueAlert(f.ctx, store.AlertDelivery{
+				TenantID:      suspendedTenantID,
+				AlertKey:      fmt.Sprintf("susp:%04d:DOWN", i),
+				ChannelID:     testChannelID,
+				MonitorID:     testMonitorID,
+				Payload:       []byte(`{"event":"down"}`),
+				NextAttemptMs: 1,
+				CreatedMs:     1,
+				UpdatedMs:     1,
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
 	s := &fakeSender{}
 	d := NewDispatcher(DispatcherOptions{
 		State: f.state, Cluster: f.node, Keyring: f.kr, Sender: s,
@@ -128,16 +181,8 @@ func TestDeliverDueReadsPastSuspendedEntries(t *testing.T) {
 	if err := d.DeliverDue(f.ctx); err != nil {
 		t.Fatal(err)
 	}
-	if d.skipped != 1 || s.count() != 0 {
-		t.Fatalf("skipped = %d, sent = %d; want 1 skipped and nothing sent", d.skipped, s.count())
-	}
-	// The next round asks for one more entry, so the suspended one does not hide others.
-	if got := d.opts.BatchSize + d.skipped; got != 2 {
-		t.Fatalf("next batch = %d, want 2", got)
-	}
-	due, err := f.state.DueAlerts(f.ctx, clk.now().UnixMilli(), d.opts.BatchSize+d.skipped)
-	if err != nil || len(due) != 1 {
-		t.Fatalf("due = %d, %v; want the suspended entry only", len(due), err)
+	if s.count() != 1 {
+		t.Fatalf("sent = %d, want 1 (active tenant must not be starved by suspended backlog)", s.count())
 	}
 }
 

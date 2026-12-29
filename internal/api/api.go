@@ -27,6 +27,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/degraded"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/publicnodes"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/replication"
 	"github.com/joinsider/pulsequorum/internal/statuspage"
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -127,6 +128,9 @@ type Handlers struct {
 	statusPages *statuspage.Service
 	// schemas caches the secret paths of each monitor type (ADR 0015).
 	schemas *configsecret.Schemas
+	// testChannelLimiter and testChannelSem guard synchronous channel tests.
+	testChannelLimiter *ratelimit.Limiter
+	testChannelSem     chan struct{}
 }
 
 var _ gen.StrictServerInterface = (*Handlers)(nil)
@@ -167,8 +171,10 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		panic(err)
 	}
 	h := &Handlers{cfg: cfg, deps: deps, log: log, uptime: &uptime.Service{State: deps.State, Metrics: deps.Metrics},
-		statusPages: &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
-		schemas:     &configsecret.Schemas{Registry: deps.Registry}}
+		statusPages:        &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
+		schemas:            &configsecret.Schemas{Registry: deps.Registry},
+		testChannelLimiter: &ratelimit.Limiter{Rate: 0.2, Burst: 5, Limit: 4096, Now: deps.Now},
+		testChannelSem:     make(chan struct{}, 8)}
 	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
 		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
 			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())

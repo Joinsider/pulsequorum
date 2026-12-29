@@ -71,6 +71,24 @@ func (s *StateStore) LastIssuedAt(ctx context.Context) (int64, error) {
 	return lastIssuedAt(ctx, s.q)
 }
 
+// listOpenUnconfirmedAlertsFairSQL interleaves open unconfirmed alerts fairly
+// across tenants so one tenant's undecidable alerts cannot starve others.
+const listOpenUnconfirmedAlertsFairSQL = `
+WITH ranked AS (
+    SELECT u.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY u.tenant_id
+               ORDER BY u.since_ms, u.node_id, u.local_id
+           ) AS rn
+    FROM unconfirmed_alerts AS u
+    WHERE u.verdict = ''
+)
+SELECT node_id, local_id, tenant_id, monitor_id, channel_id, status, since_ms,
+       sent_ms, outcome, reachable, total, reporters, reported_ms, verdict, resolved_ms
+FROM ranked
+ORDER BY rn, since_ms, node_id, local_id
+LIMIT ?`
+
 // ListOpenUnconfirmedAlerts returns up to limit alerts without verdict (ADR 0024).
 func (s *StateStore) ListOpenUnconfirmedAlerts(ctx context.Context, limit int) ([]store.UnconfirmedAlert, error) {
 	if limit <= 0 {
@@ -78,17 +96,27 @@ func (s *StateStore) ListOpenUnconfirmedAlerts(ctx context.Context, limit int) (
 	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.q.ListOpenUnconfirmedAlerts(ctx, int64(limit))
+	rows, err := s.db.reader.QueryContext(ctx, listOpenUnconfirmedAlertsFairSQL, int64(limit))
 	if err != nil {
 		return nil, mapErr(err)
 	}
-	out := make([]store.UnconfirmedAlert, 0, len(rows))
-	for _, r := range rows {
+	defer func() { _ = rows.Close() }()
+	out := make([]store.UnconfirmedAlert, 0)
+	for rows.Next() {
+		var r statedb.UnconfirmedAlert
+		if err := rows.Scan(&r.NodeID, &r.LocalID, &r.TenantID, &r.MonitorID, &r.ChannelID,
+			&r.Status, &r.SinceMs, &r.SentMs, &r.Outcome, &r.Reachable, &r.Total,
+			&r.Reporters, &r.ReportedMs, &r.Verdict, &r.ResolvedMs); err != nil {
+			return nil, mapErr(err)
+		}
 		a, err := unconfirmedAlertFromRow(r)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, a)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err)
 	}
 	return out, nil
 }
