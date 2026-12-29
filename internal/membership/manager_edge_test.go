@@ -484,13 +484,17 @@ func TestManagerRemoveLocalRules(t *testing.T) {
 		}
 	})
 
-	t.Run("a node that is not a probe is unknown", func(t *testing.T) {
+	t.Run("a voter still in the registry completes revocation on retry", func(t *testing.T) {
 		raft := &fakeRaft{selfID: "n1", members: threeVoters()}
 		raft.leader.Store(true)
 		m := newManagerFixture(t, raft)
 		m.State = fakeNodesState{nodes: []store.Node{{ID: "p1", Role: store.NodeRoleVoter}}}
-		if _, err := m.Remove(ctx, "p1", "admin"); !errors.Is(err, ErrUnknownNode) {
-			t.Fatalf("err = %v", err)
+		rem, err := m.Remove(ctx, "p1", "admin")
+		if err != nil || rem.VotersLeft != 3 {
+			t.Fatalf("rem=%+v err=%v, want retry revocation with 3 voters", rem, err)
+		}
+		if len(raft.applied) != 1 || raft.applied[0].GetRevokeNode().GetNodeId() != "p1" {
+			t.Fatalf("expected one RevokeNode for p1, got %+v", raft.applied)
 		}
 	})
 

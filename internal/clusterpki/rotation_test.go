@@ -181,6 +181,12 @@ func TestRotationTrustsOldCA(t *testing.T) {
 
 			check := func(phase string) {
 				t.Helper()
+				// Fresh node with no recorded certificate yet (pre-level-13 legacy).
+				legacyID := pki.Identity{ClusterID: good.Identity.ClusterID, NodeID: uuid.NewString(), Role: pki.RoleVoter}
+				legacyLeaf, err := old.Issue(csr(t), legacyID, e.clock)
+				if err != nil {
+					t.Fatal(err)
+				}
 				if err := e.verify(t, good.Leaf); err != nil {
 					t.Errorf("%s: recorded leaf: %v", phase, err)
 				}
@@ -191,8 +197,15 @@ func TestRotationTrustsOldCA(t *testing.T) {
 				if err := e.verify(t, forged); !errors.Is(err, wantForged) {
 					t.Errorf("%s: unrecorded leaf: err = %v, want %v", phase, err, wantForged)
 				}
-				if _, err := e.auth.Renew(e.ctx, good.Identity, forged, csr(t)); !errors.Is(err, wantForged) {
-					t.Errorf("%s: renewal of the unrecorded leaf: err = %v, want %v", phase, err, wantForged)
+				// Renewing an unrecorded leaf for a node that already has a
+				// recorded certificate must always fail (audit #52).
+				if _, err := e.auth.Renew(e.ctx, good.Identity, forged, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+					t.Errorf("%s: renewal of unrecorded leaf for recorded node: err = %v, want ErrUntrustedLeaf", phase, err)
+				}
+				// A legacy node with no recorded cert can still renew in a
+				// regular rotation, and is rejected in an emergency rotation.
+				if _, err := e.auth.Renew(e.ctx, legacyID, legacyLeaf, csr(t)); !errors.Is(err, wantForged) {
+					t.Errorf("%s: renewal of legacy unrecorded leaf: err = %v, want %v", phase, err, wantForged)
 				}
 				if _, err := e.auth.Renew(e.ctx, good.Identity, nil, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
 					t.Errorf("%s: renewal without certificate: err = %v", phase, err)
@@ -229,6 +242,76 @@ func TestRotationTrustsOldCA(t *testing.T) {
 				t.Errorf("new leaf after removal: %v", err)
 			}
 		})
+	}
+}
+
+// TestConsecutiveEmergencyRotations verifies audit #51 and partial #50:
+// in a second consecutive emergency rotation, the newly compromised CA2's
+// emergency flag from the first rotation must not exempt forged CA2 leaves.
+func TestConsecutiveEmergencyRotations(t *testing.T) {
+	e := newEnv(t)
+	e.raiseLevel(t)
+	ca1 := e.currentCA(t)
+
+	// First emergency rotation: CA1 -> CA2.
+	ca2 := e.addCA(t, true)
+	e.apply(t, cluster.NewActivateClusterCA(uuid.NewString(), testActor, pki.Fingerprint(ca2.Cert)))
+	e.apply(t, cluster.NewRemoveClusterCA(uuid.NewString(), testActor, pki.Fingerprint(ca1.Cert)))
+
+	node := uuid.NewString()
+	goodCA2, err := e.auth.IssueSelf(e.ctx, node, csr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	forgedCA2, err := ca2.Issue(csr(t), goodCA2.Identity, e.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second emergency rotation: CA2 -> CA3.
+	ca3 := e.addCA(t, true)
+	goodCA3, err := ca3.Issue(csr(t), goodCA2.Identity, e.clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Trust phase (CA2 active, CA3 next) and Issue phase (CA3 active, CA2 previous).
+	for _, phase := range []string{"trust", "issue"} {
+		if err := e.verify(t, goodCA2.Leaf); err != nil {
+			t.Errorf("%s: recorded CA2 leaf rejected: %v", phase, err)
+		}
+		if err := e.verify(t, goodCA3); err != nil {
+			t.Errorf("%s: CA3 leaf rejected: %v", phase, err)
+		}
+		if err := e.verify(t, forgedCA2); !errors.Is(err, ErrUntrustedLeaf) {
+			t.Errorf("%s: forged CA2 leaf = %v, want ErrUntrustedLeaf", phase, err)
+		}
+		if _, err := e.auth.Renew(e.ctx, goodCA2.Identity, forgedCA2, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+			t.Errorf("%s: renew forged CA2 leaf = %v, want ErrUntrustedLeaf", phase, err)
+		}
+		if phase == "trust" {
+			e.apply(t, cluster.NewActivateClusterCA(uuid.NewString(), testActor, pki.Fingerprint(ca3.Cert)))
+		}
+	}
+
+	// Cross-CA serial check (partial #50): a forged CA2 leaf reusing a serial
+	// recorded under CA3 must not be accepted.
+	recordedCA3, err := e.auth.IssueSelf(e.ctx, node, csr(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.auth.AcceptLeaf(e.ctx, recordedCA3.Leaf); err != nil {
+		t.Fatalf("recorded CA3 leaf rejected: %v", err)
+	}
+	rec, err := e.state.GetIssuedCert(e.ctx, pki.SerialString(recordedCA3.Leaf))
+	if err != nil || rec.CAFingerprint != pki.Fingerprint(ca3.Cert) {
+		t.Fatalf("unexpected CA3 record: %+v %v", rec, err)
+	}
+	// Mutating a CA2-signed cert isn't possible without matching serial, so test
+	// AcceptLeaf directly by storing a fake record under CA3 with forgedCA2's serial.
+	e.apply(t, cluster.NewRecordIssuedCertificate(uuid.NewString(), pki.SerialString(forgedCA2), node, pki.Fingerprint(ca3.Cert), forgedCA2.NotAfter.UnixMilli()))
+	if err := e.auth.AcceptLeaf(e.ctx, forgedCA2); !errors.Is(err, ErrUntrustedLeaf) {
+		t.Fatalf("cross-CA serial accepted: err = %v, want ErrUntrustedLeaf", err)
 	}
 }
 

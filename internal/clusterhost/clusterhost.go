@@ -410,7 +410,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		Interval: opts.ProbeHealthInterval,
 	}
 
-	h.grpc = grpc.NewServer(clusternet.ServerOptions(membership.Access)...)
+	h.grpc = grpc.NewServer(clusternet.ServerOptions(membership.Access, clusternet.WithRevokedCheck(h.Revocations.IsLeafRevoked))...)
 	// The restore (ADR 0038, 4) runs on the voter only; the incoming file is
 	// spooled into the data directory.
 	restorer := &backup.Restorer{Node: node, State: opts.State, KEK: opts.KEK, Log: opts.Log, DataDir: opts.DataDir}

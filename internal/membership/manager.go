@@ -372,7 +372,7 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 	}
 	target, voters := findMemberAndCountVoters(members, nodeID)
 	if target == nil {
-		return m.removeRegisteredProbeIfAny(ctx, nodeID, voters)
+		return m.removeRegisteredNodeIfAny(ctx, nodeID, voters)
 	}
 	left := voters
 	if target.Voter {
@@ -390,6 +390,10 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 		return Removal{}, fmt.Errorf("node %s removed, but revoking its certificates failed: %w", nodeID, err)
 	}
 	m.Log.Warn("node removed from the cluster", "node_id", nodeID, "address", target.Address, "voters_left", left)
+	return removalSummary(left), nil
+}
+
+func removalSummary(left int) Removal {
 	out := Removal{VotersLeft: left}
 	switch {
 	case left < 3:
@@ -397,7 +401,7 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 	case left%2 == 0:
 		out.Warning = fmt.Sprintf("%d voters: an even number tolerates no more failures than %d", left, left-1)
 	}
-	return out, nil
+	return out
 }
 
 func findMemberAndCountVoters(members []cluster.Member, nodeID string) (*cluster.Member, int) {
@@ -414,16 +418,23 @@ func findMemberAndCountVoters(members []cluster.Member, nodeID string) (*cluster
 	return target, voters
 }
 
-func (m *Manager) removeRegisteredProbeIfAny(ctx context.Context, nodeID string, voters int) (Removal, error) {
+func (m *Manager) removeRegisteredNodeIfAny(ctx context.Context, nodeID string, voters int) (Removal, error) {
 	if m.State == nil {
 		return Removal{}, ErrUnknownNode
 	}
-	isProbe, err := m.isRegisteredProbe(ctx, nodeID)
+	node, found, err := m.findRegisteredNode(ctx, nodeID)
 	if err != nil {
 		return Removal{}, err
 	}
-	if !isProbe {
+	if !found {
 		return Removal{}, ErrUnknownNode
+	}
+	if node.Role == store.NodeRoleVoter {
+		if err := m.applyRevokeNode(ctx, nodeID); err != nil {
+			return Removal{}, fmt.Errorf("revoking voter %s failed: %w", nodeID, err)
+		}
+		m.Log.Warn("voter revocation completed on retry", "node_id", nodeID, "voters_left", voters)
+		return removalSummary(voters), nil
 	}
 	if err := m.applyRevokeNode(ctx, nodeID); err != nil {
 		return Removal{}, fmt.Errorf("revoking probe %s failed: %w", nodeID, err)
@@ -440,15 +451,15 @@ func (m *Manager) applyRevokeNode(ctx context.Context, nodeID string) error {
 	return err
 }
 
-func (m *Manager) isRegisteredProbe(ctx context.Context, nodeID string) (bool, error) {
+func (m *Manager) findRegisteredNode(ctx context.Context, nodeID string) (store.Node, bool, error) {
 	nodes, err := m.State.ListNodes(ctx)
 	if err != nil {
-		return false, err
+		return store.Node{}, false, err
 	}
 	for _, n := range nodes {
-		if n.ID == nodeID && n.Role == store.NodeRoleProbe {
-			return true, nil
+		if n.ID == nodeID && (n.Role == store.NodeRoleProbe || n.Role == store.NodeRoleVoter) {
+			return n, true, nil
 		}
 	}
-	return false, nil
+	return store.Node{}, false, nil
 }

@@ -461,6 +461,9 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 			addr, _ := s.Node.Leader()
 			return nil, status.Errorf(codes.FailedPrecondition, errNotLeaderFormat, addr)
 		}
+		if err := s.stillMember(ctx, peer); err != nil {
+			return nil, err
+		}
 		target = pki.Identity{
 			ClusterID: peer.ClusterID,
 			Role:      pki.RoleProbe,
@@ -493,6 +496,14 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	}
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	// Re-check membership/revocation after issuing so a concurrent removal
+	// cannot leave an unrevoked freshly issued certificate (audit #143).
+	if err := s.stillMember(ctx, target); err != nil {
+		if revErr := s.Authority.Revoke(ctx, issued.Leaf); revErr != nil {
+			s.Log.Warn("revoking certificate issued during removal race failed", "node_id", target.NodeID, "err", revErr)
+		}
+		return nil, err
 	}
 	return &pb.RenewCertificateResponse{CertificateChainDer: issued.ChainDER, CaBundleDer: issued.BundleDER}, nil
 }
@@ -639,6 +650,10 @@ func (s *Service) now() time.Time {
 // admin; requested_by is for the log only. It only calls removeLocal: a
 // follower answers FAILED_PRECONDITION and never forwards again.
 func (s *Service) RemoveNode(ctx context.Context, req *pb.RemoveNodeRequest) (*pb.RemoveNodeResponse, error) {
+	peer, ok := clusternet.Peer(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "client certificate required")
+	}
 	nodeID := req.GetNodeId()
 	if nodeID == "" {
 		return nil, status.Error(codes.InvalidArgument, "node ID is required")
@@ -646,6 +661,9 @@ func (s *Service) RemoveNode(ctx context.Context, req *pb.RemoveNodeRequest) (*p
 	if !s.Node.IsLeader() {
 		_, leaderID := s.Node.Leader()
 		return nil, status.Errorf(codes.FailedPrecondition, errNotLeaderFormat, leaderID)
+	}
+	if err := s.stillMember(ctx, peer); err != nil {
+		return nil, err
 	}
 	s.Log.Info("cluster node removal forwarded", "node_id", nodeID, "requested_by", req.GetRequestedBy())
 

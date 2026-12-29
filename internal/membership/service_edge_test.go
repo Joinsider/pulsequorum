@@ -656,6 +656,44 @@ func TestServiceRenewCertificate(t *testing.T) {
 		}
 	})
 
+	t.Run("non-member voter cannot forward a probe renewal", func(t *testing.T) {
+		removedLeaf := leafOf(t, e, pki.Identity{ClusterID: e.clusterID(t), NodeID: uuid.NewString(), Role: pki.RoleVoter})
+		_, err := base(leader).RenewCertificate(peerCtxWithCert(e.ctx, removedLeaf),
+			&pb.RenewCertificateRequest{CsrDer: csr, ForwardNodeId: probeID, ForwardTenantId: cluster.DefaultTenantID, ForwardCertificateDer: probeLeaf.Raw})
+		if codeOf(err) != codes.PermissionDenied {
+			t.Fatalf("err = %v, want PermissionDenied", err)
+		}
+	})
+
+	t.Run("renewal racing node removal revokes newly issued leaf", func(t *testing.T) {
+		if _, err := e.node.Apply(e.ctx, cluster.NewSetFeatureLevel(uuid.NewString(), cluster.CommandVersion)); err != nil {
+			t.Fatal(err)
+		}
+		raceProbe := uuid.NewString()
+		registerProbe(t, e, raceProbe)
+		raceLeaf := leafOf(t, e, pki.Identity{ClusterID: e.clusterID(t), NodeID: raceProbe, Role: pki.RoleProbe, TenantID: cluster.DefaultTenantID})
+		s := base(leader)
+		revoked := false
+		// Simulate RevokeNode landing after the initial stillMember check and before the post-issue check.
+		st := &raceRevokeState{State: e.state, target: raceProbe}
+		s.State = st
+		s.Authority = &clusterpki.Authority{State: st, Cluster: hookNode{Node: e.node, hook: func(cmd *pb.Command) (cluster.ApplyResult, error, bool) {
+			if cmd.GetRecordIssuedCertificate() != nil {
+				st.triggerRevoke = true
+			}
+			if cmd.GetRevokeCertificate() != nil {
+				revoked = true
+			}
+			return cluster.ApplyResult{}, nil, false
+		}}, Keyring: e.auth.Keyring}
+		if _, err := s.RenewCertificate(peerCtxWithCert(e.ctx, raceLeaf), &pb.RenewCertificateRequest{CsrDer: csr}); codeOf(err) != codes.PermissionDenied {
+			t.Fatalf("err = %v, want PermissionDenied", err)
+		}
+		if !revoked {
+			t.Fatal("expected newly issued certificate to be revoked after racing removal")
+		}
+	})
+
 	t.Run("voter forwards a probe renewal on the leader", func(t *testing.T) {
 		_, err := base(leader).RenewCertificate(peerCtxWithCert(e.ctx, voterLeaf),
 			&pb.RenewCertificateRequest{CsrDer: csr, ForwardNodeId: probeID, ForwardTenantId: cluster.DefaultTenantID})
@@ -829,4 +867,21 @@ func TestServiceUpdateAddress(t *testing.T) {
 			t.Fatalf("member = %+v", members[0])
 		}
 	})
+}
+
+type raceRevokeState struct {
+	store.State
+	target        string
+	triggerRevoke bool
+}
+
+func (s *raceRevokeState) ListRevokedNodes(ctx context.Context) ([]store.RevokedNode, error) {
+	list, err := s.State.ListRevokedNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s.triggerRevoke {
+		list = append(list, store.RevokedNode{NodeID: s.target, RevokedMs: time.Now().UnixMilli()})
+	}
+	return list, nil
 }

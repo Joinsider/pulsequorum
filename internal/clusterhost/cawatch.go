@@ -68,6 +68,9 @@ func (h *Host) watchCA(ctx context.Context) {
 }
 
 func (h *Host) followCA(ctx context.Context, w *caWatch) {
+	if err := h.Revocations.Reload(ctx, h.state); err != nil && ctx.Err() == nil {
+		h.log.Warn("reloading the certificate revocation list failed", "err", err)
+	}
 	bundle, _, err := h.Authority.Bundle(ctx)
 	if err != nil {
 		if ctx.Err() == nil && !errors.Is(err, clusterpki.ErrNoCA) {
@@ -87,7 +90,13 @@ func (h *Host) followCA(ctx context.Context, w *caWatch) {
 // stillTrusted reports whether a connection may stay open. An error while
 // reading the state closes nothing: the handshake checks again anyway.
 func (h *Host) stillTrusted(ctx context.Context, bundle []*x509.Certificate, leaf *x509.Certificate) bool {
-	return pki.IssuerOf(leaf, bundle) != nil && !errors.Is(h.Authority.AcceptLeaf(ctx, leaf), clusterpki.ErrUntrustedLeaf)
+	if pki.IssuerOf(leaf, bundle) == nil {
+		return false
+	}
+	if h.Revocations.IsLeafRevoked(leaf) {
+		return false
+	}
+	return !errors.Is(h.Authority.AcceptLeaf(ctx, leaf), clusterpki.ErrUntrustedLeaf)
 }
 
 // followActiveCA replaces a stale certificate, the leader at once and the

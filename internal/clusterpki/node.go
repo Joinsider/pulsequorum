@@ -54,6 +54,25 @@ func (r *Revocations) RevokedNode(nodeID string) (time.Time, bool) {
 	return at, ok
 }
 
+// IsLeafRevoked reports whether leaf is revoked by serial or by node
+// revocation (using the same backdate rule as pki.Verifier.Verify).
+func (r *Revocations) IsLeafRevoked(leaf *x509.Certificate) bool {
+	if r == nil || leaf == nil {
+		return false
+	}
+	if r.Revoked(pki.SerialString(leaf)) {
+		return true
+	}
+	id, err := pki.IdentityOf(leaf)
+	if err != nil {
+		return false
+	}
+	if at, ok := r.RevokedNode(id.NodeID); ok && !leaf.NotBefore.Add(pki.Backdate).After(at) {
+		return true
+	}
+	return false
+}
+
 // Reload reads the lists from the state.
 func (r *Revocations) Reload(ctx context.Context, state store.State) error {
 	certs, err := state.ListRevokedCerts(ctx)

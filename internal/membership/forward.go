@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
+	"github.com/joinsider/pulsequorum/internal/clusternet"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 )
 
@@ -19,6 +20,10 @@ import (
 // applies; a follower answers FAILED_PRECONDITION and never forwards again,
 // so forwarding cannot loop.
 func (s *Service) Apply(ctx context.Context, req *pb.ApplyRequest) (*pb.ApplyResponse, error) {
+	peer, ok := clusternet.Peer(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "client certificate required")
+	}
 	cmd := req.GetCommand()
 	if cmd == nil {
 		return nil, status.Error(codes.InvalidArgument, "command is required")
@@ -26,6 +31,9 @@ func (s *Service) Apply(ctx context.Context, req *pb.ApplyRequest) (*pb.ApplyRes
 	if !s.Node.IsLeader() {
 		_, leaderID := s.Node.Leader()
 		return nil, status.Errorf(codes.FailedPrecondition, "not the leader; leader=%s", leaderID)
+	}
+	if err := s.stillMember(ctx, peer); err != nil {
+		return nil, err
 	}
 
 	res, err := s.Node.ApplyLocal(ctx, cmd)

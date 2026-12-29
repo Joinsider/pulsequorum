@@ -32,6 +32,7 @@ type caFixture struct {
 	now     time.Time
 	leader  bool
 	members []cluster.Member
+	revoked []store.RevokedNode
 	// answers maps a Raft address to the status it answers; nil is no answer.
 	answers  map[string]*pb.GetStatusResponse
 	nodes    []store.Node
@@ -308,6 +309,10 @@ func (s caTestState) GetIssuedCert(_ context.Context, serial string) (store.Issu
 		return store.IssuedCert{}, store.ErrNotFound
 	}
 	return rec, nil
+}
+
+func (s caTestState) ListRevokedNodes(context.Context) ([]store.RevokedNode, error) {
+	return slices.Clone(s.f.revoked), nil
 }
 
 func (s caTestState) CommandLevel(context.Context) (uint32, error) { return s.f.level, nil }

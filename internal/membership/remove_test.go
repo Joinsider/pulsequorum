@@ -16,6 +16,7 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/store"
 )
 
 // fakeRemoveNode is a Raft node with a fixed configuration. RemoveServer and
@@ -29,6 +30,7 @@ type fakeRemoveNode struct {
 	removeErr  error
 	applyErr   error
 	removed    []string
+	applied    []*pb.Command
 }
 
 func (f *fakeRemoveNode) IsLeader() bool               { return f.leader }
@@ -44,7 +46,8 @@ func (f *fakeRemoveNode) RemoveServer(id string, _ uint64, _ time.Duration) (uin
 	f.removed = append(f.removed, id)
 	return 2, nil
 }
-func (f *fakeRemoveNode) Apply(context.Context, *pb.Command) (cluster.ApplyResult, error) {
+func (f *fakeRemoveNode) Apply(_ context.Context, cmd *pb.Command) (cluster.ApplyResult, error) {
+	f.applied = append(f.applied, cmd)
 	return cluster.ApplyResult{}, f.applyErr
 }
 
@@ -120,11 +123,12 @@ func TestServiceRemoveNode(t *testing.T) {
 			wantCode:  codes.Unavailable,
 		},
 	}
+	voterCtx := peerCtxWithCert(context.Background(), voterPeerLeaf(t, "n2"))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			node := &fakeRemoveNode{leader: tc.leader, selfID: "n1", leaderAddr: "10.0.0.1:8443", members: threeVoters(), removeErr: tc.removeErr}
-			s := &Service{Node: node, Manager: &Manager{Raft: node, Log: slog.New(slog.DiscardHandler)}, Log: slog.New(slog.DiscardHandler)}
-			resp, err := s.RemoveNode(context.Background(), tc.req)
+			s := &Service{Node: node, State: memberListState{}, Manager: &Manager{Raft: node, Log: slog.New(slog.DiscardHandler)}, Log: slog.New(slog.DiscardHandler)}
+			resp, err := s.RemoveNode(voterCtx, tc.req)
 			if tc.wantCode != codes.OK {
 				if status.Code(err) != tc.wantCode {
 					t.Fatalf("code = %v (err %v), want %v", status.Code(err), err, tc.wantCode)
@@ -142,6 +146,42 @@ func TestServiceRemoveNode(t *testing.T) {
 				t.Errorf("removed = %v, want %v", node.removed, tc.wantRemove)
 			}
 		})
+	}
+
+	t.Run("missing peer or revoked voter rejected", func(t *testing.T) {
+		node := &fakeRemoveNode{leader: true, selfID: "n1", leaderAddr: "10.0.0.1:8443", members: threeVoters()}
+		s := &Service{Node: node, State: memberListState{revoked: []store.RevokedNode{{NodeID: "n2"}}}, Manager: &Manager{Raft: node, Log: slog.New(slog.DiscardHandler)}, Log: slog.New(slog.DiscardHandler)}
+		if _, err := s.RemoveNode(context.Background(), &pb.RemoveNodeRequest{NodeId: "n3"}); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("missing peer code = %v, want Unauthenticated", status.Code(err))
+		}
+		if _, err := s.RemoveNode(voterCtx, &pb.RemoveNodeRequest{NodeId: "n3"}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("revoked voter code = %v, want PermissionDenied", status.Code(err))
+		}
+		if len(node.removed) != 0 {
+			t.Fatalf("removed = %v, want empty", node.removed)
+		}
+	})
+}
+
+func TestManagerRemoveRetriesUnrevokedVoter(t *testing.T) {
+	node := &fakeRemoveNode{
+		leader: true, selfID: "n1",
+		members: []cluster.Member{
+			{ID: "n1", Address: "10.0.0.1:8443", Voter: true},
+			{ID: "n2", Address: "10.0.0.2:8443", Voter: true},
+		},
+	}
+	st := memberListState{nodes: []store.Node{{ID: "n3", Role: store.NodeRoleVoter}}}
+	m := &Manager{Raft: node, State: st, Log: slog.New(slog.DiscardHandler)}
+	removal, err := m.Remove(context.Background(), "n3", "admin-user")
+	if err != nil {
+		t.Fatalf("retry voter revocation failed: %v", err)
+	}
+	if removal.VotersLeft != 2 || removal.Warning == "" {
+		t.Fatalf("removal = %+v, want 2 voters with warning", removal)
+	}
+	if len(node.applied) != 1 || node.applied[0].GetRevokeNode().GetNodeId() != "n3" {
+		t.Fatalf("expected RevokeNode for n3, got %+v", node.applied)
 	}
 }
 

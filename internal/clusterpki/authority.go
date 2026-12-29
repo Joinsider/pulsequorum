@@ -290,31 +290,41 @@ func (a *Authority) record(ctx context.Context, leaf *x509.Certificate, nodeID, 
 
 // AcceptLeaf is the pki.Verifier.Accept of a cluster node. While an emergency
 // rotation has two CAs, a certificate of the compromised CA is accepted only
-// if the cluster recorded it for that node: whoever holds the old key can sign
-// any certificate, but cannot record it. State errors reject.
+// if the cluster recorded it for that node and CA: whoever holds the old key
+// can sign any certificate, but cannot record it. State errors reject.
+// Only the CA introduced by the current rotation is exempt (matching
+// rotationOf), so a second consecutive emergency rotation does not exempt the
+// newly compromised CA (audit #51).
 func (a *Authority) AcceptLeaf(ctx context.Context, leaf *x509.Certificate) error {
 	cas, err := a.State.ListClusterCAs(ctx)
 	if err != nil {
 		return fmt.Errorf("read cluster CAs: %w", err)
 	}
-	emergency := false
-	for _, c := range cas {
-		emergency = emergency || c.Emergency
-	}
-	if len(cas) < 2 || !emergency {
+	if len(cas) < 2 {
 		return nil
 	}
-	for _, c := range cas {
-		if !c.Emergency {
-			continue
-		}
-		cert, err := x509.ParseCertificate(c.CertDER)
-		if err != nil {
-			return fmt.Errorf("parse cluster CA: %w", err)
-		}
-		if leaf.CheckSignatureFrom(cert) == nil {
-			return nil
-		}
+	// cas[0] is the active CA; match membership.rotationOf to find which CA
+	// the current rotation introduced.
+	introduced, compromised := cas[1], cas[0]
+	if cas[1].State == store.CAStatePrevious {
+		introduced, compromised = cas[0], cas[1]
+	}
+	if !introduced.Emergency {
+		return nil
+	}
+	introducedCert, err := x509.ParseCertificate(introduced.CertDER)
+	if err != nil {
+		return fmt.Errorf("parse cluster CA: %w", err)
+	}
+	if leaf.CheckSignatureFrom(introducedCert) == nil {
+		return nil
+	}
+	compromisedCert, err := x509.ParseCertificate(compromised.CertDER)
+	if err != nil {
+		return fmt.Errorf("parse cluster CA: %w", err)
+	}
+	if leaf.CheckSignatureFrom(compromisedCert) != nil {
+		return ErrUntrustedLeaf
 	}
 	id, err := pki.IdentityOf(leaf)
 	if err != nil {
@@ -326,7 +336,7 @@ func (a *Authority) AcceptLeaf(ctx context.Context, leaf *x509.Certificate) erro
 		return ErrUntrustedLeaf
 	case err != nil:
 		return fmt.Errorf("read issued certificate: %w", err)
-	case rec.NodeID != id.NodeID:
+	case rec.NodeID != id.NodeID || rec.CAFingerprint != compromised.Fingerprint:
 		return ErrUntrustedLeaf
 	}
 	return nil
@@ -522,11 +532,31 @@ func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.
 	if id, err := pki.IdentityOf(current); err != nil || id != peer {
 		return Issued{}, ErrUntrustedLeaf
 	}
-	if pki.IssuerOf(current, bundle) == nil {
+	issuer := pki.IssuerOf(current, bundle)
+	if issuer == nil {
 		return Issued{}, ErrUntrustedLeaf
 	}
 	if err := a.AcceptLeaf(ctx, current); err != nil {
 		return Issued{}, err
+	}
+	// Outside emergency mode, refuse to renew an unrecorded leaf when this
+	// node already has an unexpired recorded certificate from the same CA, so
+	// a holder of a leaked CA key cannot launder a forged certificate into a
+	// recorded one before an emergency rotation (audit #52).
+	if _, err := a.State.GetIssuedCert(ctx, pki.SerialString(current)); errors.Is(err, store.ErrNotFound) {
+		all, listErr := a.State.ListIssuedCerts(ctx)
+		if listErr != nil {
+			return Issued{}, fmt.Errorf("read issued certificates: %w", listErr)
+		}
+		issuerFP := pki.Fingerprint(issuer)
+		nowMs := a.now().UnixMilli()
+		for _, c := range all {
+			if c.NodeID == peer.NodeID && c.CAFingerprint == issuerFP && c.NotAfterMs > nowMs {
+				return Issued{}, ErrUntrustedLeaf
+			}
+		}
+	} else if err != nil {
+		return Issued{}, fmt.Errorf("read issued certificate: %w", err)
 	}
 	return a.issue(ctx, csrDER, peer)
 }
