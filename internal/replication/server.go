@@ -13,6 +13,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
@@ -23,10 +24,11 @@ import (
 // Limits of the replication protocol. Oversized heartbeats are dropped, oversized
 // batches end the stream (FA-REP-01, ADR 0006).
 const (
-	maxFetchLimit   = 5000
-	maxPushBatch    = 1000
-	maxMessageBytes = 1024
-	maxDetailsBytes = 16 << 10
+	maxFetchLimit         = 5000
+	maxPushBatch          = 1000
+	maxFetchResponseBytes = 3 << 20
+	maxMessageBytes       = 1024
+	maxDetailsBytes       = 16 << 10
 )
 
 // Server implements pb.ReplicationServiceServer on the cluster port. Only voters
@@ -97,7 +99,19 @@ func (s *Server) FetchRange(ctx context.Context, req *pb.FetchRangeRequest) (*pb
 	if err != nil {
 		return nil, s.storeErr("fetch range", err)
 	}
-	return &pb.FetchRangeResponse{Heartbeats: heartbeatsToPB(hbs), More: more}, nil
+	pbs := heartbeatsToPB(hbs)
+	end := 0
+	used := 0
+	for end < len(pbs) {
+		sz := proto.Size(&pb.FetchRangeResponse{Heartbeats: []*pb.Heartbeat{pbs[end]}})
+		if end > 0 && used+sz > maxFetchResponseBytes {
+			more = true
+			break
+		}
+		used += sz
+		end++
+	}
+	return &pb.FetchRangeResponse{Heartbeats: pbs[:end], More: more}, nil
 }
 
 // StreamHeartbeats stores the heartbeats pushed by a voter and answers every

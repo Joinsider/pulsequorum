@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
@@ -27,6 +28,8 @@ import (
 const (
 	probeProtocolVersion = 1
 	maxSnapshotChunk     = 500
+	maxRemovedChunk      = 10_000
+	maxWireChunkBytes    = 3 << 20
 	monitorPageSize      = 1000
 	registerProbeTimeout = 10 * time.Second
 )
@@ -370,36 +373,49 @@ func (s *Server) sendSnapshot(
 	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
 	nowMs := s.now().UnixMilli()
 
-	if len(upserts) == 0 {
-		return stream.Send(&pb.SubscribeResponse{
-			Revision:                revision,
-			FullSnapshot:            true,
-			StreamPosition:          pos,
-			Voters:                  voters,
-			ServerTimeMs:            nowMs,
-			ActiveCaFingerprint:     activeCA,
-			ActiveCaAlgorithm:       algorithm,
-			TrustBundleFingerprints: bundleFPs,
-		})
+	baseSize := proto.Size(&pb.SubscribeResponse{Revision: revision})
+	cur := &pb.SubscribeResponse{
+		Revision:                revision,
+		FullSnapshot:            true,
+		StreamPosition:          pos,
+		Voters:                  voters,
+		ServerTimeMs:            nowMs,
+		ActiveCaFingerprint:     activeCA,
+		ActiveCaAlgorithm:       algorithm,
+		TrustBundleFingerprints: bundleFPs,
 	}
-	for i := 0; i < len(upserts); i += maxSnapshotChunk {
-		end := min(i+maxSnapshotChunk, len(upserts))
-		resp := &pb.SubscribeResponse{
-			Revision: revision,
-			Upserts:  upserts[i:end],
-		}
-		if i == 0 {
-			resp.FullSnapshot = true
-			resp.StreamPosition = pos
-			resp.Voters = voters
-			resp.ServerTimeMs = nowMs
-			resp.ActiveCaFingerprint = activeCA
-			resp.ActiveCaAlgorithm = algorithm
-			resp.TrustBundleFingerprints = bundleFPs
-		}
-		if err := stream.Send(resp); err != nil {
+	chunkBytes := proto.Size(cur)
+	sentFirst := false
+	flush := func() error {
+		if err := stream.Send(cur); err != nil {
 			return err
 		}
+		sentFirst = true
+		cur = &pb.SubscribeResponse{Revision: revision}
+		chunkBytes = baseSize
+		return nil
+	}
+
+	for _, pm := range upserts {
+		itemBytes := proto.Size(&pb.SubscribeResponse{Upserts: []*pb.ProbeMonitor{pm}})
+		if baseSize+itemBytes > maxWireChunkBytes {
+			s.log.Error("skipping oversized monitor in probe snapshot", "node_id", nodeID, "monitor_id", pm.GetId(), "bytes", itemBytes)
+			continue
+		}
+		if len(cur.Upserts) > 0 && (len(cur.Upserts) >= maxSnapshotChunk || chunkBytes+itemBytes > maxWireChunkBytes) {
+			if err := flush(); err != nil {
+				return err
+			}
+		} else if len(cur.Upserts) == 0 && !sentFirst && chunkBytes+itemBytes > maxWireChunkBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		cur.Upserts = append(cur.Upserts, pm)
+		chunkBytes += itemBytes
+	}
+	if !sentFirst || len(cur.Upserts) > 0 {
+		return flush()
 	}
 	return nil
 }
@@ -414,34 +430,67 @@ func (s *Server) sendDeltas(
 ) error {
 	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
 	nowMs := s.now().UnixMilli()
-	if len(upserts) == 0 {
-		return stream.Send(&pb.SubscribeResponse{
-			Revision:                revision,
-			RemovedMonitorIds:       removed,
-			Voters:                  voters,
-			ServerTimeMs:            nowMs,
-			ActiveCaFingerprint:     activeCA,
-			ActiveCaAlgorithm:       algorithm,
-			TrustBundleFingerprints: bundleFPs,
-		})
+
+	baseSize := proto.Size(&pb.SubscribeResponse{Revision: revision})
+	cur := &pb.SubscribeResponse{
+		Revision:                revision,
+		Voters:                  voters,
+		ServerTimeMs:            nowMs,
+		ActiveCaFingerprint:     activeCA,
+		ActiveCaAlgorithm:       algorithm,
+		TrustBundleFingerprints: bundleFPs,
 	}
-	for i := 0; i < len(upserts); i += maxSnapshotChunk {
-		end := min(i+maxSnapshotChunk, len(upserts))
-		resp := &pb.SubscribeResponse{
-			Revision: revision,
-			Upserts:  upserts[i:end],
-		}
-		if i == 0 {
-			resp.RemovedMonitorIds = removed
-			resp.Voters = voters
-			resp.ServerTimeMs = nowMs
-			resp.ActiveCaFingerprint = activeCA
-			resp.ActiveCaAlgorithm = algorithm
-			resp.TrustBundleFingerprints = bundleFPs
-		}
-		if err := stream.Send(resp); err != nil {
+	chunkBytes := proto.Size(cur)
+	sentFirst := false
+	flush := func() error {
+		if err := stream.Send(cur); err != nil {
 			return err
 		}
+		sentFirst = true
+		cur = &pb.SubscribeResponse{Revision: revision}
+		chunkBytes = baseSize
+		return nil
+	}
+
+	for _, id := range removed {
+		itemBytes := proto.Size(&pb.SubscribeResponse{RemovedMonitorIds: []string{id}})
+		if baseSize+itemBytes > maxWireChunkBytes {
+			s.log.Error("skipping oversized removed monitor ID in probe delta", "bytes", itemBytes)
+			continue
+		}
+		if len(cur.RemovedMonitorIds) > 0 && (len(cur.RemovedMonitorIds) >= maxRemovedChunk || chunkBytes+itemBytes > maxWireChunkBytes) {
+			if err := flush(); err != nil {
+				return err
+			}
+		} else if len(cur.RemovedMonitorIds) == 0 && !sentFirst && chunkBytes+itemBytes > maxWireChunkBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		cur.RemovedMonitorIds = append(cur.RemovedMonitorIds, id)
+		chunkBytes += itemBytes
+	}
+	for _, pm := range upserts {
+		itemBytes := proto.Size(&pb.SubscribeResponse{Upserts: []*pb.ProbeMonitor{pm}})
+		if baseSize+itemBytes > maxWireChunkBytes {
+			s.log.Error("skipping oversized monitor in probe delta", "monitor_id", pm.GetId(), "bytes", itemBytes)
+			continue
+		}
+		hasItems := len(cur.Upserts) > 0 || len(cur.RemovedMonitorIds) > 0
+		if hasItems && (len(cur.Upserts) >= maxSnapshotChunk || chunkBytes+itemBytes > maxWireChunkBytes) {
+			if err := flush(); err != nil {
+				return err
+			}
+		} else if !hasItems && !sentFirst && chunkBytes+itemBytes > maxWireChunkBytes {
+			if err := flush(); err != nil {
+				return err
+			}
+		}
+		cur.Upserts = append(cur.Upserts, pm)
+		chunkBytes += itemBytes
+	}
+	if !sentFirst || len(cur.RemovedMonitorIds) > 0 || len(cur.Upserts) > 0 {
+		return flush()
 	}
 	return nil
 }

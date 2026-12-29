@@ -21,6 +21,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/joinsider/pulsequorum/internal/backoff"
 	"github.com/joinsider/pulsequorum/internal/checker"
@@ -41,6 +42,7 @@ const (
 	defaultMaxBackoff           = 30 * time.Second
 	defaultMaxUploadWindow      = 4
 	defaultUploadBatchSize      = 500
+	maxUploadBatchBytes         = 3 << 20
 	defaultRenewalCheckInterval = time.Hour
 	renewCallTimeout            = 15 * time.Second
 	// defaultReissueInterval bounds how often the probe follows a changed CA or
@@ -743,19 +745,30 @@ func (c *Client) acquireUploadSlot(ctx context.Context, inflight chan<- struct{}
 }
 
 func (c *Client) sendUploadBatch(ctx context.Context, stream pb.ProbeService_UploadHeartbeatsClient, hbs []store.Heartbeat, lost uint64, lostSent *bool, sentUpTo *uint64, cancelSession context.CancelFunc) bool {
-	req := &pb.UploadHeartbeatsRequest{
-		Heartbeats: heartbeatsToPB(hbs),
-	}
+	pbs := heartbeatsToPB(hbs)
+	req := &pb.UploadHeartbeatsRequest{}
+	used := 0
 	if !*lostSent {
 		req.LostBelow = lost
+		used = proto.Size(req)
 		*lostSent = true
 	}
+	end := 0
+	for end < len(pbs) {
+		sz := proto.Size(&pb.UploadHeartbeatsRequest{Heartbeats: []*pb.Heartbeat{pbs[end]}})
+		if end > 0 && used+sz > maxUploadBatchBytes {
+			break
+		}
+		used += sz
+		end++
+	}
+	req.Heartbeats = pbs[:end]
 	if err := stream.Send(req); err != nil {
 		c.abortUploadOnErr(ctx, cancelSession, "sending heartbeats failed", err)
 		return false
 	}
-	if len(hbs) > 0 {
-		*sentUpTo = hbs[len(hbs)-1].Seq
+	if end > 0 {
+		*sentUpTo = hbs[end-1].Seq
 	}
 	return true
 }
