@@ -120,6 +120,13 @@ export const OMITTED: unique symbol = Symbol('omitted');
 /** Placeholder the API returns in place of a stored secret (ADR 0015). */
 export const SECRET_MASK = '***';
 
+/**
+ * Map properties of a monitor config that hold the secrets of `${{Name}}` placeholders
+ * (ADR 0049), mapped to the text property they belong to. They are edited below that
+ * text (SecretPlaceholders) instead of as a key/value list.
+ */
+export const PLACEHOLDER_SECRET_FIELDS: Readonly<Record<string, string>> = { bodySecrets: 'body' };
+
 /** True for the placeholder that stands for a secret the server keeps. */
 export function isStoredSecret(value: unknown): boolean {
   return value === SECRET_MASK;

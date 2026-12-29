@@ -196,13 +196,14 @@ describe('ChannelEditorPage', () => {
       scope?: 'tenant' | 'system';
       load?: ReturnType<typeof vi.fn>;
       create?: ReturnType<typeof vi.fn>;
+      update?: ReturnType<typeof vi.fn>;
     }
 
     function mount(options: Mount = {}) {
       const api = {
         get: options.load ?? vi.fn(() => of(options.channel as NotificationChannel)),
         create: options.create ?? vi.fn(() => of({ ...SHOUTRRR })),
-        update: vi.fn(() => of({ ...SHOUTRRR })),
+        update: options.update ?? vi.fn(() => of({ ...SHOUTRRR })),
       };
       TestBed.configureTestingModule({
         imports: [
@@ -434,6 +435,90 @@ describe('ChannelEditorPage', () => {
 
       expect(text(fixture)).toContain('channels.system.eventsHint');
       expect(text(fixture)).not.toContain('channels.editor.events');
+    });
+
+    describe('template secrets (${{Name}}, ADR 0049)', () => {
+      const WITH_SECRET: NotificationChannel = {
+        ...WEBHOOK,
+        webhook: {
+          ...WEBHOOK.webhook!,
+          bodyTemplate: '{"token":"${{Token}}"}',
+          templateSecrets: { Token: '***' },
+        },
+      };
+
+      it('keeps a stored template secret and sends its mask when the placeholder stays', () => {
+        const { fixture, api } = mount({ channel: WITH_SECRET });
+        expect(text(fixture)).toContain('secretPlaceholders.stored');
+
+        fixture.debugElement.componentInstance['submit']();
+        expect(api.update).toHaveBeenCalledOnce();
+        expect(lastInput(api.update).webhook?.templateSecrets).toEqual({ Token: '***' });
+      });
+
+      it('sends a typed secret for a name of the body template', () => {
+        const { fixture, api, page } = mount({ channel: WEBHOOK });
+        page['form'].controls.webhook.controls.bodyTemplate.setValue('{"a":"${{Api}}"}');
+        fixture.detectChanges();
+        const row = page['form'].controls.webhook.controls.templateSecrets.controls[0];
+        row?.get('value')?.setValue('abc');
+
+        page['submit']();
+        expect(api.update).toHaveBeenCalledOnce();
+        expect(lastInput(api.update).webhook?.templateSecrets).toEqual({ Api: 'abc' });
+      });
+
+      it('refuses to save while a name of the body template has no secret', () => {
+        const { fixture, api, page } = mount({ channel: WEBHOOK });
+        page['form'].controls.webhook.controls.bodyTemplate.setValue('{"a":"${{Api}}"}');
+        fixture.detectChanges();
+
+        page['submit']();
+        fixture.detectChanges();
+        expect(api.update).not.toHaveBeenCalled();
+        expect(text(fixture)).toContain('secretPlaceholders.errors.missing');
+      });
+
+      it('leaves a dotless variable out of the payload when it has no secret', () => {
+        const { api, page } = mount({ channel: WEBHOOK });
+        page['form'].controls.webhook.controls.bodyTemplate.setValue('{"e":"${{event}}"}');
+
+        page['submit']();
+        expect(api.update).toHaveBeenCalledOnce();
+        expect(lastInput(api.update).webhook?.templateSecrets).toBeUndefined();
+      });
+
+      it('sends no template secrets when the body template has no placeholder', () => {
+        const { api, page } = mount({ channel: WEBHOOK });
+        page['form'].controls.webhook.controls.bodyTemplate.setValue('{"plain":true}');
+
+        page['submit']();
+        expect(lastInput(api.update).webhook?.templateSecrets).toBeUndefined();
+        expect(lastInput(api.update).webhook?.bodyTemplate).toBe('{"plain":true}');
+      });
+
+      it('shows the server error of the template secrets at the list', () => {
+        const update = vi.fn(() =>
+          throwError(
+            () =>
+              new HttpErrorResponse({
+                status: 422,
+                error: {
+                  type: 'about:blank',
+                  title: 'Validation Failed',
+                  status: 422,
+                  errors: [
+                    { field: '/webhook/templateSecrets', message: 'secret Token is unknown' },
+                  ],
+                },
+              }),
+          ),
+        );
+        const { fixture, page } = mount({ channel: WITH_SECRET, update });
+        page['submit']();
+        fixture.detectChanges();
+        expect(text(fixture)).toContain('secret Token is unknown');
+      });
     });
   });
 });

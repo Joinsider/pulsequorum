@@ -19,8 +19,10 @@ import { TranslocoPipe, TranslocoService } from '@jsverse/transloco';
 import { asapScheduler, observeOn, scan, switchMap } from 'rxjs';
 import { Icon } from '../../shared/icon/icon';
 import { PemField, isPemField } from './pem-field';
+import { SecretPlaceholders } from '../../shared/secret-placeholders/secret-placeholders-field';
 import {
   JsonSchema,
+  PLACEHOLDER_SECRET_FIELDS,
   SecretControl,
   asSchema,
   fieldKind,
@@ -56,6 +58,7 @@ import {
     TranslocoPipe,
     Icon,
     PemField,
+    SecretPlaceholders,
   ],
   templateUrl: './schema-field.html',
   styles: `
@@ -273,6 +276,23 @@ export class SchemaField {
     const control = this.control();
     return control instanceof SecretControl ? control.mode : null;
   });
+
+  /** The map of a placeholder text (see PLACEHOLDER_SECRET_FIELDS), or null if the schema has none. */
+  protected placeholderSecretsFor(textKey: string): FormArray | null {
+    const secretsKey = Object.keys(PLACEHOLDER_SECRET_FIELDS).find(
+      (key) => PLACEHOLDER_SECRET_FIELDS[key] === textKey,
+    );
+    const rows = secretsKey ? this.group().controls[secretsKey] : undefined;
+    return rows instanceof FormArray && this.group().controls[textKey] ? rows : null;
+  }
+
+  /** True for a map property that is edited below its text instead (see PLACEHOLDER_SECRET_FIELDS). */
+  protected isPlaceholderSecrets(key: string): boolean {
+    return (
+      Object.hasOwn(PLACEHOLDER_SECRET_FIELDS, key) &&
+      this.placeholderSecretsFor(PLACEHOLDER_SECRET_FIELDS[key]) !== null
+    );
+  }
 
   protected enableGroup(): void {
     this.control().enable();
