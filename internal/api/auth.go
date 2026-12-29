@@ -7,7 +7,7 @@ import (
 	"context"
 	"errors"
 	"math"
-	"net"
+	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -16,6 +16,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/auth"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/config"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -82,18 +83,34 @@ func refreshFromCookie(ctx context.Context) string {
 	return c.Value
 }
 
-// clientIP is the TCP peer address. Proxy headers are not trusted (a trusted
-// proxy list is future work), so they cannot be used to dodge throttling.
-func clientIP(ctx context.Context) string {
+// clientIP resolves the client address using the configured trusted proxies
+// and masks IPv6 addresses to /64.
+func (h *Handlers) clientIP(ctx context.Context) string {
 	_, r, ok := httpFrom(ctx)
 	if !ok {
 		return ""
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
+	return ratelimit.ClientIP(r, h.cfg.TrustedProxies)
+}
+
+func (h *Handlers) checkAuthCSRF(ctx context.Context) error {
+	_, r, ok := httpFrom(ctx)
+	if !ok {
+		return nil
 	}
-	return host
+	if origin := r.Header.Get("Origin"); origin != "" && !h.allowedOrigin(r) {
+		return &Problem{Status: http.StatusForbidden, Title: "Forbidden", Detail: "origin is not allowed"}
+	}
+	if ct := r.Header.Get("Content-Type"); ct != "" {
+		mediaType, _, err := mime.ParseMediaType(ct)
+		if err != nil || mediaType != "application/json" {
+			return &Problem{Status: http.StatusUnsupportedMediaType, Title: "Unsupported Media Type", Detail: "Content-Type must be application/json"}
+		}
+	}
+	if r.Header.Get("Sec-Fetch-Site") == "cross-site" && r.Header.Get("X-Requested-With") != csrfHeader {
+		return &Problem{Status: http.StatusForbidden, Title: "Forbidden", Detail: "cross-site request rejected"}
+	}
+	return nil
 }
 
 func tokenBody(t auth.Tokens) gen.TokenResponse {
@@ -120,6 +137,8 @@ func authError(err error) error {
 		return &Problem{Status: http.StatusUnprocessableEntity, Title: problemTitleValidationFailed, Detail: err.Error()}
 	case errors.Is(err, store.ErrConflict):
 		return &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: "setup is already complete or the username is taken"}
+	case errors.Is(err, auth.ErrPasswordBusy):
+		return &Problem{Status: http.StatusServiceUnavailable, Title: problemTitleServiceUnavailable, Detail: "authentication is busy, retry", RetryAfter: 1}
 	case errors.Is(err, cluster.ErrNotApplied), errors.Is(err, cluster.ErrUnknownOutcome):
 		return &Problem{Status: http.StatusServiceUnavailable, Title: "Service Unavailable", Detail: "no leader available, retry", RetryAfter: 1}
 	}
@@ -133,6 +152,9 @@ func validUsername(name string) bool {
 
 // Setup creates the first platform admin with the one-time token (FA-AUTH-01).
 func (h *Handlers) Setup(ctx context.Context, req gen.SetupRequestObject) (gen.SetupResponseObject, error) {
+	if err := h.checkAuthCSRF(ctx); err != nil {
+		return nil, err
+	}
 	l, err := h.localAuth()
 	if err != nil {
 		return nil, err
@@ -155,6 +177,9 @@ func (h *Handlers) Setup(ctx context.Context, req gen.SetupRequestObject) (gen.S
 
 // Login checks the credentials (throttled per account and IP, FA-AUTH-04).
 func (h *Handlers) Login(ctx context.Context, req gen.LoginRequestObject) (gen.LoginResponseObject, error) {
+	if err := h.checkAuthCSRF(ctx); err != nil {
+		return nil, err
+	}
 	l, err := h.localAuth()
 	if err != nil {
 		return nil, err
@@ -162,7 +187,7 @@ func (h *Handlers) Login(ctx context.Context, req gen.LoginRequestObject) (gen.L
 	if req.Body == nil {
 		return nil, unauthorized("invalid username or password")
 	}
-	t, err := l.Login(ctx, req.Body.Username, req.Body.Password, clientIP(ctx))
+	t, err := l.Login(ctx, req.Body.Username, req.Body.Password, h.clientIP(ctx))
 	if err != nil {
 		return nil, authError(err)
 	}

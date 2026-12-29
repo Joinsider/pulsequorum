@@ -229,7 +229,17 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}()
 
 	if cfg.AuthMode == config.AuthLocal {
-		deps.local = auth.NewLocal(auth.LocalOptions{State: state, Cluster: coord, Keyring: keyring, Logger: log, Now: clock})
+		deps.local = auth.NewLocal(auth.LocalOptions{
+			State:   state,
+			Cluster: coord,
+			Keyring: keyring,
+			Logger:  log,
+			Now:     clock,
+			SyncRead: func(callCtx context.Context) error {
+				_, err := deps.host.Node.WaitReadIndex(callCtx, 2*time.Second)
+				return err
+			},
+		})
 		deps.local.SetChangeSource(deps.host.Node.FSM().SubscribeChanges)
 		deps.host.SetOnVoterRemoved(func(callCtx context.Context, nodeID string) {
 			rCtx, cancel := context.WithTimeout(callCtx, 10*time.Second)

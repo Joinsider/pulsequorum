@@ -224,6 +224,31 @@ func TestCORSOrigins(t *testing.T) {
 	}
 }
 
+func TestTrustedProxies(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"NODE_NAME": "n1"}))
+	if err != nil || len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("default TrustedProxies = %v, %v; want empty", cfg.TrustedProxies, err)
+	}
+	cfg, err = Load(env(map[string]string{
+		"NODE_NAME":       "n1",
+		"TRUSTED_PROXIES": " 127.0.0.1 , 10.0.0.5/8 , ::1 , 2001:db8::1/64 ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 4 {
+		t.Fatalf("got %d prefixes, want 4: %v", len(cfg.TrustedProxies), cfg.TrustedProxies)
+	}
+	if got := cfg.TrustedProxies[1].String(); got != "10.0.0.0/8" {
+		t.Errorf("CIDR not masked: got %s, want 10.0.0.0/8", got)
+	}
+	for _, bad := range []string{"not-an-ip", "fe80::1%eth0", "10.0.0.0/99"} {
+		if _, err := Load(env(map[string]string{"NODE_NAME": "n1", "TRUSTED_PROXIES": bad})); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") {
+			t.Errorf("TRUSTED_PROXIES=%q: want error, got %v", bad, err)
+		}
+	}
+}
+
 // TestClusterJoin covers CLUSTER_JOIN (FA-CLU-03): a comma-separated list of
 // host:port seeds; empty entries are skipped, anything else must be host:port.
 func TestClusterJoin(t *testing.T) {

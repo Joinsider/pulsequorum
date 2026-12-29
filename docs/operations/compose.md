@@ -149,7 +149,7 @@ server {
 }
 ```
 
-The application does not evaluate `X-Forwarded-*` headers. The client IP for throttling is therefore the TCP address of the proxy.
+By default, the application does not evaluate `X-Forwarded-*` headers, so the client IP for throttling is the TCP address of the proxy. Set `TRUSTED_PROXIES` to a comma-separated list of reverse proxy IP addresses or CIDRs (for example `TRUSTED_PROXIES=127.0.0.1,::1`) to read the client IP from `X-Forwarded-For` when the request arrives from a trusted proxy. IPv6 addresses are rate-limited per `/64` prefix.
 
 ## Update
 

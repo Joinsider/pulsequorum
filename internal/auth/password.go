@@ -4,12 +4,14 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -35,10 +37,49 @@ const (
 // ErrInvalidHash is returned for hashes that are not a supported PHC string.
 var ErrInvalidHash = errors.New("invalid password hash")
 
+// ErrPasswordBusy is returned when the process-wide Argon2id concurrency cap
+// is saturated so parallel requests cannot exhaust node memory.
+var ErrPasswordBusy = errors.New("too many concurrent password operations")
+
+var (
+	argon2Sem            = make(chan struct{}, 4)
+	argon2AcquireTimeout = 200 * time.Millisecond
+)
+
+func acquireArgon2(ctx context.Context) (func(), error) {
+	select {
+	case argon2Sem <- struct{}{}:
+		return func() { <-argon2Sem }, nil
+	default:
+	}
+	timer := time.NewTimer(argon2AcquireTimeout)
+	defer timer.Stop()
+	select {
+	case argon2Sem <- struct{}{}:
+		return func() { <-argon2Sem }, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, ErrPasswordBusy
+	}
+}
+
 // HashPassword returns an Argon2id hash in PHC format
 // ($argon2id$v=19$m=…,t=…,p=…$salt$hash); parameters travel with the hash so
 // they can be raised later.
 func HashPassword(password string) (string, error) {
+	argon2Sem <- struct{}{}
+	defer func() { <-argon2Sem }()
+	return hashWith(password, DefaultArgon2)
+}
+
+// HashPasswordContext is HashPassword bounded by the Argon2id concurrency cap.
+func HashPasswordContext(ctx context.Context, password string) (string, error) {
+	release, err := acquireArgon2(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	return hashWith(password, DefaultArgon2)
 }
 
@@ -56,6 +97,22 @@ func hashWith(password string, p Argon2Params) (string, error) {
 // VerifyPassword checks password against an encoded hash in constant time.
 // needsRehash reports weaker parameters than DefaultArgon2.
 func VerifyPassword(password, encoded string) (ok, needsRehash bool, err error) {
+	argon2Sem <- struct{}{}
+	defer func() { <-argon2Sem }()
+	return verifyUnlocked(password, encoded)
+}
+
+// VerifyPasswordContext is VerifyPassword bounded by the Argon2id concurrency cap.
+func VerifyPasswordContext(ctx context.Context, password, encoded string) (ok, needsRehash bool, err error) {
+	release, err := acquireArgon2(ctx)
+	if err != nil {
+		return false, false, err
+	}
+	defer release()
+	return verifyUnlocked(password, encoded)
+}
+
+func verifyUnlocked(password, encoded string) (ok, needsRehash bool, err error) {
 	p, salt, want, err := decodeHash(encoded)
 	if err != nil {
 		return false, false, err
@@ -69,7 +126,7 @@ func VerifyPassword(password, encoded string) (ok, needsRehash bool, err error) 
 // dummyHash is verified for unknown users, so a login takes the same time
 // whether or not the account exists (FA-AUTH-04).
 var dummyHash = func() string {
-	h, err := HashPassword("dummy password for timing equalization")
+	h, err := hashWith("dummy password for timing equalization", DefaultArgon2)
 	if err != nil {
 		panic(err)
 	}
@@ -79,6 +136,15 @@ var dummyHash = func() string {
 // DummyVerify spends the same work as VerifyPassword and always fails.
 func DummyVerify(password string) {
 	_, _, _ = VerifyPassword(password, dummyHash)
+}
+
+// DummyVerifyContext spends the same work as VerifyPasswordContext and always fails.
+func DummyVerifyContext(ctx context.Context, password string) error {
+	_, _, err := VerifyPasswordContext(ctx, password, dummyHash)
+	if errors.Is(err, ErrPasswordBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
 }
 
 func decodeHash(encoded string) (Argon2Params, []byte, []byte, error) {

@@ -127,7 +127,10 @@ func (h *Handlers) CreateUser(ctx context.Context, req gen.CreateUserRequestObje
 	if err := auth.CheckPassword(req.Body.Password); err != nil {
 		return nil, unprocessable(err.Error())
 	}
-	hash, err := auth.HashPassword(req.Body.Password)
+	hash, err := auth.HashPasswordContext(ctx, req.Body.Password)
+	if errors.Is(err, auth.ErrPasswordBusy) {
+		return nil, authError(err)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("hash password: %w", err)
 	}
@@ -210,7 +213,10 @@ func (h *Handlers) UpdateUser(ctx context.Context, req gen.UpdateUserRequestObje
 		if err := auth.CheckPassword(*req.Body.Password); err != nil {
 			return nil, unprocessable(err.Error())
 		}
-		hash, err := auth.HashPassword(*req.Body.Password)
+		hash, err := auth.HashPasswordContext(ctx, *req.Body.Password)
+		if errors.Is(err, auth.ErrPasswordBusy) {
+			return nil, authError(err)
+		}
 		if err != nil {
 			return nil, fmt.Errorf("hash password: %w", err)
 		}

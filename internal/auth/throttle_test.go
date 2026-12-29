@@ -115,6 +115,34 @@ func TestThrottleKeysAreIndependent(t *testing.T) {
 	}
 }
 
+func TestThrottleReserveBlocksConcurrentAndPurgesExpired(t *testing.T) {
+	th := &Throttle{Free: 2, Base: time.Second, Max: 10 * time.Second, Limit: 10}
+	now := time.Unix(1_800_000_000, 0)
+	if wait := th.Reserve("acc", now); wait != 0 {
+		t.Fatalf("reserve 1 wait = %s, want 0", wait)
+	}
+	if wait := th.Reserve("acc", now); wait != 0 {
+		t.Fatalf("reserve 2 wait = %s, want 0", wait)
+	}
+	if wait := th.Reserve("acc", now); wait == 0 {
+		t.Fatal("reserve 3 bypassed Free while 2 attempts were in flight")
+	}
+	th.FailReserved("acc", now)
+	th.CancelReserved("acc")
+	if wait := th.Wait("acc", now); wait != 0 {
+		t.Fatalf("Wait after 1 failure = %s, want 0", wait)
+	}
+	th.Fail("old", now)
+	// Advance past Max to trigger periodic expired-entry purge.
+	th.Wait("other", now.Add(11*time.Second))
+	th.mu.Lock()
+	_, exists := th.entries["old"]
+	th.mu.Unlock()
+	if exists {
+		t.Error("expired entry 'old' was not purged periodically")
+	}
+}
+
 func TestThrottleEvictionKeepsLimit(t *testing.T) {
 	th := &Throttle{Free: 0, Base: time.Second, Max: time.Minute, Limit: 3}
 	now := time.Unix(1_800_000_000, 0)

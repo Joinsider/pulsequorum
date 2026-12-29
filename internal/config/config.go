@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -173,6 +174,10 @@ type Config struct {
 	// allowed to call the API from a browser (FA-API-05). The origin of
 	// PublicURL is always included.
 	CORSOrigins []string
+	// TrustedProxies lists reverse proxy IP addresses or CIDRs whose
+	// X-Forwarded-For header is used to determine the client IP for rate
+	// limits and login throttling. Empty trusts no proxy headers.
+	TrustedProxies []netip.Prefix
 	// MasterKey (base64) or MasterKeyFile provide the KEK (ADR 0011). Never log them.
 	MasterKey     string
 	MasterKeyFile string
@@ -327,6 +332,38 @@ func loadURLsAndCORS(get func(string, string) string, cfg *Config) []error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, loadCORSOrigins(get("CORS_ORIGINS", ""), cfg)...)
+	errs = append(errs, loadTrustedProxies(get("TRUSTED_PROXIES", ""), cfg)...)
+	return errs
+}
+
+func loadTrustedProxies(rawList string, cfg *Config) []error {
+	var errs []error
+	for _, raw := range strings.Split(rawList, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if strings.Contains(raw, "%") {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: IPv6 zone is not allowed in %q", raw))
+			continue
+		}
+		if strings.Contains(raw, "/") {
+			p, err := netip.ParsePrefix(raw)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: invalid CIDR %q", raw))
+				continue
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, p.Masked())
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: invalid IP address %q", raw))
+			continue
+		}
+		ip = ip.Unmap()
+		cfg.TrustedProxies = append(cfg.TrustedProxies, netip.PrefixFrom(ip, ip.BitLen()))
+	}
 	return errs
 }
 

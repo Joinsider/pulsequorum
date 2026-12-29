@@ -1836,6 +1836,17 @@ func (q *Queries) InsertUser(ctx context.Context, arg InsertUserParams) error {
 	return err
 }
 
+const isSessionFamilyRevoked = `-- name: IsSessionFamilyRevoked :one
+SELECT COUNT(*) FROM refresh_sessions WHERE family_id = ? AND revoked_ms > 0
+`
+
+func (q *Queries) IsSessionFamilyRevoked(ctx context.Context, familyID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, isSessionFamilyRevoked, familyID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const isTenantDeleted = `-- name: IsTenantDeleted :one
 SELECT CAST(COUNT(*) AS INTEGER) FROM deleted_tenants WHERE id = ?
 `

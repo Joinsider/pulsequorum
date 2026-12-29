@@ -41,7 +41,7 @@ type Server struct {
 // New creates a server. ui serves the single-page application for all
 // non-API paths.
 func New(cfg config.Config, log *slog.Logger, ui http.Handler) *Server {
-	return &Server{cfg: cfg, log: log, ui: ui, limits: newLimits(), closing: make(chan struct{})}
+	return &Server{cfg: cfg, log: log, ui: ui, limits: newLimits(cfg.TrustedProxies), closing: make(chan struct{})}
 }
 
 // WithAPI provides the services behind the REST API. It must be called before Run.

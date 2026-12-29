@@ -78,6 +78,17 @@ func (s *StateStore) GetSession(ctx context.Context, tokenHash string) (store.Se
 	return getSession(ctx, s.q, tokenHash)
 }
 
+// IsSessionFamilyRevoked reports whether any row of familyID has been revoked.
+func (s *StateStore) IsSessionFamilyRevoked(ctx context.Context, familyID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n, err := s.q.IsSessionFamilyRevoked(ctx, familyID)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return n > 0, nil
+}
+
 // ListUnrevokedSessionUsers returns the users with a refresh token that is
 // not revoked (ADR 0032).
 func (s *StateStore) ListUnrevokedSessionUsers(ctx context.Context) ([]store.SessionUser, error) {

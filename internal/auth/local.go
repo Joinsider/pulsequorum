@@ -21,6 +21,7 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -78,6 +79,9 @@ type LocalOptions struct {
 	Logger           *slog.Logger
 	Now              func() time.Time
 	SubscribeChanges func() (<-chan struct{}, func())
+	// SyncRead waits until local state has caught up with the leader; used by
+	// Logout so a lagging voter cannot silently skip revoking a session.
+	SyncRead func(ctx context.Context) error
 }
 
 // Tokens are the result of a login, setup or refresh. RefreshToken goes into
@@ -102,8 +106,9 @@ type Local struct {
 	setupHash    string
 	setupExpires time.Time
 
-	accounts *Throttle
-	ips      *Throttle
+	accounts   *Throttle
+	accountIPs *Throttle
+	ips        *Throttle
 }
 
 type signingKey struct {
@@ -123,8 +128,24 @@ func NewLocal(opts LocalOptions) *Local {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	// Global per-account cap uses a shorter max delay so an anonymous client
+	// from another IP cannot keep the owner locked out for 15 minutes; the
+	// account+IP throttle enforces the full progressive lockout.
+	softAccount := &Throttle{Free: accountFreeFailures, Base: time.Second, Max: 10 * time.Second, Limit: 100_000}
 	return &Local{opts: opts, keys: map[string]signingKey{},
-		accounts: NewThrottle(accountFreeFailures), ips: NewThrottle(ipFreeFailures)}
+		accounts: softAccount, accountIPs: NewThrottle(accountFreeFailures), ips: NewThrottle(ipFreeFailures)}
+}
+
+// asciiLower folds only ASCII A-Z to a-z so throttle keys match SQLite NOCASE
+// collation and Unicode look-alikes cannot share or clear another account's bucket.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 func privateKeyAAD(kid string) string { return "signing_keys/" + kid + "/private" }
@@ -425,7 +446,7 @@ func (l *Local) Setup(ctx context.Context, token, username, displayName, passwor
 	if err := CheckPassword(password); err != nil {
 		return Tokens{}, err
 	}
-	hash, err := HashPassword(password)
+	hash, err := HashPasswordContext(ctx, password)
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -458,37 +479,91 @@ func CheckPassword(password string) error {
 	return nil
 }
 
-// Login checks the credentials with throttling per account and per IP
+// Login checks the credentials with throttling per account, account+IP, and IP
 // (FA-AUTH-04) and starts a session.
 func (l *Local) Login(ctx context.Context, username, password, clientIP string) (Tokens, error) {
 	now := l.opts.Now()
-	accountKey := "u:" + strings.ToLower(strings.TrimSpace(username))
-	ipKey := "ip:" + clientIP
-	if wait := max(l.accounts.Wait(accountKey, now), l.ips.Wait(ipKey, now)); wait > 0 {
+	normIP := ratelimit.NormalizeIPKeyString(clientIP)
+	ipKey := "ip:" + normIP
+	trimmed := strings.TrimSpace(username)
+	if len(trimmed) == 0 || len(trimmed) > 64 {
+		// Never store unbounded usernames in the throttle maps.
+		if wait := l.ips.Reserve(ipKey, now); wait > 0 {
+			return Tokens{}, &ThrottledError{RetryAfter: wait}
+		}
+		if len(password) > MaxPasswordLen {
+			password = password[:MaxPasswordLen]
+		}
+		if err := DummyVerifyContext(ctx, password); err != nil {
+			l.ips.CancelReserved(ipKey)
+			return Tokens{}, err
+		}
+		l.ips.FailReserved(ipKey, now)
+		return Tokens{}, ErrInvalidCredentials
+	}
+
+	folded := asciiLower(trimmed)
+	accountKey := "u:" + folded
+	accountIPKey := "uip:" + folded + "|" + normIP
+
+	if wait := l.accountIPs.Reserve(accountIPKey, now); wait > 0 {
 		return Tokens{}, &ThrottledError{RetryAfter: wait}
 	}
+	if wait := l.accounts.Reserve(accountKey, now); wait > 0 {
+		l.accountIPs.CancelReserved(accountIPKey)
+		return Tokens{}, &ThrottledError{RetryAfter: wait}
+	}
+	if wait := l.ips.Reserve(ipKey, now); wait > 0 {
+		l.accountIPs.CancelReserved(accountIPKey)
+		l.accounts.CancelReserved(accountKey)
+		return Tokens{}, &ThrottledError{RetryAfter: wait}
+	}
+	failAll := func() {
+		l.accountIPs.FailReserved(accountIPKey, now)
+		l.accounts.FailReserved(accountKey, now)
+		l.ips.FailReserved(ipKey, now)
+	}
+	cancelAll := func() {
+		l.accountIPs.CancelReserved(accountIPKey)
+		l.accounts.CancelReserved(accountKey)
+		l.ips.CancelReserved(ipKey)
+	}
+
 	if len(password) > MaxPasswordLen {
 		// No stored password is that long. Hash a bounded prefix only to keep
 		// the timing of a normal failure, then fail.
-		DummyVerify(password[:MaxPasswordLen])
-		l.fail(accountKey, ipKey, now)
+		if err := DummyVerifyContext(ctx, password[:MaxPasswordLen]); err != nil {
+			cancelAll()
+			return Tokens{}, err
+		}
+		failAll()
 		return Tokens{}, ErrInvalidCredentials
 	}
-	u, err := l.opts.State.GetUserByUsername(ctx, strings.TrimSpace(username))
+	u, err := l.opts.State.GetUserByUsername(ctx, trimmed)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		DummyVerify(password)
-		l.fail(accountKey, ipKey, now)
+		if derr := DummyVerifyContext(ctx, password); derr != nil {
+			cancelAll()
+			return Tokens{}, derr
+		}
+		failAll()
 		return Tokens{}, ErrInvalidCredentials
 	case err != nil:
+		cancelAll()
 		return Tokens{}, err
 	}
-	ok, _, err := VerifyPassword(password, u.PasswordHash)
+	ok, _, err := VerifyPasswordContext(ctx, password, u.PasswordHash)
+	if errors.Is(err, ErrPasswordBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		cancelAll()
+		return Tokens{}, err
+	}
 	if err != nil || !ok || u.Disabled {
-		l.fail(accountKey, ipKey, now)
+		failAll()
 		return Tokens{}, ErrInvalidCredentials
 	}
-	l.accounts.Succeed(accountKey)
+	l.accountIPs.SucceedReserved(accountIPKey)
+	l.accounts.SucceedReserved(accountKey)
+	l.ips.CancelReserved(ipKey)
 	if err := l.checkTenant(ctx, u.TenantID); err != nil {
 		return Tokens{}, err
 	}
@@ -517,30 +592,26 @@ func (l *Local) checkTenant(ctx context.Context, tenantID string) error {
 	return nil
 }
 
-func (l *Local) fail(accountKey, ipKey string, now time.Time) {
-	l.accounts.Fail(accountKey, now)
-	l.ips.Fail(ipKey, now)
-}
-
 // startSession creates a token family and the first token pair.
 func (l *Local) startSession(ctx context.Context, u store.User) (Tokens, error) {
 	refresh, err := NewOpaqueToken()
 	if err != nil {
 		return Tokens{}, err
 	}
+	familyID := uuid.NewString()
 	expires := l.opts.Now().Add(RefreshTTL)
-	cmd := cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), uuid.NewString(), expires.UnixMilli())
+	cmd := cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli())
 	if _, err := l.apply(ctx, cmd); err != nil {
 		return Tokens{}, err
 	}
-	access, accessExp, err := l.issue(ctx, u)
+	access, accessExp, err := l.issue(ctx, u, familyID)
 	if err != nil {
 		return Tokens{}, err
 	}
 	return Tokens{AccessToken: access, AccessExpires: accessExp, RefreshToken: refresh, RefreshExpires: expires}, nil
 }
 
-func (l *Local) issue(ctx context.Context, u store.User) (string, time.Time, error) {
+func (l *Local) issue(ctx context.Context, u store.User, familyID string) (string, time.Time, error) {
 	kid, key, ok := l.active()
 	if !ok {
 		// A voter that started before it had caught up with the leader
@@ -554,9 +625,13 @@ func (l *Local) issue(ctx context.Context, u store.User) (string, time.Time, err
 	}
 	now := l.opts.Now()
 	exp := now.Add(AccessTTL)
+	jti := uuid.NewString()
+	if familyID != "" {
+		jti = familyID + ":" + jti
+	}
 	token, err := SignAccessToken(kid, key.priv, Claims{
 		Issuer: Issuer, Audience: Audience, Subject: u.ID, TenantID: u.TenantID, Roles: []string{u.Role},
-		IssuedAt: now.Unix(), NotBefore: now.Unix(), ExpiresAt: exp.Unix(), ID: uuid.NewString(),
+		IssuedAt: now.Unix(), NotBefore: now.Unix(), ExpiresAt: exp.Unix(), ID: jti,
 	})
 	return token, exp, err
 }
@@ -599,19 +674,31 @@ func (l *Local) Refresh(ctx context.Context, refreshToken string) (Tokens, error
 		}
 		return Tokens{}, err
 	}
-	access, accessExp, err := l.issue(ctx, u)
+	familyID := ""
+	if s, serr := l.opts.State.GetSession(ctx, HashToken(next)); serr == nil {
+		familyID = s.FamilyID
+	}
+	access, accessExp, err := l.issue(ctx, u, familyID)
 	if err != nil {
 		return Tokens{}, err
 	}
 	return Tokens{AccessToken: access, AccessExpires: accessExp, RefreshToken: next, RefreshExpires: expires}, nil
 }
 
-// Logout revokes the token family of a refresh token; unknown tokens are ignored.
+// Logout revokes the token family of a refresh token; unknown tokens are ignored
+// only after syncing with the leader when SyncRead is configured.
 func (l *Local) Logout(ctx context.Context, refreshToken string) error {
 	if refreshToken == "" {
 		return nil
 	}
-	s, err := l.opts.State.GetSession(ctx, HashToken(refreshToken))
+	hash := HashToken(refreshToken)
+	s, err := l.opts.State.GetSession(ctx, hash)
+	if errors.Is(err, store.ErrNotFound) && l.opts.SyncRead != nil {
+		if serr := l.opts.SyncRead(ctx); serr != nil {
+			return cluster.ErrNotApplied
+		}
+		s, err = l.opts.State.GetSession(ctx, hash)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -625,28 +712,35 @@ func (l *Local) Logout(ctx context.Context, refreshToken string) error {
 // ChangePassword verifies the current password and stores the new one; the
 // FSM revokes all sessions of the user (the caller starts a new one).
 func (l *Local) ChangePassword(ctx context.Context, p Principal, current, next string) (Tokens, error) {
+	// Check the new password policy before Argon2 verification or clearing the
+	// account throttle counter.
+	if err := CheckPassword(next); err != nil {
+		return Tokens{}, err
+	}
 	u, err := l.opts.State.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil {
 		return Tokens{}, err
 	}
 	// A stolen access token must not allow unlimited guessing (FA-AUTH-04).
 	now := l.opts.Now()
-	accountKey := "u:" + strings.ToLower(u.Username)
-	if wait := l.accounts.Wait(accountKey, now); wait > 0 {
+	accountKey := "u:" + asciiLower(u.Username)
+	if wait := l.accounts.Reserve(accountKey, now); wait > 0 {
 		return Tokens{}, &ThrottledError{RetryAfter: wait}
 	}
 	if len(current) > MaxPasswordLen {
 		current = ""
 	}
-	if ok, _, err := VerifyPassword(current, u.PasswordHash); err != nil || !ok {
-		l.accounts.Fail(accountKey, now)
-		return Tokens{}, ErrInvalidCredentials
-	}
-	l.accounts.Succeed(accountKey)
-	if err := CheckPassword(next); err != nil {
+	ok, _, err := VerifyPasswordContext(ctx, current, u.PasswordHash)
+	if errors.Is(err, ErrPasswordBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		l.accounts.CancelReserved(accountKey)
 		return Tokens{}, err
 	}
-	hash, err := HashPassword(next)
+	if err != nil || !ok {
+		l.accounts.FailReserved(accountKey, now)
+		return Tokens{}, ErrInvalidCredentials
+	}
+	l.accounts.SucceedReserved(accountKey)
+	hash, err := HashPasswordContext(ctx, next)
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -656,6 +750,11 @@ func (l *Local) ChangePassword(ctx context.Context, p Principal, current, next s
 	if err != nil {
 		return Tokens{}, err
 	}
+	actorName := p.Username
+	if actorName == "" {
+		actorName = u.Username
+	}
+	cmd.Actor = &pb.Actor{Kind: pb.Actor_KIND_USER, Id: p.UserID, Name: actorName}
 	if _, err := l.apply(ctx, cmd); err != nil {
 		return Tokens{}, err
 	}
@@ -668,7 +767,8 @@ func (l *Local) ChangePassword(ctx context.Context, p Principal, current, next s
 
 // Authenticate implements Authenticator: a valid bearer token of an existing,
 // enabled user. The role comes from the current user record, so role changes
-// apply immediately.
+// apply immediately. Tokens bound to a refresh family are rejected once that
+// family is revoked.
 func (l *Local) Authenticate(r *http.Request) (Principal, error) {
 	header := r.Header.Get("Authorization")
 	token, ok := strings.CutPrefix(header, "Bearer ")
@@ -685,6 +785,12 @@ func (l *Local) Authenticate(r *http.Request) (Principal, error) {
 	}
 	if err := l.checkTenant(r.Context(), u.TenantID); err != nil {
 		return Principal{}, err
+	}
+	if familyID, _, hasFamily := strings.Cut(c.ID, ":"); hasFamily && familyID != "" {
+		revoked, err := l.opts.State.IsSessionFamilyRevoked(r.Context(), familyID)
+		if err != nil || revoked {
+			return Principal{}, ErrUnauthenticated
+		}
 	}
 	return Principal{UserID: u.ID, Username: u.Username, TenantID: u.TenantID, Roles: []Role{Role(u.Role)},
 		ExpiresAt: time.Unix(c.ExpiresAt, 0)}, nil

@@ -515,6 +515,9 @@ SELECT * FROM signing_keys ORDER BY created_ms, kid;
 -- name: GetSession :one
 SELECT * FROM refresh_sessions WHERE token_hash = ?;
 
+-- name: IsSessionFamilyRevoked :one
+SELECT COUNT(*) FROM refresh_sessions WHERE family_id = ? AND revoked_ms > 0;
+
 -- name: InsertSession :exec
 INSERT INTO refresh_sessions (token_hash, family_id, tenant_id, user_id, created_ms, expires_ms, used_ms, revoked_ms)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?);

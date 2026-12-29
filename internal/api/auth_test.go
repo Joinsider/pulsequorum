@@ -194,6 +194,9 @@ func TestLocalAuthFlow(t *testing.T) {
 		if res := e.do("POST", "/api/v1/auth/refresh", "", nil, append(requestedWith, cookieHeader(cookie2)...)...); res.code != http.StatusUnauthorized {
 			t.Fatalf("newest cookie after reuse = %d, want 401", res.code)
 		}
+		if res := e.do("GET", "/api/v1/me", "", nil, bearer(admin)...); res.code != http.StatusUnauthorized {
+			t.Fatalf("access token after family revoke = %d, want 401", res.code)
+		}
 	})
 
 	t.Run("logout ends the session", func(t *testing.T) {
@@ -212,6 +215,7 @@ func TestLocalAuthFlow(t *testing.T) {
 	})
 
 	t.Run("me describes the caller", func(t *testing.T) {
+		admin, _ = e.mustLogin("root-admin", testPassword)
 		res := e.do("GET", "/api/v1/me", "", nil, bearer(admin)...)
 		if res.code != http.StatusOK {
 			t.Fatalf("me = %d %s", res.code, res.body)
@@ -247,7 +251,7 @@ func TestLocalAuthFlow(t *testing.T) {
 		if res := e.login("root-admin", testPassword); res.code != http.StatusUnauthorized {
 			t.Errorf("old password still accepted: %d", res.code)
 		}
-		e.mustLogin("root-admin", newPassword)
+		admin, _ = e.mustLogin("root-admin", newPassword)
 	})
 
 	t.Run("disabled user loses access at once", func(t *testing.T) {
@@ -325,5 +329,47 @@ func TestChangePasswordThrottling(t *testing.T) {
 	}
 	if res.hdr.Get("Retry-After") == "" {
 		t.Error("429 without Retry-After")
+	}
+}
+
+func TestAuthCSRFAndSessionBoundAccessTokens(t *testing.T) {
+	t.Parallel()
+	e := newEnvWith(t, true)
+	if res := e.setup("root-admin", testPassword); res.code != http.StatusCreated {
+		t.Fatalf("setup = %d %s", res.code, res.body)
+	}
+
+	// Foreign Origin rejected on login.
+	res := e.do("POST", "/api/v1/auth/login", "", map[string]any{
+		"username": "root-admin", "password": testPassword,
+	}, "Origin", "https://evil.example")
+	if res.code != http.StatusForbidden {
+		t.Fatalf("foreign Origin login = %d %s, want 403", res.code, res.body)
+	}
+
+	// Non-JSON Content-Type rejected on login.
+	res = e.do("POST", "/api/v1/auth/login", "", map[string]any{
+		"username": "root-admin", "password": testPassword,
+	}, "Content-Type", "text/plain")
+	if res.code != http.StatusUnsupportedMediaType {
+		t.Fatalf("text/plain login = %d %s, want 415", res.code, res.body)
+	}
+
+	// Valid login issues an access token bound to the refresh family; logout
+	// immediately invalidates the access token.
+	loginRes := e.login("root-admin", testPassword)
+	if loginRes.code != http.StatusOK {
+		t.Fatalf("login = %d %s", loginRes.code, loginRes.body)
+	}
+	access := decode[gen.TokenResponse](t, loginRes).AccessToken
+	cookie := refreshCookieOf(loginRes)
+	if res := e.do("GET", "/api/v1/me", "", nil, bearer(access)...); res.code != http.StatusOK {
+		t.Fatalf("me before logout = %d %s", res.code, res.body)
+	}
+	if res := e.do("POST", "/api/v1/auth/logout", "", nil, append(requestedWith, cookieHeader(cookie)...)...); res.code != http.StatusNoContent {
+		t.Fatalf("logout = %d %s", res.code, res.body)
+	}
+	if res := e.do("GET", "/api/v1/me", "", nil, bearer(access)...); res.code != http.StatusUnauthorized {
+		t.Fatalf("me after logout = %d %s, want 401", res.code, res.body)
 	}
 }

@@ -590,6 +590,8 @@ type State interface {
 	ListSigningKeys(ctx context.Context) ([]SigningKey, error)
 	// GetSession returns the refresh token with the hash or ErrNotFound.
 	GetSession(ctx context.Context, tokenHash string) (Session, error)
+	// IsSessionFamilyRevoked reports whether any row of familyID was revoked.
+	IsSessionFamilyRevoked(ctx context.Context, familyID string) (bool, error)
 	// ListUnrevokedSessionUsers returns the users that hold a refresh token
 	// that is not revoked, ordered by tenant and user (ADR 0032).
 	ListUnrevokedSessionUsers(ctx context.Context) ([]SessionUser, error)
