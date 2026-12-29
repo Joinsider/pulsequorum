@@ -74,6 +74,8 @@ func selfSignedNoIdentity(t *testing.T) (*ecdsa.PrivateKey, []byte) {
 		Subject:      pkix.Name{CommonName: "no-identity"},
 		NotBefore:    now.Add(-time.Minute),
 		NotAfter:     now.Add(time.Hour),
+		// It stands for its own CA, so that it passes the signature check.
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {

@@ -341,14 +341,19 @@ func loadVotersFile(path string) ([]string, error) {
 }
 
 func writeVotersFile(path string, voters []string) error {
+	if voters == nil {
+		voters = []string{}
+	}
+	return writeJSONFile(path, votersFile{Voters: voters})
+}
+
+// writeJSONFile replaces the file at path atomically.
+func writeJSONFile(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create voter dir %s: %w", dir, err)
 	}
-	if voters == nil {
-		voters = []string{}
-	}
-	data, err := json.MarshalIndent(votersFile{Voters: voters}, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal voters: %w", err)
 	}

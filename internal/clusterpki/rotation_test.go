@@ -451,3 +451,64 @@ func TestOldRecordRenewsOnlyOnce(t *testing.T) {
 		t.Errorf("renewal with the old serial after the window: err = %v, want ErrUntrustedLeaf", err)
 	}
 }
+
+// TestInstallChecksTrust covers the trust checks of a renewal (audit #59): the
+// certificate must be signed by the CA it comes with, and the CAs must overlap
+// with the trusted ones.
+func TestInstallChecksTrust(t *testing.T) {
+	now := time.Now()
+	newCA := func() *pki.CA {
+		ca, err := pki.NewCA("c1", pki.DefaultAlgorithm, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ca
+	}
+	oldCA, nextCA, foreign := newCA(), newCA(), newCA()
+	id := pki.Identity{ClusterID: "c1", NodeID: "n1", Role: pki.RoleProbe}
+	tests := []struct {
+		name   string
+		signer *pki.CA
+		ca     *pki.CA
+		bundle []*pki.CA
+		ok     bool
+	}{
+		{"same CA", oldCA, oldCA, []*pki.CA{oldCA}, true},
+		{"rotation", nextCA, nextCA, []*pki.CA{oldCA, nextCA}, true},
+		{"other signer", foreign, oldCA, []*pki.CA{oldCA}, false},
+		{"CA not in the bundle", nextCA, nextCA, []*pki.CA{oldCA}, false},
+		{"all CAs replaced", foreign, foreign, []*pki.CA{foreign}, false},
+		{"replaced without a bundle", foreign, foreign, nil, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			nc := &NodeCert{DataDir: t.TempDir(), NodeID: "n1"}
+			install := func(signer, ca *pki.CA, bundle []*pki.CA) error {
+				key, csr, err := nc.NewCSR(pki.DefaultAlgorithm)
+				if err != nil {
+					t.Fatal(err)
+				}
+				leaf, err := signer.Issue(csr, id, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				issued := Issued{ChainDER: [][]byte{leaf.Raw, ca.Cert.Raw}}
+				for _, c := range bundle {
+					issued.BundleDER = append(issued.BundleDER, c.Cert.Raw)
+				}
+				return nc.Install(key, issued)
+			}
+			if err := install(oldCA, oldCA, []*pki.CA{oldCA}); err != nil {
+				t.Fatal(err)
+			}
+			before := nc.Leaf()
+			err := install(tt.signer, tt.ca, tt.bundle)
+			if (err == nil) != tt.ok {
+				t.Fatalf("Install = %v, want ok %v", err, tt.ok)
+			}
+			if !tt.ok && !nc.Leaf().Equal(before) {
+				t.Error("a rejected certificate replaced the current one")
+			}
+		})
+	}
+}

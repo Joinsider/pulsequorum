@@ -392,6 +392,13 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 			return errors.New("issued certificate changed node identity")
 		}
 	}
+	bundle, bundlePEM, err := parseIssuedBundle(issued.BundleDER)
+	if err != nil {
+		return err
+	}
+	if err := n.checkTrust(chain, bundle); err != nil {
+		return err
+	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return fmt.Errorf("marshal node key: %w", err)
@@ -401,19 +408,6 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 	var certPEM []byte
 	for _, c := range chain {
 		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
-	}
-	var bundle []*x509.Certificate
-	var bundlePEM []byte
-	for _, der := range issued.BundleDER {
-		c, err := x509.ParseCertificate(der)
-		if err != nil {
-			return fmt.Errorf("issued CA bundle certificate: %w", err)
-		}
-		if !c.IsCA {
-			return errors.New("issued CA bundle contains non-CA certificate")
-		}
-		bundle = append(bundle, c)
-		bundlePEM = append(bundlePEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
 	dir := filepath.Join(n.DataDir, tlsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -428,6 +422,50 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 		}
 	}
 	n.set(key, chain, bundle)
+	return nil
+}
+
+func parseIssuedBundle(ders [][]byte) (bundle []*x509.Certificate, bundlePEM []byte, err error) {
+	for _, der := range ders {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, fmt.Errorf("issued CA bundle certificate: %w", err)
+		}
+		if !c.IsCA {
+			return nil, nil, errors.New("issued CA bundle contains non-CA certificate")
+		}
+		bundle = append(bundle, c)
+		bundlePEM = append(bundlePEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	return bundle, bundlePEM, nil
+}
+
+// checkTrust checks a new certificate against the CAs it comes with and the
+// ones this node trusts now (ADR 0049). The new trust has to overlap with the
+// current one: every CA rotation, also an emergency one, keeps the old CA in the
+// bundle until the nodes have followed. A bundle that replaces all CAs at once
+// is not a rotation but another cluster.
+func (n *NodeCert) checkTrust(chain, bundle []*x509.Certificate) error {
+	leaf, ca := chain[0], chain[1]
+	if !ca.IsCA {
+		return errors.New("issued certificate chain does not contain the CA")
+	}
+	if err := leaf.CheckSignatureFrom(ca); err != nil {
+		return fmt.Errorf("issued certificate is not signed by its CA: %w", err)
+	}
+	if len(bundle) > 0 && !slices.ContainsFunc(bundle, ca.Equal) {
+		return errors.New("issued CA bundle does not contain the CA of the certificate")
+	}
+	trusted := n.Bundle()
+	if len(trusted) == 0 {
+		return nil
+	}
+	if len(bundle) == 0 {
+		bundle = []*x509.Certificate{ca}
+	}
+	if !slices.ContainsFunc(bundle, func(c *x509.Certificate) bool { return slices.ContainsFunc(trusted, c.Equal) }) {
+		return errors.New("issued CA bundle has no CA in common with the trusted one; the node has to join again")
+	}
 	return nil
 }
 

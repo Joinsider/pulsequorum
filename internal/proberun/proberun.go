@@ -179,6 +179,10 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Now:      clock,
 	})
 
+	revoked, err := probe.NewRevokedVoters(cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	client, err := probe.NewClient(probe.ClientOptions{
 		NodeID:         nodeID,
 		Name:           cfg.NodeName,
@@ -188,6 +192,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Version:        version.Version,
 		Cert:           cert,
 		Voters:         voters,
+		Revoked:        revoked,
 		Buffer:         buf,
 		Metrics:        metrics,
 		Sync:           sched,

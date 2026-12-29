@@ -40,6 +40,7 @@ The container health check in the compose example calls `/pulsequorum-probe heal
    - `node.key` / `node.crt` – probe certificate issued via mTLS (`Role: probe`)
    - `ca-bundle.pem` – trust anchor for the cluster CA (kept current by the voter on certificate renewal or snapshot)
    - `voters.json` – locally learned list of all known voter addresses; after the first join the probe can reach every voter, even without unchanged `CLUSTER_SEEDS`
+   - `probe/revoked-voters.json` – voters that were removed from the cluster. The probe no longer connects to them, even if they still hold a valid certificate (ADR 0049)
    - `metrics.db` – local SQLite buffer with its own `incarnation` and a small cache (`ProbeMetricsCacheKiB = 2 MiB`, `ReadConns = 1`)
 
 As soon as `node.crt` exists, a set join token is ignored at startup. Before rejoining with the same directory after a removal, `DATA_DIR` must be emptied.
@@ -61,6 +62,7 @@ If the connection to the cluster is lost, the probe continuously buffers all che
 
 - **gRPC keepalive:** Client ping every `30 s` (`PermitWithoutStream: true`, timeout `10 s`); the server accepts pings from `15 s` even without active RPCs. This prevents long-lived TCP connections from being silently dropped by NAT gateways.
 - **Application tick & timeout:** The voter sends at least every `5 s` a `SubscribeResponse` keepalive, snapshot or delta. If no server message arrives for longer than `PROBE_SESSION_TIMEOUT` (default `15 s`), the probe aborts the session and switches to the next known voter.
+- **Change of voter:** If the probe knows more than one voter, it switches to the next one about once an hour. This is how it learns that the voter it was connected to has been removed; a compromised voter would not say so itself. The switch takes less than a second, and the buffer bridges it.
 - **Backoff with jitter:** After an established connection, switching to another voter starts immediately, without a pause. Only when a complete round over all voter candidates fails does an exponential full-jitter backoff (`1 s` to `30 s`) apply.
 
 ## Private probes & tenant binding (FA-PRB-05, ADR 0035)
@@ -80,6 +82,10 @@ If the connection to the cluster is lost, the probe continuously buffers all che
 - The cluster adds the node ID to the revocation list (`revoked_nodes`) and deletes the entry from the registry.
 - The connected voter closes the active `Subscribe` stream immediately; subsequent requests are rejected with `PERMISSION_DENIED` or by the mTLS revocation.
 - As soon as all known voters have confirmed the rejection, the probe process terminates with a distinct error (`ErrCertRejected` → exit code `1`), to avoid a permanent reconnect storm. To rejoin, the old `DATA_DIR` is deleted and a new join token is created.
+
+**Removed voters:** A probe refuses every voter that the cluster has removed, and uses another one. Voters that were removed before command level 17 are reported only to public probes, because the cluster did not record whether the removed node was a voter. If a voter was compromised before that update, restart private probes with an empty `DATA_DIR` and a new join token. If all voters appear in the list by mistake, stop the probe and delete `probe/revoked-voters.json`.
+
+A certificate renewal is accepted only if the new CAs overlap with the ones the probe trusts. A probe that missed a complete CA rotation has to join again.
 
 ## Probe offline alerts (`FA-PRB-06`)
 

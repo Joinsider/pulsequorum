@@ -16,8 +16,11 @@ import (
 var (
 	ErrNoPeerCertificate = errors.New("peer presented no certificate")
 	ErrRevoked           = errors.New("peer certificate is revoked")
-	ErrWrongCluster      = errors.New("peer belongs to another cluster")
-	ErrWrongPeer         = errors.New("peer is not the expected node")
+	// ErrPeerRevoked is ErrRevoked because the peer's node was removed from the
+	// cluster. For a probe that means: use another voter.
+	ErrPeerRevoked  = fmt.Errorf("%w: its node was removed from the cluster", ErrRevoked)
+	ErrWrongCluster = errors.New("peer belongs to another cluster")
+	ErrWrongPeer    = errors.New("peer is not the expected node")
 )
 
 // Verifier checks peer certificates against the trusted CA bundle and the
@@ -79,7 +82,7 @@ func (v *Verifier) Verify(chain []*x509.Certificate, usage x509.ExtKeyUsage) (Id
 	if v.RevokedNode != nil {
 		// NotBefore is backdated; the certificate was issued Backdate later.
 		if at, ok := v.RevokedNode(id.NodeID); ok && !leaf.NotBefore.Add(Backdate).After(at) {
-			return Identity{}, ErrRevoked
+			return Identity{}, ErrPeerRevoked
 		}
 	}
 	want := v.ClusterID
