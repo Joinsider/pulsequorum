@@ -186,6 +186,9 @@ func TestManagerRemoveRetriesUnrevokedVoter(t *testing.T) {
 	if len(node.applied) != 1 || node.applied[0].GetRevokeNode().GetNodeId() != "n3" {
 		t.Fatalf("expected RevokeNode for n3, got %+v", node.applied)
 	}
+	if act := node.applied[0].GetActor(); act == nil || act.GetKind() != pb.Actor_KIND_USER || act.GetId() != "admin-user" {
+		t.Fatalf("RevokeNode actor = %+v, want USER admin-user", act)
+	}
 	if callbackID != "n3" {
 		t.Fatalf("OnVoterRemoved got %q, want n3", callbackID)
 	}
@@ -323,7 +326,8 @@ func TestManagerRemoveFollower(t *testing.T) {
 			if dialed != tc.wantDial {
 				t.Errorf("dialed = %v, want %v", dialed, tc.wantDial)
 			}
-			if tc.wantDial && tc.dialErr == nil && (client.got == nil || client.got.GetNodeId() != "n3" || client.got.GetRequestedBy() != "admin-user") {
+			if tc.wantDial && tc.dialErr == nil && (client.got == nil || client.got.GetNodeId() != "n3" || client.got.GetRequestedBy() != "admin-user" ||
+				client.got.GetActor() == nil || client.got.GetActor().GetKind() != pb.Actor_KIND_USER || client.got.GetActor().GetId() != "admin-user") {
 				t.Errorf("forwarded request = %+v", client.got)
 			}
 			if tc.wantErr != nil {

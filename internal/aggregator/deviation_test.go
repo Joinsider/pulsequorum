@@ -89,3 +89,31 @@ func sameStats(a, b map[string]DeviationStats) bool {
 	}
 	return true
 }
+
+func TestDeviationMultiTenantExcludesWorstTenant(t *testing.T) {
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1", "n2", "n3")
+	attacker := &watch{m: store.Monitor{TenantID: "attacker", ID: "m-att"}}
+	victim := &watch{m: store.Monitor{TenantID: "victim", ID: "m-vic"}}
+	downReports := []store.Heartbeat{
+		{NodeID: "n1", Status: store.CheckDown},
+		{NodeID: "n2", Status: store.CheckUp},
+	}
+	upReports := []store.Heartbeat{
+		{NodeID: "n1", Status: store.CheckUp},
+		{NodeID: "n2", Status: store.CheckUp},
+	}
+	r.a.mu.Lock()
+	for i := range int64(10) {
+		r.a.recordDeviation(attacker, i, downReports, r.slot(i))
+	}
+	for i := range int64(6) {
+		r.a.recordDeviation(victim, i, upReports, r.slot(i))
+	}
+	r.a.mu.Unlock()
+
+	got := r.a.Deviation(0)["n1"]
+	if !got.MultiTenant || got.Slots != 16 || got.Down != 10 || got.OtherSlots != 6 || got.OtherDown != 0 {
+		t.Fatalf("multi-tenant stats = %+v, want MultiTenant=true Slots=16 Down=10 OtherSlots=6 OtherDown=0", got)
+	}
+}

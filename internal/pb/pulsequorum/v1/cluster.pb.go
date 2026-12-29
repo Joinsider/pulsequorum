@@ -948,7 +948,9 @@ type RemoveNodeRequest struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	NodeId string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
 	// User ID of the platform admin who asked, for the leader's log.
-	RequestedBy   string `protobuf:"bytes,2,opt,name=requested_by,json=requestedBy,proto3" json:"requested_by,omitempty"`
+	RequestedBy string `protobuf:"bytes,2,opt,name=requested_by,json=requestedBy,proto3" json:"requested_by,omitempty"`
+	// Acting user recorded in the replicated audit log (audit #122, #123).
+	Actor         *Actor `protobuf:"bytes,3,opt,name=actor,proto3" json:"actor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -995,6 +997,13 @@ func (x *RemoveNodeRequest) GetRequestedBy() string {
 		return x.RequestedBy
 	}
 	return ""
+}
+
+func (x *RemoveNodeRequest) GetActor() *Actor {
+	if x != nil {
+		return x.Actor
+	}
+	return nil
 }
 
 type RemoveNodeResponse struct {
@@ -1725,10 +1734,11 @@ const file_pulsequorum_v1_cluster_proto_rawDesc = "" +
 	"\x12connected_since_ms\x18\x02 \x01(\x03R\x10connectedSinceMs\x12&\n" +
 	"\x0flast_message_ms\x18\x03 \x01(\x03R\rlastMessageMs\x126\n" +
 	"\x17cert_issuer_fingerprint\x18\x04 \x01(\tR\x15certIssuerFingerprint\x12:\n" +
-	"\x19trust_bundle_fingerprints\x18\x05 \x03(\tR\x17trustBundleFingerprints\"O\n" +
+	"\x19trust_bundle_fingerprints\x18\x05 \x03(\tR\x17trustBundleFingerprints\"|\n" +
 	"\x11RemoveNodeRequest\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12!\n" +
-	"\frequested_by\x18\x02 \x01(\tR\vrequestedBy\"\x93\x01\n" +
+	"\frequested_by\x18\x02 \x01(\tR\vrequestedBy\x12+\n" +
+	"\x05actor\x18\x03 \x01(\v2\x15.pulsequorum.v1.ActorR\x05actor\"\x93\x01\n" +
 	"\x12RemoveNodeResponse\x12\x1f\n" +
 	"\vvoters_left\x18\x01 \x01(\x05R\n" +
 	"votersLeft\x12\x18\n" +
@@ -1847,40 +1857,42 @@ var file_pulsequorum_v1_cluster_proto_goTypes = []any{
 	nil,                              // 20: pulsequorum.v1.RestoreBackupResponse.CountsEntry
 	(*NodeInfo)(nil),                 // 21: pulsequorum.v1.NodeInfo
 	(*Command)(nil),                  // 22: pulsequorum.v1.Command
-	(CAAlgorithm)(0),                 // 23: pulsequorum.v1.CAAlgorithm
+	(*Actor)(nil),                    // 23: pulsequorum.v1.Actor
+	(CAAlgorithm)(0),                 // 24: pulsequorum.v1.CAAlgorithm
 }
 var file_pulsequorum_v1_cluster_proto_depIdxs = []int32{
 	21, // 0: pulsequorum.v1.JoinRequest.node:type_name -> pulsequorum.v1.NodeInfo
 	21, // 1: pulsequorum.v1.JoinResponse.voters:type_name -> pulsequorum.v1.NodeInfo
 	22, // 2: pulsequorum.v1.ApplyRequest.command:type_name -> pulsequorum.v1.Command
 	10, // 3: pulsequorum.v1.GetStatusResponse.probe_sessions:type_name -> pulsequorum.v1.ProbeSession
-	14, // 4: pulsequorum.v1.RestoreBackupRequest.start:type_name -> pulsequorum.v1.RestoreBackupStart
-	20, // 5: pulsequorum.v1.RestoreBackupResponse.counts:type_name -> pulsequorum.v1.RestoreBackupResponse.CountsEntry
-	0,  // 6: pulsequorum.v1.RotateCARequest.action:type_name -> pulsequorum.v1.RotateCARequest.Action
-	23, // 7: pulsequorum.v1.RotateCARequest.algorithm:type_name -> pulsequorum.v1.CAAlgorithm
-	1,  // 8: pulsequorum.v1.RotateCAResponse.phase:type_name -> pulsequorum.v1.RotateCAResponse.Phase
-	18, // 9: pulsequorum.v1.RotateCAResponse.cas:type_name -> pulsequorum.v1.ClusterCAInfo
-	19, // 10: pulsequorum.v1.RotateCAResponse.nodes:type_name -> pulsequorum.v1.NodeCertificateInfo
-	23, // 11: pulsequorum.v1.ClusterCAInfo.algorithm:type_name -> pulsequorum.v1.CAAlgorithm
-	2,  // 12: pulsequorum.v1.ClusterService.Join:input_type -> pulsequorum.v1.JoinRequest
-	4,  // 13: pulsequorum.v1.ClusterService.RenewCertificate:input_type -> pulsequorum.v1.RenewCertificateRequest
-	6,  // 14: pulsequorum.v1.ClusterService.Apply:input_type -> pulsequorum.v1.ApplyRequest
-	8,  // 15: pulsequorum.v1.ClusterService.GetStatus:input_type -> pulsequorum.v1.GetStatusRequest
-	11, // 16: pulsequorum.v1.ClusterService.RemoveNode:input_type -> pulsequorum.v1.RemoveNodeRequest
-	13, // 17: pulsequorum.v1.ClusterService.RestoreBackup:input_type -> pulsequorum.v1.RestoreBackupRequest
-	16, // 18: pulsequorum.v1.ClusterService.RotateCA:input_type -> pulsequorum.v1.RotateCARequest
-	3,  // 19: pulsequorum.v1.ClusterService.Join:output_type -> pulsequorum.v1.JoinResponse
-	5,  // 20: pulsequorum.v1.ClusterService.RenewCertificate:output_type -> pulsequorum.v1.RenewCertificateResponse
-	7,  // 21: pulsequorum.v1.ClusterService.Apply:output_type -> pulsequorum.v1.ApplyResponse
-	9,  // 22: pulsequorum.v1.ClusterService.GetStatus:output_type -> pulsequorum.v1.GetStatusResponse
-	12, // 23: pulsequorum.v1.ClusterService.RemoveNode:output_type -> pulsequorum.v1.RemoveNodeResponse
-	15, // 24: pulsequorum.v1.ClusterService.RestoreBackup:output_type -> pulsequorum.v1.RestoreBackupResponse
-	17, // 25: pulsequorum.v1.ClusterService.RotateCA:output_type -> pulsequorum.v1.RotateCAResponse
-	19, // [19:26] is the sub-list for method output_type
-	12, // [12:19] is the sub-list for method input_type
-	12, // [12:12] is the sub-list for extension type_name
-	12, // [12:12] is the sub-list for extension extendee
-	0,  // [0:12] is the sub-list for field type_name
+	23, // 4: pulsequorum.v1.RemoveNodeRequest.actor:type_name -> pulsequorum.v1.Actor
+	14, // 5: pulsequorum.v1.RestoreBackupRequest.start:type_name -> pulsequorum.v1.RestoreBackupStart
+	20, // 6: pulsequorum.v1.RestoreBackupResponse.counts:type_name -> pulsequorum.v1.RestoreBackupResponse.CountsEntry
+	0,  // 7: pulsequorum.v1.RotateCARequest.action:type_name -> pulsequorum.v1.RotateCARequest.Action
+	24, // 8: pulsequorum.v1.RotateCARequest.algorithm:type_name -> pulsequorum.v1.CAAlgorithm
+	1,  // 9: pulsequorum.v1.RotateCAResponse.phase:type_name -> pulsequorum.v1.RotateCAResponse.Phase
+	18, // 10: pulsequorum.v1.RotateCAResponse.cas:type_name -> pulsequorum.v1.ClusterCAInfo
+	19, // 11: pulsequorum.v1.RotateCAResponse.nodes:type_name -> pulsequorum.v1.NodeCertificateInfo
+	24, // 12: pulsequorum.v1.ClusterCAInfo.algorithm:type_name -> pulsequorum.v1.CAAlgorithm
+	2,  // 13: pulsequorum.v1.ClusterService.Join:input_type -> pulsequorum.v1.JoinRequest
+	4,  // 14: pulsequorum.v1.ClusterService.RenewCertificate:input_type -> pulsequorum.v1.RenewCertificateRequest
+	6,  // 15: pulsequorum.v1.ClusterService.Apply:input_type -> pulsequorum.v1.ApplyRequest
+	8,  // 16: pulsequorum.v1.ClusterService.GetStatus:input_type -> pulsequorum.v1.GetStatusRequest
+	11, // 17: pulsequorum.v1.ClusterService.RemoveNode:input_type -> pulsequorum.v1.RemoveNodeRequest
+	13, // 18: pulsequorum.v1.ClusterService.RestoreBackup:input_type -> pulsequorum.v1.RestoreBackupRequest
+	16, // 19: pulsequorum.v1.ClusterService.RotateCA:input_type -> pulsequorum.v1.RotateCARequest
+	3,  // 20: pulsequorum.v1.ClusterService.Join:output_type -> pulsequorum.v1.JoinResponse
+	5,  // 21: pulsequorum.v1.ClusterService.RenewCertificate:output_type -> pulsequorum.v1.RenewCertificateResponse
+	7,  // 22: pulsequorum.v1.ClusterService.Apply:output_type -> pulsequorum.v1.ApplyResponse
+	9,  // 23: pulsequorum.v1.ClusterService.GetStatus:output_type -> pulsequorum.v1.GetStatusResponse
+	12, // 24: pulsequorum.v1.ClusterService.RemoveNode:output_type -> pulsequorum.v1.RemoveNodeResponse
+	15, // 25: pulsequorum.v1.ClusterService.RestoreBackup:output_type -> pulsequorum.v1.RestoreBackupResponse
+	17, // 26: pulsequorum.v1.ClusterService.RotateCA:output_type -> pulsequorum.v1.RotateCAResponse
+	20, // [20:27] is the sub-list for method output_type
+	13, // [13:20] is the sub-list for method input_type
+	13, // [13:13] is the sub-list for extension type_name
+	13, // [13:13] is the sub-list for extension extendee
+	0,  // [0:13] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_cluster_proto_init() }

@@ -974,8 +974,8 @@ func (a clusterAdmin) CreateJoinToken(ctx context.Context, role pki.Role, tenant
 	return a.host.Authority.CreateJoinTokenFor(ctx, role, tenantID, ttl, actor)
 }
 
-func (a clusterAdmin) Remove(ctx context.Context, nodeID, requestedBy string) (membership.Removal, error) {
-	return a.host.Manager.Remove(ctx, nodeID, requestedBy)
+func (a clusterAdmin) Remove(ctx context.Context, nodeID string, actor *pb.Actor) (membership.Removal, error) {
+	return a.host.Manager.RemoveWithActor(ctx, nodeID, actor)
 }
 
 func (a clusterAdmin) Members() ([]cluster.Member, uint64, error) { return a.host.Node.Members() }

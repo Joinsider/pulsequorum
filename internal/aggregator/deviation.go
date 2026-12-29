@@ -23,6 +23,13 @@ type DeviationStats struct {
 	Slots int
 	// Down is the number of those slots in which the node reported DOWN.
 	Down int
+	// MultiTenant is true when at least two tenants contributed slots for the
+	// node in the window. OtherSlots and OtherDown exclude the single tenant
+	// with the worst DOWN share so one tenant cannot exclude a healthy voter
+	// for everyone else (audit #28, #87).
+	MultiTenant bool
+	OtherSlots  int
+	OtherDown   int
 }
 
 // deviationKey identifies one node's slot of one monitor. A slot is evaluated
@@ -34,9 +41,10 @@ type deviationKey struct {
 
 // deviationEvent is one counted slot of one node.
 type deviationEvent struct {
-	startMs int64
-	nodeID  string
-	down    bool
+	startMs  int64
+	tenantID string
+	nodeID   string
+	down     bool
 }
 
 // recordDeviation counts the slot k of w for every node that reported in it,
@@ -63,7 +71,12 @@ func (a *Aggregator) recordDeviation(w *watch, k int64, reports []store.Heartbea
 				continue
 			}
 		}
-		a.deviations = append(a.deviations, deviationEvent{startMs: startMs, nodeID: r.NodeID, down: r.Status == store.CheckDown})
+		a.deviations = append(a.deviations, deviationEvent{
+			startMs:  startMs,
+			tenantID: w.m.TenantID,
+			nodeID:   r.NodeID,
+			down:     r.Status == store.CheckDown,
+		})
 	}
 	nowMs := a.opts.Now().UnixMilli()
 	if a.lastDeviationPruneMs == 0 || nowMs-a.lastDeviationPruneMs >= time.Second.Milliseconds() {
@@ -95,7 +108,12 @@ func (a *Aggregator) pruneDeviation(limitMs int64) {
 func (a *Aggregator) Deviation(sinceMs int64) map[string]DeviationStats {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	type tenantCount struct {
+		slots int
+		down  int
+	}
 	out := map[string]DeviationStats{}
+	byNodeTenant := map[string]map[string]tenantCount{}
 	for _, ev := range a.deviations {
 		if ev.startMs < sinceMs {
 			continue
@@ -106,6 +124,42 @@ func (a *Aggregator) Deviation(sinceMs int64) map[string]DeviationStats {
 			s.Down++
 		}
 		out[ev.nodeID] = s
+
+		tenants := byNodeTenant[ev.nodeID]
+		if tenants == nil {
+			tenants = map[string]tenantCount{}
+			byNodeTenant[ev.nodeID] = tenants
+		}
+		tc := tenants[ev.tenantID]
+		tc.slots++
+		if ev.down {
+			tc.down++
+		}
+		tenants[ev.tenantID] = tc
+	}
+	for nodeID, tenants := range byNodeTenant {
+		if len(tenants) < 2 {
+			continue
+		}
+		var worstID string
+		var worst tenantCount
+		var worstRatio float64
+		first := true
+		for tid, tc := range tenants {
+			ratio := float64(tc.down) / float64(tc.slots)
+			if first ||
+				ratio > worstRatio ||
+				(ratio == worstRatio && tc.down > worst.down) ||
+				(ratio == worstRatio && tc.down == worst.down && tc.slots > worst.slots) ||
+				(ratio == worstRatio && tc.down == worst.down && tc.slots == worst.slots && tid < worstID) {
+				worstID, worst, worstRatio, first = tid, tc, ratio, false
+			}
+		}
+		s := out[nodeID]
+		s.MultiTenant = true
+		s.OtherSlots = s.Slots - worst.slots
+		s.OtherDown = s.Down - worst.down
+		out[nodeID] = s
 	}
 	return out
 }

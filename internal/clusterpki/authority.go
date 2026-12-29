@@ -54,6 +54,12 @@ var ErrUntrustedLeaf = errors.New("certificate is not accepted during the CA rot
 // node joining through them would reject it (ADR 0039, 3).
 var ErrRotationInProgress = errors.New("a CA rotation is in progress; retry when all voters have a certificate of the active CA")
 
+// ErrRenewalLimitExceeded rejects premature renewals once a node already has
+// too many unexpired certificates under the active CA (audit #58).
+var ErrRenewalLimitExceeded = errors.New("certificate renewal limit exceeded")
+
+const maxActiveUnexpiredCertsPerNode = 6
+
 // Applier proposes commands to the Raft cluster.
 type Applier interface {
 	Apply(ctx context.Context, cmd *pb.Command) (cluster.ApplyResult, error)
@@ -542,21 +548,39 @@ func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.
 	// Outside emergency mode, refuse to renew an unrecorded leaf when this
 	// node already has an unexpired recorded certificate from the same CA, so
 	// a holder of a leaked CA key cannot launder a forged certificate into a
-	// recorded one before an emergency rotation (audit #52).
-	if _, err := a.State.GetIssuedCert(ctx, pki.SerialString(current)); errors.Is(err, store.ErrNotFound) {
+	// recorded one before an emergency rotation (audit #52). Also cap unexpired
+	// active-CA certificates on premature renewals to bound issued_certs growth
+	// (audit #58) while leaving room for CA rotation bundle cleanup.
+	now := a.now()
+	notDue := now.Before(pki.RenewAt(current)) && issuer.Equal(bundle[0])
+	_, getErr := a.State.GetIssuedCert(ctx, pki.SerialString(current))
+	unrecorded := errors.Is(getErr, store.ErrNotFound)
+	if getErr != nil && !unrecorded {
+		return Issued{}, fmt.Errorf("read issued certificate: %w", getErr)
+	}
+	if unrecorded || notDue {
 		all, listErr := a.State.ListIssuedCerts(ctx)
 		if listErr != nil {
 			return Issued{}, fmt.Errorf("read issued certificates: %w", listErr)
 		}
+		nowMs := now.UnixMilli()
 		issuerFP := pki.Fingerprint(issuer)
-		nowMs := a.now().UnixMilli()
+		activeFP := pki.Fingerprint(bundle[0])
+		activeCount := 0
 		for _, c := range all {
-			if c.NodeID == peer.NodeID && c.CAFingerprint == issuerFP && c.NotAfterMs > nowMs {
+			if c.NodeID != peer.NodeID || c.NotAfterMs <= nowMs {
+				continue
+			}
+			if unrecorded && c.CAFingerprint == issuerFP {
 				return Issued{}, ErrUntrustedLeaf
 			}
+			if c.CAFingerprint == activeFP {
+				activeCount++
+			}
 		}
-	} else if err != nil {
-		return Issued{}, fmt.Errorf("read issued certificate: %w", err)
+		if notDue && activeCount >= maxActiveUnexpiredCertsPerNode {
+			return Issued{}, ErrRenewalLimitExceeded
+		}
 	}
 	return a.issue(ctx, csrDER, peer)
 }

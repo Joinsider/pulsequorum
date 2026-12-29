@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +26,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/pki"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
@@ -104,6 +106,29 @@ type Service struct {
 	RestoreSpoolDir string
 	// Rotator runs the actions of RotateCA; nil disables it.
 	Rotator *CARotator
+
+	// renewLimiter is a pointer so tests may shallow-copy Service without
+	// triggering copylocks.
+	renewLimiter *ratelimit.Limiter
+}
+
+// renewInitMu guards lazy initialization of Service.renewLimiter.
+var renewInitMu sync.Mutex
+
+func (s *Service) allowRenew(nodeID string) bool {
+	renewInitMu.Lock()
+	if s.renewLimiter == nil {
+		s.renewLimiter = &ratelimit.Limiter{
+			Rate:  1.0 / 3600,
+			Burst: 3,
+			Limit: 10_000,
+			Now:   s.now,
+		}
+	}
+	lim := s.renewLimiter
+	renewInitMu.Unlock()
+	ok, _ := lim.Allow(nodeID)
+	return ok
 }
 
 // OwnSignals are the signals of this node that GetStatus reports (ADR 0025).
@@ -489,7 +514,13 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if err := s.stillMember(ctx, target); err != nil {
 		return nil, err
 	}
+	if !s.allowRenew(target.NodeID) {
+		return nil, status.Error(codes.ResourceExhausted, "certificate renewal rate limit exceeded")
+	}
 	issued, err := s.Authority.Renew(ctx, target, current, req.GetCsrDer())
+	if errors.Is(err, clusterpki.ErrRenewalLimitExceeded) {
+		return nil, status.Error(codes.ResourceExhausted, err.Error())
+	}
 	if errors.Is(err, clusterpki.ErrUntrustedLeaf) {
 		s.Log.Warn("certificate renewal rejected during the CA rotation", "node_id", target.NodeID)
 		return nil, status.Error(codes.PermissionDenied, err.Error())
@@ -667,7 +698,11 @@ func (s *Service) RemoveNode(ctx context.Context, req *pb.RemoveNodeRequest) (*p
 	}
 	s.Log.Info("cluster node removal forwarded", "node_id", nodeID, "requested_by", req.GetRequestedBy())
 
-	removal, err := s.Manager.removeLocal(ctx, nodeID)
+	actor := req.GetActor()
+	if actor == nil && req.GetRequestedBy() != "" {
+		actor = userActor(req.GetRequestedBy())
+	}
+	removal, err := s.Manager.removeLocal(ctx, nodeID, actor)
 	var code string
 	switch {
 	case err == nil:

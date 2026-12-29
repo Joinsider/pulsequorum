@@ -224,6 +224,14 @@ func TestProbeJoinRenewAndRemove(t *testing.T) {
 		t.Fatalf("wrong-tenant renewal code = %v, want PermissionDenied", status.Code(err))
 	}
 
+	// Looping RenewCertificate hits the per-node rate limit (audit #58).
+	if _, err := e.svc.RenewCertificate(peerCtxWithCert(e.ctx, leaf), &pb.RenewCertificateRequest{CsrDer: newCSR}); err != nil {
+		t.Fatalf("third renew within burst failed: %v", err)
+	}
+	if _, err := e.svc.RenewCertificate(peerCtxWithCert(e.ctx, leaf), &pb.RenewCertificateRequest{CsrDer: newCSR}); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("fourth renew code = %v, want ResourceExhausted", status.Code(err))
+	}
+
 	// Removing the probe revokes it without altering Raft voter count.
 	rem, err := e.mgr.Remove(e.ctx, probeID, "admin")
 	if err != nil {

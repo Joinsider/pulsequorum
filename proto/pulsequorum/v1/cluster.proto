@@ -183,6 +183,8 @@ message RemoveNodeRequest {
   string node_id = 1;
   // User ID of the platform admin who asked, for the leader's log.
   string requested_by = 2;
+  // Acting user recorded in the replicated audit log (audit #122, #123).
+  Actor actor = 3;
 }
 
 message RemoveNodeResponse {

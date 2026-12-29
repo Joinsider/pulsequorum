@@ -708,6 +708,28 @@ func TestRenewErrors(t *testing.T) {
 			t.Fatal("renewed with a garbage CSR")
 		}
 	})
+
+	t.Run("premature renewal limit rejects after max unexpired active-CA certs", func(t *testing.T) {
+		e3 := newEnv(t)
+		e3.raiseLevel(t)
+		ca3 := e3.currentCA(t)
+		p3 := voter(ca3.ClusterID(), "n-cap")
+		first, err := e3.auth.IssueSelf(e3.ctx, p3.NodeID, csr(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur := first.Leaf
+		for i := 1; i < maxActiveUnexpiredCertsPerNode; i++ {
+			next, err := e3.auth.Renew(e3.ctx, p3, cur, csr(t))
+			if err != nil {
+				t.Fatalf("premature renew %d failed: %v", i, err)
+			}
+			cur = next.Leaf
+		}
+		if _, err := e3.auth.Renew(e3.ctx, p3, cur, csr(t)); !errors.Is(err, ErrRenewalLimitExceeded) {
+			t.Fatalf("err = %v, want ErrRenewalLimitExceeded", err)
+		}
+	})
 }
 
 func TestRevokeErrors(t *testing.T) {
