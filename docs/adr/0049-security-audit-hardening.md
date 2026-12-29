@@ -2,7 +2,7 @@
 
 |                 |                                                                 |
 |-----------------|-----------------------------------------------------------------|
-| **Status**      | Proposed                                                        |
+| **Status**      | Accepted                                                        |
 | **Date**        | 2026-12-29                                                      |
 | **Decider**     | Project owner                                                   |
 | **References**  | Security audit 2026-12-29, ADR 0011, ADR 0015, ADR 0018, ADR 0029, ADR 0030, ADR 0031, ADR 0035, ADR 0039, ADR 0045, ADR 0046 |
@@ -34,28 +34,28 @@ Already closed prior to this ADR (for accurate scope tracking):
 | #116, #117 | Private probe quota race | Redeem the join token and register the private probe in one FSM step (or count recently redeemed tokens whose node is not yet registered) so parallel enrollments cannot exceed `maxPrivateProbes`. |
 | #118 | Push token replacement | Add `token_hash` to `RecordPushes.Push` behind Command Level 17 and require `AND token_hash = @token_hash` on `RecordPush` updates so stale queued pushes from a partitioned voter cannot land after rotation. |
 | #119 | User delete race | Add `expected_revision` to `DeleteEntity`, pass `current.Revision` from `DeleteUser`, and reject revision mismatches in `applyDeleteUser` (preventing deletion of a concurrently promoted platform admin). |
-| #120 | Status page slug takeover | Record a slug tombstone (with tenant ID and expiry/retention) when a published page is deleted, renamed, or its tenant is deleted, and refuse the slug to other tenants during the tombstone period. |
+| #120 | Status page slug takeover | Record a slug tombstone in `status_page_slug_tombstones` (using `owner_tenant_id`, so tombstones survive `DeleteTenant`, with a 30-day TTL: `StatusPageSlugTombstoneTTL = 30 * 24 * time.Hour`) when a published page is deleted, renamed, or its tenant is deleted. Refuse the slug to other tenants until expiry while allowing the owning tenant to reclaim its own slug immediately. |
 
 ### B. PKI Allowlist Fingerprinting, KEK/DEK Rotation, and Probe Node Revocation
 
 | Audit IDs | Area | Proposed Change |
 |-----------|------|-----------------|
-| #50, #66, #82, #144 (link 2), X-914f4017d2 | Emergency CA rotation & key rotation | Add a `cert_fingerprint` column (SHA-256 of leaf DER) to `issued_certs`, record it in `RecordIssuedCertificate` at Command Level 17, and require an exact match in `AcceptLeaf` during emergency rotation (after nodes renew once). Separately add an explicit KEK and DEK rotation command/runbook step that executes before generating a new CA key after suspected compromise. |
-| #59 | Probe-side voter revocation | Include revoked voter node IDs (and timestamps) in `probe.proto` `SubscribeResponse`, enforce them in the probe's TLS verifier, and verify trust-chain continuity when a probe accepts renewed certificates/bundles. |
+| #50, #66, #82, #144 (link 2), X-914f4017d2 | Emergency CA rotation & key rotation | Add a `cert_fingerprint` column (SHA-256 of leaf DER) to `issued_certs`, record it in `RecordIssuedCertificate` at Command Level 17, and require an exact constant-time match in `AcceptLeaf` during emergency rotation (after nodes renew once; `CARotator.checkRecorded` requires it at Level 17). Add dual-KEK support (`MASTER_KEY_PREVIOUS` / `MASTER_KEY_PREVIOUS_FILE`), atomic `RotateSecretKeys` Raft command, `pulsequorum admin rotate-kek` (re-wraps all DEKs atomically), and `pulsequorum admin rotate-dek` (rotates DEK, re-encrypts monitors, channels, and signing keys, and retires unused old DEKs), updating `docs/operations/ca-rotation.md` section 7a. |
+| #59 | Probe-side voter revocation | Include revoked voter node IDs and timestamps in `probe.proto` `SubscribeResponse.revoked_voters` (excluding private probe IDs), persist and enforce them in the probe's TLS verifier and active session tracker (distinguishing `pki.ErrPeerRevoked` from client-cert rejection so probes fail over instead of stopping), and verify certificate chain signatures plus trust-chain continuity in `NodeCert.Install` on renewal. |
 
 ### C. Join Token Lifecycle Management
 
 | Audit IDs | Area | Proposed Change |
 |-----------|------|-----------------|
-| #44, #45 | Open join tokens | Store `created_by_user_id` on `join_tokens`, delete open tokens created by a user when that user is deleted, disabled, or demoted in the FSM, and expose REST/CLI endpoints to list and revoke individual open join tokens using the existing `NewDeleteJoinToken` command (covering OIDC admins as well). |
+| #44, #45 | Open join tokens | Store `created_by_user_id` on `join_tokens`, delete open tokens created by a user when that user is deleted, disabled, or demoted in the FSM at Command Level 17, expose `GET`/`DELETE /api/v1/admin/join-tokens` (platform admins) and `GET`/`DELETE /api/v1/probes/join-tokens` (tenant admins, tenant-scoped), and add `pulsequorum admin join-tokens list|revoke` (works in OIDC mode as well). |
 
-### D. Breaking Secret-Handling Contract Changes and Accepted-ADR Review
+### D. Secret Placeholders (`${{Name}}`) and DNS Public Resolver with DoT/DoH
 
-| Audit IDs | Area | Proposed Change |
+| Audit IDs | Area | Approved Change |
 |-----------|------|-----------------|
-| #42 | HTTP monitor `body` | Decide between (1) marking `body` `writeOnly: true`, encrypting it under ADR 0015, and running the secret migration (breaking read contract for viewers), or (2) introducing a separate `secretBody` write-only field and explicitly documenting `body` as non-secret. |
-| #90 | Webhook `bodyTemplate` | Decide between (1) restricting `bodyTemplate` visibility to edit/admin roles and encrypting it like webhook headers, or (2) adding write-only template secret placeholders and explicitly documenting `bodyTemplate` as non-secret. |
-| #111 | DNS non-A/AAAA records (ADR 0030) | Review ADR 0030 section 3 ("Other types TXT, MX, NS, ... remain unchanged"): decide whether to keep system-resolver non-A/AAAA lookups as accepted risk or require an operator-configured public resolver when `SSRF_PROTECTION=on` (covering SRV/CNAME/TXT/MX/NS/SOA). |
+| #42 | HTTP monitor `body` | Keep plain `body` backward-compatible and add optional `bodySecrets` (`map[string]string`, up to **20** entries, name pattern `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, max 4096 bytes/value), marked `writeOnly` per map value, encrypted via ADR 0015 AAD, masked `***` on read, origin-bound on update, replaced in a **single pass** for `${{Name}}` placeholders (never re-scanned), refusing cross-origin/downgrade redirects when `bodySecrets` are present, and gated by capability `http-body-secrets`. |
+| #90 | Webhook `bodyTemplate` | Keep plain `bodyTemplate` backward-compatible and add optional `templateSecrets` (`map[string]string`, up to **20** entries, same name/size limits) stored encrypted in `notification_channels.webhook_secrets_json` (AAD bound), masked `***` on read, origin-bound on update, redacted from delivery errors, and substituted in a **single pass** alongside `{{var}}` placeholders with JSON-safe encoding. Both monitor and channel editors detect `${{Name}}` placeholders live and present secret fields. |
+| #111 | DNS non-A/AAAA records & encrypted DNS (amends ADR 0030 §3) | When `SSRF_PROTECTION=on`, non-A/AAAA DNS checks never fall back to the host system resolver (`/etc/resolv.conf`): they require either a monitor-configured public resolver or operator-configured `DNS_PUBLIC_RESOLVER` (UDP, TCP, DoT, or DoH; validated against `BlockPrivate` when SSRF is on). Extend `dnscheck` with `dot` (DNS over TLS, port 853) and `doh` (RFC 8484 DNS over HTTPS, redirects blocked, 64 KiB cap) strictly through the SSRF-protected dialer and gated by capability `dns-dot-doh`. Use `checker.SSRFActive(env.Dialer)` so private probes with `SSRF_PROTECTION=off` keep local resolver behavior. |
 
 ## Options
 
@@ -71,7 +71,7 @@ Already closed prior to this ADR (for accurate scope tracking):
 
 ## Decision
 
-Pending project owner review. Recommended starting point: approve **Section A** and **Section B (#50/#66/#82/#144/#59)** as Command Level 17, and separately confirm the desired contract options for **Section C** (#44/#45) and **Section D** (#42, #90, #111).
+**Accepted (Option A, phased on `fix/security-audit-2026-12` at Command Level 17)** with backward-compatible `${{Name}}` secret placeholders (up to 20) for HTTP `body` and webhook `bodyTemplate` (#42, #90) and mandatory public resolver for non-A/AAAA DNS checks under `SSRF_PROTECTION=on` plus DoT and DoH transport support (#111, amending ADR 0030 section 3).
 
 ## Consequences
 
@@ -84,3 +84,4 @@ Pending project owner review. Recommended starting point: approve **Section A** 
 | Date       | Status   | By     | Note                                      |
 |------------|----------|--------|-------------------------------------------|
 | 2026-12-29 | Proposed | Claude | Remaining audit items requiring owner ADR |
+| 2026-12-29 | Accepted | Project owner | Approved in chat with `${{Name}}` body/template secrets (max 20) and DNS public resolver + DoT/DoH |
