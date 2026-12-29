@@ -172,7 +172,10 @@ func TestManagerRemoveRetriesUnrevokedVoter(t *testing.T) {
 		},
 	}
 	st := memberListState{nodes: []store.Node{{ID: "n3", Role: store.NodeRoleVoter}}}
-	m := &Manager{Raft: node, State: st, Log: slog.New(slog.DiscardHandler)}
+	var callbackID string
+	m := &Manager{Raft: node, State: st, Log: slog.New(slog.DiscardHandler), OnVoterRemoved: func(_ context.Context, id string) {
+		callbackID = id
+	}}
 	removal, err := m.Remove(context.Background(), "n3", "admin-user")
 	if err != nil {
 		t.Fatalf("retry voter revocation failed: %v", err)
@@ -183,6 +186,41 @@ func TestManagerRemoveRetriesUnrevokedVoter(t *testing.T) {
 	if len(node.applied) != 1 || node.applied[0].GetRevokeNode().GetNodeId() != "n3" {
 		t.Fatalf("expected RevokeNode for n3, got %+v", node.applied)
 	}
+	if callbackID != "n3" {
+		t.Fatalf("OnVoterRemoved got %q, want n3", callbackID)
+	}
+}
+
+func TestManagerOnVoterRemovedCallback(t *testing.T) {
+	t.Run("voter removal triggers callback", func(t *testing.T) {
+		node := &fakeRemoveNode{leader: true, selfID: "n1", members: threeVoters()}
+		var got string
+		m := &Manager{Raft: node, Log: slog.New(slog.DiscardHandler), OnVoterRemoved: func(_ context.Context, id string) {
+			got = id
+		}}
+		if _, err := m.Remove(context.Background(), "n3", "admin"); err != nil {
+			t.Fatal(err)
+		}
+		if got != "n3" {
+			t.Fatalf("OnVoterRemoved got %q, want n3", got)
+		}
+	})
+
+	t.Run("probe removal does not trigger callback", func(t *testing.T) {
+		node := &fakeRemoveNode{leader: true, selfID: "n1", members: threeVoters()}
+		called := false
+		m := &Manager{
+			Raft: node, State: memberListState{nodes: []store.Node{{ID: "p1", Role: store.NodeRoleProbe}}},
+			Log:            slog.New(slog.DiscardHandler),
+			OnVoterRemoved: func(context.Context, string) { called = true },
+		}
+		if _, err := m.Remove(context.Background(), "p1", "admin"); err != nil {
+			t.Fatal(err)
+		}
+		if called {
+			t.Fatal("OnVoterRemoved must not run for probe removal")
+		}
+	})
 }
 
 func TestManagerRemoveFollower(t *testing.T) {

@@ -72,11 +72,12 @@ type Keyring interface {
 
 // LocalOptions configure the local authentication.
 type LocalOptions struct {
-	State   store.State
-	Cluster Applier
-	Keyring Keyring
-	Logger  *slog.Logger
-	Now     func() time.Time
+	State            store.State
+	Cluster          Applier
+	Keyring          Keyring
+	Logger           *slog.Logger
+	Now              func() time.Time
+	SubscribeChanges func() (<-chan struct{}, func())
 }
 
 // Tokens are the result of a login, setup or refresh. RefreshToken goes into
@@ -92,9 +93,10 @@ type Tokens struct {
 type Local struct {
 	opts LocalOptions
 
-	mu         sync.RWMutex
-	keys       map[string]signingKey
-	lastReload time.Time
+	mu               sync.RWMutex
+	keys             map[string]signingKey
+	lastReload       time.Time
+	subscribeChanges func() (<-chan struct{}, func())
 
 	setupMu      sync.Mutex
 	setupHash    string
@@ -127,12 +129,40 @@ func NewLocal(opts LocalOptions) *Local {
 
 func privateKeyAAD(kid string) string { return "signing_keys/" + kid + "/private" }
 
+// SetChangeSource registers an FSM change-notification source so
+// RunKeyMaintenance reloads signing keys promptly when another voter rotates or
+// revokes them (audit #10).
+func (l *Local) SetChangeSource(fn func() (<-chan struct{}, func())) {
+	l.mu.Lock()
+	l.subscribeChanges = fn
+	l.mu.Unlock()
+}
+
+func (l *Local) changeSource() func() (<-chan struct{}, func()) {
+	l.mu.RLock()
+	fn := l.subscribeChanges
+	l.mu.RUnlock()
+	if fn != nil {
+		return fn
+	}
+	return l.opts.SubscribeChanges
+}
+
 // ReloadKeys reads the signing keys from the replicated state.
 func (l *Local) ReloadKeys(ctx context.Context) error {
 	stored, err := l.opts.State.ListSigningKeys(ctx)
 	if err != nil {
 		return err
 	}
+	l.mu.RLock()
+	cached := make(map[string]ed25519.PrivateKey, len(l.keys))
+	for id, k := range l.keys {
+		if k.retired.IsZero() && k.priv != nil {
+			cached[id] = k.priv
+		}
+	}
+	l.mu.RUnlock()
+
 	now := l.opts.Now()
 	keys := make(map[string]signingKey, len(stored))
 	for _, k := range stored {
@@ -144,14 +174,18 @@ func (l *Local) ReloadKeys(ctx context.Context) error {
 			}
 		}
 		if sk.retired.IsZero() {
-			priv, err := l.opts.Keyring.Decrypt(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
-			if err != nil {
-				return fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
+			if prev, ok := cached[k.KID]; ok {
+				sk.priv = prev
+			} else {
+				priv, err := l.opts.Keyring.Decrypt(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
+				if err != nil {
+					return fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
+				}
+				if len(priv) != ed25519.PrivateKeySize {
+					return fmt.Errorf("signing key %s: wrong private key size", k.KID)
+				}
+				sk.priv = ed25519.PrivateKey(priv)
 			}
-			if len(priv) != ed25519.PrivateKeySize {
-				return fmt.Errorf("signing key %s: wrong private key size", k.KID)
-			}
-			sk.priv = ed25519.PrivateKey(priv)
 		}
 		keys[k.KID] = sk
 	}
@@ -262,11 +296,67 @@ func (l *Local) EnsureSigningKey(ctx context.Context) error {
 	return l.ReloadKeys(ctx)
 }
 
+// RotateSigningKeysImmediately creates a new active signing key and retires
+// all previous active and overlap-window keys with no verification overlap
+// (RetiredMs = 1). Use after removing a voter so the removed node cannot mint
+// access tokens with keys it still holds (audit #10).
+func (l *Local) RotateSigningKeysImmediately(ctx context.Context) error {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return fmt.Errorf("generate signing key: %w", err)
+	}
+	kid := uuid.NewString()
+	enc, err := l.opts.Keyring.Encrypt(priv, privateKeyAAD(kid))
+	if err != nil {
+		return fmt.Errorf("encrypt signing key: %w", err)
+	}
+	cmd, err := cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc})
+	if err != nil {
+		return err
+	}
+	if _, err := l.apply(ctx, cmd); err != nil {
+		return fmt.Errorf("store signing key: %w", err)
+	}
+	stored, err := l.opts.State.ListSigningKeys(ctx)
+	if err != nil {
+		return err
+	}
+	now := l.opts.Now()
+	for _, k := range stored {
+		if k.KID == kid || (k.RetiredMs != 0 && now.Sub(time.UnixMilli(k.RetiredMs)) > keyOverlap) {
+			continue
+		}
+		// Fresh UUID request ID so keys already retired with "retire:<kid>"
+		// are not deduplicated and have their overlap ended immediately.
+		revokeCmd, err := cluster.NewPutSigningKey("revoke-signing-key:"+uuid.NewString(), k.KID, cluster.SigningKeyDocument{
+			Alg: k.Alg, PublicKey: k.PublicKey, PrivateKeyEnc: k.PrivateKeyEnc, RetiredMs: 1,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := l.apply(ctx, revokeCmd); err != nil {
+			return fmt.Errorf("revoke signing key %s: %w", k.KID, err)
+		}
+	}
+	l.opts.Logger.Info("rotated access token signing keys immediately", "kid", kid)
+	return l.ReloadKeys(ctx)
+}
+
 // RunKeyMaintenance keeps the signing keys current: the leader rotates them,
-// every node reloads them regularly.
+// every node reloads them regularly and promptly after FSM changes.
 // While no active key is loaded, for example on a voter that has not caught
 // up with the leader yet, it retries every keyRetryInterval instead.
 func (l *Local) RunKeyMaintenance(ctx context.Context, isLeader func() bool, interval time.Duration) {
+	var changes <-chan struct{}
+	if sub := l.changeSource(); sub != nil {
+		ch, unsubscribe := sub()
+		defer unsubscribe()
+		changes = ch
+	}
+	throttle := min(time.Second, interval)
+	if throttle <= 0 {
+		throttle = time.Second
+	}
 	for {
 		var err error
 		if isLeader() {
@@ -278,13 +368,30 @@ func (l *Local) RunKeyMaintenance(ctx context.Context, isLeader func() bool, int
 			l.opts.Logger.Warn("signing key maintenance failed", "err", err)
 		}
 		wait := interval
+		if changes == nil && !isLeader() {
+			wait = min(interval, reloadMinInterval)
+		}
 		if _, _, ok := l.active(); !ok {
 			wait = min(interval, keyRetryInterval)
 		}
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(wait):
+		case <-timer.C:
+		case <-changes:
+			timer.Stop()
+			t := time.NewTimer(throttle)
+			select {
+			case <-ctx.Done():
+				t.Stop()
+				return
+			case <-t.C:
+			}
+			if err := l.ReloadKeys(ctx); err != nil && ctx.Err() == nil {
+				l.opts.Logger.Warn("reloading signing keys after state change failed", "err", err)
+			}
 		}
 	}
 }

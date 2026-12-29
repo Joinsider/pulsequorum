@@ -230,6 +230,14 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	if cfg.AuthMode == config.AuthLocal {
 		deps.local = auth.NewLocal(auth.LocalOptions{State: state, Cluster: coord, Keyring: keyring, Logger: log, Now: clock})
+		deps.local.SetChangeSource(deps.host.Node.FSM().SubscribeChanges)
+		deps.host.SetOnVoterRemoved(func(callCtx context.Context, nodeID string) {
+			rCtx, cancel := context.WithTimeout(callCtx, 10*time.Second)
+			defer cancel()
+			if err := deps.local.RotateSigningKeysImmediately(rCtx); err != nil {
+				log.Error("rotating access token signing keys after voter removal failed", "node_id", nodeID, "err", err)
+			}
+		})
 	}
 	startCoreBackgroundJobs(ctx, &bg, deps, bridge, stop)
 

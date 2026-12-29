@@ -37,6 +37,12 @@ func (h *Host) revokeRecovered(ctx context.Context) {
 	for {
 		err := h.revokeList(ctx, list)
 		if err == nil {
+			for _, id := range list.NodeIDs {
+				if id != h.Node.ID() {
+					h.notifyVoterRemoved(ctx, id)
+					break
+				}
+			}
 			if err := cluster.RemoveRecoveryRevoke(h.dataDir); err != nil {
 				h.log.Warn("removing the recovery revocation list failed", "err", err)
 			}

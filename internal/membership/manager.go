@@ -88,6 +88,9 @@ type Manager struct {
 	// non-voter has caught up and promotes it; zero means promotePoll. Tests
 	// shorten it.
 	PromotePoll time.Duration
+	// OnVoterRemoved runs on the leader right after a voter is removed and
+	// revoked (never for probes; used to rotate JWT signing keys, audit #10).
+	OnVoterRemoved func(ctx context.Context, nodeID string)
 
 	mu        sync.Mutex
 	promoting map[string]bool
@@ -389,6 +392,9 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 	if err := m.applyRevokeNode(ctx, nodeID); err != nil {
 		return Removal{}, fmt.Errorf("node %s removed, but revoking its certificates failed: %w", nodeID, err)
 	}
+	if m.OnVoterRemoved != nil {
+		m.OnVoterRemoved(ctx, nodeID)
+	}
 	m.Log.Warn("node removed from the cluster", "node_id", nodeID, "address", target.Address, "voters_left", left)
 	return removalSummary(left), nil
 }
@@ -432,6 +438,9 @@ func (m *Manager) removeRegisteredNodeIfAny(ctx context.Context, nodeID string, 
 	if node.Role == store.NodeRoleVoter {
 		if err := m.applyRevokeNode(ctx, nodeID); err != nil {
 			return Removal{}, fmt.Errorf("revoking voter %s failed: %w", nodeID, err)
+		}
+		if m.OnVoterRemoved != nil {
+			m.OnVoterRemoved(ctx, nodeID)
 		}
 		m.Log.Warn("voter revocation completed on retry", "node_id", nodeID, "voters_left", voters)
 		return removalSummary(voters), nil

@@ -217,6 +217,9 @@ type Options struct {
 	ProbeDebounceInterval time.Duration
 	ProbeHealthInterval   time.Duration
 	OnProbeRejected       func(reason string)
+	// OnVoterRemoved runs on the leader right after a voter is removed and
+	// revoked (used to rotate JWT signing keys immediately, audit #10).
+	OnVoterRemoved func(ctx context.Context, nodeID string)
 }
 
 // Host is the running cluster side of a voter.
@@ -268,6 +271,8 @@ type Host struct {
 	dataDir          string
 	sec              clusternet.Security
 	log              *slog.Logger
+	onVoterRemovedMu sync.RWMutex
+	onVoterRemoved   func(ctx context.Context, nodeID string)
 	closing          atomic.Bool
 	wg               sync.WaitGroup
 
@@ -304,6 +309,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		Revocations:      &clusterpki.Revocations{},
 		Authority:        &clusterpki.Authority{State: opts.State, Keyring: opts.Keyring, Now: clock},
 		log:              opts.Log,
+		onVoterRemoved:   opts.OnVoterRemoved,
 		advertise:        opts.Advertise,
 		dataDir:          opts.DataDir,
 		state:            opts.State,
@@ -356,7 +362,7 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	h.Node = node
 	h.Authority.Cluster = node
 	h.Manager = &membership.Manager{Raft: node, State: opts.State, Status: h.status, DialLeader: h.dial, Log: opts.Log,
-		PromotePoll: opts.PromotePoll}
+		PromotePoll: opts.PromotePoll, OnVoterRemoved: h.notifyVoterRemoved}
 	h.Health = &membership.HealthWatcher{Node: node, State: opts.State, Log: opts.Log, Now: clock,
 		Threshold: opts.HealthThreshold}
 	h.Level = &membership.LevelWatcher{Node: node, State: opts.State, Log: opts.Log}
@@ -444,6 +450,23 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 	})
 	opts.Log.Info("cluster port listening", "addr", mux.Addr().String(), "advertise", opts.Advertise, "joining", opts.Prepared.Joining)
 	return h, nil
+}
+
+// SetOnVoterRemoved sets the callback invoked on the leader after a voter is
+// removed and revoked (audit #10).
+func (h *Host) SetOnVoterRemoved(fn func(ctx context.Context, nodeID string)) {
+	h.onVoterRemovedMu.Lock()
+	h.onVoterRemoved = fn
+	h.onVoterRemovedMu.Unlock()
+}
+
+func (h *Host) notifyVoterRemoved(ctx context.Context, nodeID string) {
+	h.onVoterRemovedMu.RLock()
+	fn := h.onVoterRemoved
+	h.onVoterRemovedMu.RUnlock()
+	if fn != nil {
+		fn(ctx, nodeID)
+	}
 }
 
 // Addr is the bound cluster port address.
