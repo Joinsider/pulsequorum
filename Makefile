@@ -54,7 +54,7 @@ go-build-probe: ## Build only the slim probe binary bin/pulsequorum-probe (no we
 	CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o $(BIN_PROBE) ./cmd/pulsequorum-probe
 
 web/node_modules: web/package.json web/package-lock.json
-	cd web && npm ci
+	cd web && npm ci --ignore-scripts
 	@touch web/node_modules
 
 web-install: web/node_modules ## Install frontend dependencies
@@ -130,7 +130,7 @@ NPM_LICENSE_EXCEPTIONS := --excludePackages "argparse@2.0.1"
 
 licenses: web/node_modules ## Check Go and npm production licenses against the ADR 0010 allow-list
 	go run github.com/google/go-licenses/v2@v2.0.1 check ./cmd/pulsequorum --ignore $(MODULE) $(LICENSE_EXCEPTIONS) --allowed_licenses=MIT,BSD-2-Clause,BSD-3-Clause,Apache-2.0,ISC,MPL-2.0,0BSD,Unlicense
-	cd web && npx --yes license-checker-rseidelsohn@4.4.2 --production --excludePrivatePackages $(NPM_LICENSE_EXCEPTIONS) --onlyAllow "MIT;BSD-2-Clause;BSD-3-Clause;Apache-2.0;ISC;MPL-2.0;0BSD;Unlicense"
+	cd web && npx --no-install license-checker-rseidelsohn --production --excludePrivatePackages $(NPM_LICENSE_EXCEPTIONS) --onlyAllow "MIT;BSD-2-Clause;BSD-3-Clause;Apache-2.0;ISC;MPL-2.0;0BSD;Unlicense"
 
 notices: web/node_modules ## Generate THIRD_PARTY_NOTICES.md (Go and npm production dependencies)
 	@{ \
@@ -139,7 +139,7 @@ notices: web/node_modules ## Generate THIRD_PARTY_NOTICES.md (Go and npm product
 	  go run github.com/google/go-licenses/v2@v2.0.1 report ./cmd/pulsequorum --ignore $(MODULE) $(LICENSE_EXCEPTIONS) --template build/notices-go.tmpl; \
 	  printf '\n%s\n\n' '- github.com/eclipse/paho.golang: Eclipse Distribution License 1.0 (BSD-3-Clause), chosen from EPL-2.0 OR EDL-1.0 (ADR 0014)'; \
 	  printf '\n%s\n\n' '## npm production dependencies'; \
-	  (cd web && npx --yes license-checker-rseidelsohn@4.4.2 --production --excludePrivatePackages --markdown); \
+	  (cd web && npx --no-install license-checker-rseidelsohn --production --excludePrivatePackages --markdown); \
 	} > THIRD_PARTY_NOTICES.md
 	@echo "wrote THIRD_PARTY_NOTICES.md"
 
