@@ -360,3 +360,18 @@ func TestChannelRejectsProbeOfflineOnSystemTenant(t *testing.T) {
 		t.Errorf("system channel with probe_offline = %d, want 400: %s", res.code, res.body)
 	}
 }
+
+func TestRemovePrivateProbeRefusesRaftMember(t *testing.T) {
+	t.Parallel()
+	admin := &fakeClusterAdmin{
+		members: []cluster.Member{{ID: "priv-a1", Address: "10.0.0.1:9443", Voter: true}},
+		selfID:  "voter-1", leaderID: "voter-1",
+	}
+	e := newEnvTweaked(t, false, func(d *Deps) { d.ClusterAdmin = admin })
+	seedPrivateProbesTestNodes(t, e)
+
+	res := e.do("DELETE", "/api/v1/probes/priv-a1", "default:tenant-admin", nil)
+	if res.code != http.StatusNotFound {
+		t.Fatalf("DELETE /probes/priv-a1 (raft member) = %d, want 404: %s", res.code, res.body)
+	}
+}

@@ -229,6 +229,26 @@ func TestServiceJoinFollowerForwardsOnce(t *testing.T) {
 			t.Fatalf("err = %v", err)
 		}
 	})
+
+	t.Run("anonymous tokenless join is rejected before forwarding", func(t *testing.T) {
+		c := &fakeClusterClient{joinResp: &pb.JoinResponse{ClusterId: "c"}}
+		svc.DialLeader = dialing(c, nil)
+		tokenless := &pb.JoinRequest{Node: &pb.NodeInfo{Id: "f1", AdvertiseAddr: "10.9.9.9:8443", Role: pb.NodeInfo_ROLE_VOTER}}
+		if _, err := svc.Join(e.ctx, tokenless); codeOf(err) != codes.PermissionDenied {
+			t.Fatalf("err = %v, want PermissionDenied", err)
+		}
+		if c.gotJoinMD != nil {
+			t.Fatal("anonymous tokenless join was forwarded to leader")
+		}
+	})
+
+	t.Run("follower with nil DialLeader returns Unavailable", func(t *testing.T) {
+		s := *svc
+		s.DialLeader = nil
+		if _, err := s.Join(e.ctx, req); codeOf(err) != codes.Unavailable {
+			t.Fatalf("err = %v, want Unavailable", err)
+		}
+	})
 }
 
 func TestServiceJoinLeaderValidation(t *testing.T) {
@@ -328,6 +348,76 @@ func TestServiceJoinLeaderValidation(t *testing.T) {
 		s.Authority = &clusterpki.Authority{State: noCAState{State: e.state}, Cluster: e.node, Keyring: e.auth.Keyring}
 		if _, err := s.Join(e.ctx, validVoter(uuid.NewString())); codeOf(err) != codes.Unavailable {
 			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("invalid token does not leak in-use address or command level", func(t *testing.T) {
+		before, _, _ := raft.Members()
+		raft.setMembers(append(before, cluster.Member{ID: "secret-member-id", Address: "10.0.0.20:8443", Voter: true})...)
+		defer raft.setMembers(before...)
+		req := &pb.JoinRequest{
+			TokenId: "bad-id", TokenSecret: "bad-secret", CsrDer: joinCSR(t),
+			Node: &pb.NodeInfo{Id: uuid.NewString(), AdvertiseAddr: "10.0.0.20:8443", Role: pb.NodeInfo_ROLE_VOTER, MaxCommandVersion: 1},
+		}
+		_, err := svc.Join(e.ctx, req)
+		if codeOf(err) != codes.PermissionDenied || strings.Contains(err.Error(), "secret-member-id") || strings.Contains(err.Error(), upgradeRequiredText) {
+			t.Fatalf("err = %v, want PermissionDenied without leaking member ID or command level", err)
+		}
+	})
+
+	t.Run("probe token on voter join does not leak in-use address", func(t *testing.T) {
+		before, _, _ := raft.Members()
+		raft.setMembers(append(before, cluster.Member{ID: "secret-member-id", Address: "10.0.0.20:8443", Voter: true})...)
+		defer raft.setMembers(before...)
+		probeTok, probeSecret := tokenFor(t, e, pki.RoleProbe)
+		req := validVoter(uuid.NewString())
+		req.TokenId, req.TokenSecret = probeTok, probeSecret
+		_, err := svc.Join(e.ctx, req)
+		if codeOf(err) != codes.PermissionDenied || strings.Contains(err.Error(), "secret-member-id") {
+			t.Fatalf("err = %v, want PermissionDenied without leaking member ID", err)
+		}
+	})
+
+	t.Run("oversized join request fields rejected", func(t *testing.T) {
+		cases := []*pb.JoinRequest{
+			{TokenId: strings.Repeat("a", 129), Node: &pb.NodeInfo{Id: uuid.NewString()}},
+			{TokenId: tokID, TokenSecret: strings.Repeat("a", 257), Node: &pb.NodeInfo{Id: uuid.NewString()}},
+			{TokenId: tokID, TokenSecret: tokSecret, CsrDer: make([]byte, 16385), Node: &pb.NodeInfo{Id: uuid.NewString()}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), AdvertiseAddr: strings.Repeat("a", 257)}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Name: strings.Repeat("a", 257)}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Incarnation: strings.Repeat("a", 65)}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Region: strings.Repeat("a", 65)}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Version: strings.Repeat("a", 65)}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Capabilities: make([]string, 33)}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Capabilities: []string{strings.Repeat("a", 65)}}},
+			{TokenId: tokID, TokenSecret: tokSecret, Node: &pb.NodeInfo{Id: uuid.NewString(), Labels: map[string]string{"k": strings.Repeat("v", 129)}}},
+		}
+		for i, c := range cases {
+			if _, err := svc.Join(e.ctx, c); codeOf(err) != codes.InvalidArgument {
+				t.Errorf("case %d: err = %v, want InvalidArgument", i, err)
+			}
+		}
+	})
+
+	t.Run("probe join with existing raft member ID is rejected and token stays unspent", func(t *testing.T) {
+		memberID := uuid.NewString()
+		before, _, _ := raft.Members()
+		raft.setMembers(append(before, cluster.Member{ID: memberID, Address: "10.0.0.99:8443", Voter: true})...)
+		defer raft.setMembers(before...)
+		probeTok, probeSecret := tokenFor(t, e, pki.RoleProbe)
+		req := &pb.JoinRequest{
+			TokenId: probeTok, TokenSecret: probeSecret, CsrDer: joinCSR(t),
+			Node: &pb.NodeInfo{Id: memberID, Name: "collision", Role: pb.NodeInfo_ROLE_PROBE},
+		}
+		if _, err := svc.Join(e.ctx, req); codeOf(err) != codes.AlreadyExists {
+			t.Fatalf("err = %v, want AlreadyExists", err)
+		}
+		stored, err := e.state.GetJoinToken(e.ctx, probeTok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.UsedMs != 0 {
+			t.Fatalf("join token was spent despite rejected member ID collision")
 		}
 	})
 }
@@ -715,6 +805,17 @@ func TestServiceUpdateAddress(t *testing.T) {
 		defer func() { raft.addVoterErr = nil }()
 		if _, err := s.Join(peerCtxWithCert(e.ctx, voterLeaf), move(voterID, "10.3.3.3:1")); codeOf(err) != codes.Unavailable {
 			t.Fatalf("err = %v", err)
+		}
+	})
+
+	t.Run("forwarded self address move is rejected", func(t *testing.T) {
+		ctx := metadata.NewIncomingContext(peerCtxWithCert(e.ctx, voterLeaf), metadata.Pairs(forwardedKey, "1"))
+		if _, err := s.Join(ctx, move(voterID, "10.5.5.5:1")); codeOf(err) != codes.PermissionDenied {
+			t.Fatalf("err = %v, want PermissionDenied", err)
+		}
+		members, _, _ := raft.Members()
+		if members[0].Address == "10.5.5.5:1" {
+			t.Fatalf("follower address was changed by forwarded self-move: %+v", members[0])
 		}
 	})
 

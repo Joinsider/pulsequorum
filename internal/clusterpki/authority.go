@@ -394,6 +394,34 @@ func (a *Authority) CreateJoinTokenFor(ctx context.Context, role pki.Role, tenan
 	return tok.String(), expires, nil
 }
 
+// ValidateJoinToken checks whether a join token is valid, pinned to the
+// current CA bundle, unused, unexpired, and matches its stored hash, without
+// spending it. Every token problem yields ErrInvalidToken.
+func (a *Authority) ValidateJoinToken(ctx context.Context, token string) (pki.Role, error) {
+	tok, err := pki.ParseJoinToken(token)
+	if err != nil {
+		return "", ErrInvalidToken
+	}
+	bundle, _, err := a.Bundle(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !pinned(bundle, tok.Fingerprint) {
+		return "", ErrInvalidToken
+	}
+	stored, err := a.State.GetJoinToken(ctx, tok.ID)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "", ErrInvalidToken
+	case err != nil:
+		return "", err
+	}
+	if stored.UsedMs != 0 || a.now().UnixMilli() >= stored.ExpiresMs || !pki.SecretMatches(tok.Secret, stored.SecretHash) {
+		return "", ErrInvalidToken
+	}
+	return pki.Role(stored.Role), nil
+}
+
 // Redeem enrolls a node with a join token: it checks the token, uses it up
 // through Raft and issues a certificate with the token's role and tenant.
 // The CSR is checked before the token is used, so a broken request does not

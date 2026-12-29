@@ -146,12 +146,18 @@ var _ pb.ClusterServiceServer = (*Service)(nil)
 
 // Join enrolls a node with a join token (FA-CLU-03, FA-PKI-02).
 func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinResponse, error) {
+	if err := validateJoinRequestSizes(req); err != nil {
+		return nil, err
+	}
 	info := req.GetNode()
 	// A member with a valid certificate may move its own address without a
 	// token (FA-CLU-10). Never forwarded: the leader must see the moving
 	// node's own certificate, so it calls the leader directly.
 	if peer, ok := clusternet.Peer(ctx); ok && req.GetTokenId() == "" {
 		return s.handleSelfAddressMove(ctx, peer, info)
+	}
+	if req.GetTokenId() == "" {
+		return nil, status.Error(codes.PermissionDenied, "join token required")
 	}
 	if !s.Node.IsLeader() {
 		return s.forwardJoin(ctx, req)
@@ -160,8 +166,19 @@ func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinRespon
 		return nil, status.Error(codes.InvalidArgument, "node ID must be a UUID")
 	}
 	wantVoter := info.GetRole() != pb.NodeInfo_ROLE_PROBE
+	tokenRole, err := s.validateJoinToken(ctx, req, info)
+	if err != nil {
+		return nil, err
+	}
+	if (tokenRole == pki.RoleVoter) != wantVoter {
+		return nil, status.Error(codes.PermissionDenied, "the join token is for another role")
+	}
 	if wantVoter {
 		if err := s.validateVoterJoin(ctx, info); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.checkProbeNodeIDAvailable(info.GetId()); err != nil {
 			return nil, err
 		}
 	}
@@ -189,12 +206,70 @@ func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinRespon
 	return resp, nil
 }
 
+func validateJoinRequestSizes(req *pb.JoinRequest) error {
+	if len(req.GetTokenId()) > 128 || len(req.GetTokenSecret()) > 256 || len(req.GetCsrDer()) > 16384 {
+		return status.Error(codes.InvalidArgument, "join request field exceeds maximum size")
+	}
+	info := req.GetNode()
+	if len(info.GetId()) > 64 || len(info.GetAdvertiseAddr()) > 256 || len(info.GetName()) > 256 ||
+		len(info.GetIncarnation()) > 64 || len(info.GetRegion()) > 64 || len(info.GetVersion()) > 64 {
+		return status.Error(codes.InvalidArgument, "node info field exceeds maximum size")
+	}
+	if len(info.GetLabels()) > 32 || len(info.GetCapabilities()) > 32 {
+		return status.Error(codes.InvalidArgument, "node info has too many entries")
+	}
+	for k, v := range info.GetLabels() {
+		if len(k) > 128 || len(v) > 128 {
+			return status.Error(codes.InvalidArgument, "node label exceeds maximum size")
+		}
+	}
+	for _, c := range info.GetCapabilities() {
+		if len(c) > 64 {
+			return status.Error(codes.InvalidArgument, "node capability exceeds maximum size")
+		}
+	}
+	return nil
+}
+
 func (s *Service) handleSelfAddressMove(ctx context.Context, peer pki.Identity, info *pb.NodeInfo) (*pb.JoinResponse, error) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok && len(md.Get(forwardedKey)) > 0 {
+		return nil, status.Error(codes.PermissionDenied, "address move cannot be forwarded")
+	}
 	if !s.Node.IsLeader() {
 		_, leaderID := s.Node.Leader()
 		return nil, status.Errorf(codes.FailedPrecondition, errNotLeaderFormat, leaderID)
 	}
 	return s.updateAddress(ctx, peer, info)
+}
+
+func (s *Service) validateJoinToken(ctx context.Context, req *pb.JoinRequest, info *pb.NodeInfo) (pki.Role, error) {
+	bundle, _, err := s.Authority.Bundle(ctx)
+	if err != nil {
+		return "", status.Error(codes.Unavailable, "cluster CA is not ready")
+	}
+	token := pki.JoinToken{ID: req.GetTokenId(), Secret: req.GetTokenSecret(), Fingerprint: pki.Fingerprint(bundle[0])}
+	role, err := s.Authority.ValidateJoinToken(ctx, token.String())
+	switch {
+	case errors.Is(err, clusterpki.ErrInvalidToken):
+		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId())
+		return "", status.Error(codes.PermissionDenied, "invalid join token")
+	case err != nil:
+		return "", status.Error(codes.Unavailable, err.Error())
+	}
+	return role, nil
+}
+
+func (s *Service) checkProbeNodeIDAvailable(nodeID string) error {
+	members, _, err := s.Node.Members()
+	if err != nil {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	for _, m := range members {
+		if m.ID == nodeID {
+			return status.Error(codes.AlreadyExists, "node ID belongs to a cluster member")
+		}
+	}
+	return nil
 }
 
 func (s *Service) validateVoterJoin(ctx context.Context, info *pb.NodeInfo) error {
@@ -223,7 +298,7 @@ func (s *Service) redeemJoinToken(ctx context.Context, req *pb.JoinRequest, info
 	issued, err := s.Authority.Redeem(ctx, token.String(), info.GetId(), req.GetCsrDer())
 	switch {
 	case errors.Is(err, clusterpki.ErrInvalidToken):
-		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId(), "address", info.GetAdvertiseAddr())
+		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId())
 		return clusterpki.Issued{}, status.Error(codes.PermissionDenied, "invalid join token")
 	case errors.Is(err, clusterpki.ErrTokenNotSpent):
 		return clusterpki.Issued{}, status.Error(codes.Unavailable, err.Error())
@@ -349,11 +424,14 @@ func (s *Service) updateAddress(ctx context.Context, peer pki.Identity, info *pb
 const errNoLeaderAvailable = "no leader available, retry"
 
 func (s *Service) forwardJoin(ctx context.Context, req *pb.JoinRequest) (*pb.JoinResponse, error) {
+	if req.GetTokenId() == "" {
+		return nil, status.Error(codes.PermissionDenied, "join token required")
+	}
 	if md, ok := metadata.FromIncomingContext(ctx); ok && len(md.Get(forwardedKey)) > 0 {
 		return nil, status.Error(codes.Unavailable, errNoLeaderAvailable)
 	}
 	addr, _ := s.Node.Leader()
-	if addr == "" {
+	if addr == "" || s.DialLeader == nil {
 		return nil, status.Error(codes.Unavailable, errNoLeaderAvailable)
 	}
 	client, done, err := s.DialLeader(addr)
