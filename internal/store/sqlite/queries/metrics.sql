@@ -76,6 +76,23 @@ WHERE tenant_id = sqlc.arg(tenant_id)
 ORDER BY ts_ms, node_id, incarnation, seq
 LIMIT sqlc.arg(row_limit);
 
+-- name: ListHeartbeatSamples :many
+-- Lightweight sample projection for rollups and compaction; omits message and details_json.
+SELECT node_id, incarnation, seq, ts_ms, status, latency_ms FROM heartbeats
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND monitor_id = sqlc.arg(monitor_id)
+  AND (CAST(sqlc.arg(node_id) AS TEXT) = '' OR node_id = sqlc.arg(node_id))
+  AND ts_ms <= sqlc.arg(to_ms)
+  AND ts_ms >= sqlc.arg(after_ts)
+  AND (
+        ts_ms > sqlc.arg(after_ts)
+     OR (ts_ms = sqlc.arg(after_ts) AND node_id > sqlc.arg(after_node))
+     OR (ts_ms = sqlc.arg(after_ts) AND node_id = sqlc.arg(after_node) AND incarnation > sqlc.arg(after_inc))
+     OR (ts_ms = sqlc.arg(after_ts) AND node_id = sqlc.arg(after_node) AND incarnation = sqlc.arg(after_inc) AND seq > sqlc.arg(after_seq))
+  )
+ORDER BY ts_ms, node_id, incarnation, seq
+LIMIT sqlc.arg(row_limit);
+
 -- name: LatestHeartbeats :many
 -- Newest heartbeats of a monitor, optionally of one node.
 SELECT * FROM heartbeats

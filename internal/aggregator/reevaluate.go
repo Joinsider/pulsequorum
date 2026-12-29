@@ -55,32 +55,30 @@ func reevaluateWatch(ctx context.Context, w *watch, m store.Monitor, from store.
 		}
 		ids := sortedUniqueIDs(responsible)
 		filtered := filterAndSortHeartbeats(m, hbs)
-		w.hbs = make(map[hbKey]store.Heartbeat)
+		w.hbs = make(map[slotKey]store.Heartbeat)
+		w.ready = false
 
 		t := &tracker{status: from}
 		lastEmitted := from
 		k := firstSlotAtOrAfter(w, fromMs)
-		loIdx, hiIdx := 0, 0
+		hiIdx := 0
 		var out []Change
 		afterMaintenance := false
 		for ; w.start(k) < toMs; k++ {
 			if ctx.Err() != nil {
 				return out
 			}
+			w.next = k
 			startMs := w.start(k)
 			winLo, winHi := w.start(k-1), w.start(k+1)
 			for hiIdx < len(filtered) && filtered[hiIdx].TsMs < winHi {
 				hb := filtered[hiIdx]
 				hiIdx++
 				if hb.TsMs >= winLo {
-					w.hbs[hbKey{hb.NodeID, hb.Incarnation, hb.Seq}] = hb
+					w.add(hb)
 				}
 			}
-			for loIdx < hiIdx && filtered[loIdx].TsMs < winLo {
-				hb := filtered[loIdx]
-				loIdx++
-				delete(w.hbs, hbKey{hb.NodeID, hb.Incarnation, hb.Seq})
-			}
+			w.prune()
 			if maintenance != nil && maintenance(time.UnixMilli(startMs)) {
 				t.resetStreaks()
 				afterMaintenance = true

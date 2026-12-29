@@ -420,6 +420,85 @@ func (q *Queries) LatestHeartbeats(ctx context.Context, arg LatestHeartbeatsPara
 	return items, nil
 }
 
+const listHeartbeatSamples = `-- name: ListHeartbeatSamples :many
+SELECT node_id, incarnation, seq, ts_ms, status, latency_ms FROM heartbeats
+WHERE tenant_id = ?1
+  AND monitor_id = ?2
+  AND (CAST(?3 AS TEXT) = '' OR node_id = ?3)
+  AND ts_ms <= ?4
+  AND ts_ms >= ?5
+  AND (
+        ts_ms > ?5
+     OR (ts_ms = ?5 AND node_id > ?6)
+     OR (ts_ms = ?5 AND node_id = ?6 AND incarnation > ?7)
+     OR (ts_ms = ?5 AND node_id = ?6 AND incarnation = ?7 AND seq > ?8)
+  )
+ORDER BY ts_ms, node_id, incarnation, seq
+LIMIT ?9
+`
+
+type ListHeartbeatSamplesParams struct {
+	TenantID  string
+	MonitorID string
+	NodeID    string
+	ToMs      int64
+	AfterTs   int64
+	AfterNode string
+	AfterInc  string
+	AfterSeq  int64
+	RowLimit  int64
+}
+
+type ListHeartbeatSamplesRow struct {
+	NodeID      string
+	Incarnation string
+	Seq         int64
+	TsMs        int64
+	Status      int64
+	LatencyMs   int64
+}
+
+// Lightweight sample projection for rollups and compaction; omits message and details_json.
+func (q *Queries) ListHeartbeatSamples(ctx context.Context, arg ListHeartbeatSamplesParams) ([]ListHeartbeatSamplesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listHeartbeatSamples,
+		arg.TenantID,
+		arg.MonitorID,
+		arg.NodeID,
+		arg.ToMs,
+		arg.AfterTs,
+		arg.AfterNode,
+		arg.AfterInc,
+		arg.AfterSeq,
+		arg.RowLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListHeartbeatSamplesRow{}
+	for rows.Next() {
+		var i ListHeartbeatSamplesRow
+		if err := rows.Scan(
+			&i.NodeID,
+			&i.Incarnation,
+			&i.Seq,
+			&i.TsMs,
+			&i.Status,
+			&i.LatencyMs,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHeartbeats = `-- name: ListHeartbeats :many
 SELECT node_id, incarnation, seq, tenant_id, monitor_id, ts_ms, status, latency_ms, error_class, message, details_json FROM heartbeats
 WHERE tenant_id = ?1

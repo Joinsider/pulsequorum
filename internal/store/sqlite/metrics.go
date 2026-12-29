@@ -480,6 +480,59 @@ func (m *MetricsStore) ListHeartbeats(ctx context.Context, tenantID string, q st
 	return page, nil
 }
 
+// ListHeartbeatSamples returns one page of lightweight heartbeat samples
+// (omitting message and details_json) for rollups and compaction.
+func (m *MetricsStore) ListHeartbeatSamples(ctx context.Context, tenantID string, q store.HeartbeatQuery) (store.HeartbeatPage, error) {
+	limit := clampLimit(q.Limit, defaultHeartbeatLimit, maxHeartbeatLimit)
+	toMs := q.ToMs
+	if toMs == 0 {
+		toMs = math.MaxInt64
+	}
+	after := store.HeartbeatCursor{TsMs: q.FromMs - 1}
+	if q.After != nil {
+		after = *q.After
+	}
+	afterSeq, err := toInt64(after.Seq)
+	if err != nil {
+		return store.HeartbeatPage{}, err
+	}
+
+	rows, err := m.q.ListHeartbeatSamples(ctx, metricsdb.ListHeartbeatSamplesParams{
+		TenantID:  tenantID,
+		MonitorID: q.MonitorID,
+		NodeID:    q.NodeID,
+		ToMs:      toMs,
+		AfterTs:   after.TsMs,
+		AfterNode: after.NodeID,
+		AfterInc:  after.Incarnation,
+		AfterSeq:  afterSeq,
+		RowLimit:  int64(limit + 1),
+	})
+	if err != nil {
+		return store.HeartbeatPage{}, mapErr(err)
+	}
+
+	page := store.HeartbeatPage{Items: make([]store.Heartbeat, 0, min(len(rows), limit))}
+	for i, r := range rows {
+		if i == limit {
+			last := page.Items[limit-1]
+			page.Next = &store.HeartbeatCursor{TsMs: last.TsMs, NodeID: last.NodeID, Incarnation: last.Incarnation, Seq: last.Seq}
+			break
+		}
+		page.Items = append(page.Items, store.Heartbeat{
+			NodeID:      r.NodeID,
+			Incarnation: r.Incarnation,
+			Seq:         uint64(max(r.Seq, 0)),
+			TenantID:    tenantID,
+			MonitorID:   q.MonitorID,
+			TsMs:        r.TsMs,
+			Status:      store.CheckStatus(r.Status),
+			LatencyMs:   int(r.LatencyMs),
+		})
+	}
+	return page, nil
+}
+
 func heartbeatFromRow(r metricsdb.Heartbeat) store.Heartbeat {
 	return store.Heartbeat{
 		NodeID:      r.NodeID,
