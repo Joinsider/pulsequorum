@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -379,5 +380,24 @@ func TestRemovePrivateProbeRefusesRaftMember(t *testing.T) {
 	res := e.do("DELETE", "/api/v1/probes/priv-a1", "default:tenant-admin", nil)
 	if res.code != http.StatusNotFound {
 		t.Fatalf("DELETE /probes/priv-a1 (raft member) = %d, want 404: %s", res.code, res.body)
+	}
+}
+
+func TestRemovePrivateProbeFailsClosedOnMembersError(t *testing.T) {
+	t.Parallel()
+	admin := &fakeClusterAdmin{membersErr: errors.New("raft unavailable")}
+	e := newEnvTweaked(t, false, func(d *Deps) { d.ClusterAdmin = admin })
+	seedPrivateProbesTestNodes(t, e)
+
+	res := e.do("DELETE", "/api/v1/probes/priv-a1", "default:tenant-admin", nil)
+	if res.code != http.StatusServiceUnavailable {
+		t.Fatalf("DELETE /probes/priv-a1 (members error) = %d, want 503: %s", res.code, res.body)
+	}
+	nodes, err := e.state.ListNodes(t.Context())
+	if err != nil {
+		t.Fatalf("ListNodes: %v", err)
+	}
+	if !slices.ContainsFunc(nodes, func(n store.Node) bool { return n.ID == "priv-a1" }) {
+		t.Fatalf("probe priv-a1 was revoked despite Members() failure")
 	}
 }

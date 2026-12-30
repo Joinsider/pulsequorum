@@ -411,7 +411,7 @@ func TestWriteRateLimitAndBulkCost(t *testing.T) {
 		t.Fatalf("expected 429 with Retry-After >= 1, got %v", err)
 	}
 
-	// BulkMonitors charges extra := len(ops)/2 - 1 before applying.
+	// BulkMonitors charges 1 write token per operation (extra = len(ops) - 1).
 	e := newEnv(t)
 	raiseCommandLevel(t, e, 9)
 	var ms []gen.Monitor
@@ -424,10 +424,10 @@ func TestWriteRateLimitAndBulkCost(t *testing.T) {
 	}
 	bh := &Handlers{
 		deps:                  Deps{State: e.state, Cluster: e.node},
-		writePrincipalLimiter: &ratelimit.Limiter{Rate: 0.1, Burst: 1, Limit: 100, Now: func() time.Time { return now }},
+		writePrincipalLimiter: &ratelimit.Limiter{Rate: 0.1, Burst: 5, Limit: 100, Now: func() time.Time { return now }},
 		writeTenantLimiter:    &ratelimit.Limiter{Rate: 1, Burst: 10, Limit: 100, Now: func() time.Time { return now }},
 	}
-	// Consume the single token so extra = 6/2 - 1 = 2 is denied.
+	// Consume 1 token leaving 4; extra = 6 - 1 = 5 must be denied.
 	if err := bh.checkWriteLimit(auth.Principal{UserID: "u1", TenantID: "default"}, 1); err != nil {
 		t.Fatal(err)
 	}

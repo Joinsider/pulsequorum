@@ -240,6 +240,9 @@ func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinRespon
 			return nil, err
 		}
 	} else {
+		if err := s.checkProbeNodeIDAvailable(info.GetId()); err != nil {
+			return nil, err
+		}
 		if err := s.enrollProbe(ctx, info, issued, resp); err != nil {
 			return nil, err
 		}

@@ -240,11 +240,35 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		})
 		deps.local.SetChangeSource(deps.host.Node.FSM().SubscribeChanges)
 		deps.host.SetOnVoterRemoved(func(callCtx context.Context, nodeID string) {
-			rCtx, cancel := context.WithTimeout(callCtx, 10*time.Second)
-			defer cancel()
-			if err := deps.local.RotateSigningKeysImmediately(rCtx); err != nil {
-				log.Error("rotating access token signing keys after voter removal failed", "node_id", nodeID, "err", err)
+			rotate := func(attemptCtx context.Context) error {
+				rCtx, cancel := context.WithTimeout(attemptCtx, 10*time.Second)
+				defer cancel()
+				return deps.local.RotateSigningKeysImmediately(rCtx)
 			}
+			err := rotate(callCtx)
+			if err == nil {
+				return
+			}
+			log.Error("rotating access token signing keys after voter removal failed, retrying", "node_id", nodeID, "err", err)
+			go func() {
+				backoff := time.Second
+				for attempt := 2; attempt <= 5; attempt++ {
+					timer := time.NewTimer(backoff)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					if err := rotate(ctx); err == nil {
+						log.Info("rotated access token signing keys after voter removal on retry", "node_id", nodeID, "attempt", attempt)
+						return
+					} else {
+						log.Error("retrying access token signing key rotation failed", "node_id", nodeID, "attempt", attempt, "err", err)
+					}
+					backoff *= 2
+				}
+			}()
 		})
 	}
 	startCoreBackgroundJobs(ctx, &bg, deps, bridge, stop)

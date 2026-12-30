@@ -54,12 +54,33 @@ func TestDownRedactsSensitiveAddresses(t *testing.T) {
 		{
 			name: "dns error omits system resolver address",
 			err: &net.DNSError{
-				Err:    "no such host",
-				Name:   "missing.example",
-				Server: "10.96.0.10:53",
+				Err:        "no such host",
+				Name:       "missing.example",
+				Server:     "10.96.0.10:53",
+				IsNotFound: true,
 			},
 			forbidden:  []string{"10.96.0.10"},
 			wantSubstr: "lookup missing.example: no such host",
+		},
+		{
+			name: "dns error omits socket-level addresses in Err",
+			err: &net.DNSError{
+				Err:       "read udp 10.0.0.5:49152->10.96.0.10:53: i/o timeout",
+				Name:      "slow.example",
+				Server:    "10.96.0.10:53",
+				IsTimeout: true,
+			},
+			forbidden:  []string{"10.0.0.5", "49152", "10.96.0.10"},
+			wantSubstr: "lookup slow.example: dns lookup timed out",
+		},
+		{
+			name: "dns error omits dial resolver address in Err",
+			err: &net.DNSError{
+				Err:  "dial udp 10.96.0.10:53: connect: connection refused",
+				Name: "refused.example",
+			},
+			forbidden:  []string{"10.96.0.10"},
+			wantSubstr: "lookup refused.example: dns lookup failed",
 		},
 		{
 			name: "outer wrapper message is preserved while inner op error is redacted",

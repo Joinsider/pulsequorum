@@ -198,9 +198,16 @@ func skipJSONValue(dec *json.Decoder, depth int) error {
 func formatStreamedValue(dec *json.Decoder, tok json.Token, depth int) (string, error) {
 	switch val := tok.(type) {
 	case string:
+		if len(val) > maxFormattedJSONBytes {
+			return "", errors.New("JSON value exceeds maximum size")
+		}
 		return val, nil
 	case json.Number:
-		return val.String(), nil
+		s := val.String()
+		if len(s) > maxFormattedJSONBytes {
+			return "", errors.New("JSON value exceeds maximum size")
+		}
+		return s, nil
 	case bool:
 		return strconv.FormatBool(val), nil
 	case nil:
@@ -243,6 +250,9 @@ func writeCompactJSON(buf *bytes.Buffer, dec *json.Decoder, tok json.Token, dept
 				if err != nil {
 					return fmt.Errorf("response is not JSON: %w", err)
 				}
+				if ks, ok := kTok.(string); ok && buf.Len()+len(ks) > maxFormattedJSONBytes {
+					return errors.New("JSON value exceeds maximum size")
+				}
 				kb, err := json.Marshal(kTok)
 				if err != nil {
 					return err
@@ -271,7 +281,20 @@ func writeCompactJSON(buf *bytes.Buffer, dec *json.Decoder, tok json.Token, dept
 		}
 		buf.WriteRune(rune(closeDelim))
 	case json.Number:
-		buf.WriteString(val.String())
+		s := val.String()
+		if buf.Len()+len(s) > maxFormattedJSONBytes {
+			return errors.New("JSON value exceeds maximum size")
+		}
+		buf.WriteString(s)
+	case string:
+		if buf.Len()+len(val) > maxFormattedJSONBytes {
+			return errors.New("JSON value exceeds maximum size")
+		}
+		b, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		buf.Write(b)
 	default:
 		b, err := json.Marshal(val)
 		if err != nil {

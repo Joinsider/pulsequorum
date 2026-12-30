@@ -10,6 +10,7 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
+	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 )
 
 // Timings of the revocation after a recovery (ADR 0019).
@@ -74,7 +75,9 @@ func (h *Host) revokeList(ctx context.Context, list cluster.RecoveryRevoke) erro
 			continue
 		}
 		callCtx, cancel := context.WithTimeout(ctx, recoveryRevokeTimeout)
-		_, err := h.Node.Apply(callCtx, cluster.NewRevokeNode("recovery-revoke:"+id, id))
+		cmd := cluster.NewRevokeNode("recovery-revoke:"+id, id)
+		cmd.Actor = &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "recovery", Name: "recovery"}
+		_, err := h.Node.Apply(callCtx, cmd)
 		cancel()
 		if err != nil {
 			return err

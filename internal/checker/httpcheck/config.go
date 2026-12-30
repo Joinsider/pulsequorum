@@ -90,7 +90,7 @@ const schemaJSON = `{
     "url": {"type": "string", "title": "URL", "format": "uri", "maxLength": 2048},
     "method": {"type": "string", "enum": ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"], "default": "GET"},
     "headers": {"type": "object", "additionalProperties": {"type": "string", "maxLength": 4096, "writeOnly": true}, "maxProperties": 50, "description": "Values are stored encrypted and shown masked"},
-    "body": {"type": "string", "maxLength": 65536, "description": "${{Name}} is replaced with the body secret of that name"},
+    "body": {"type": "string", "maxLength": 65536, "description": "Stored unencrypted and readable by all tenant roles (including viewers); put credentials in bodySecrets. ${{Name}} is replaced with the body secret of that name"},
     "bodySecrets": {
       "type": "object",
       "title": "Body secrets",

@@ -150,8 +150,13 @@ func (v *VoterList) SetLearnedFilter(fn func(string) bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	v.learnedFilter = fn
-	v.learned = filterAddrs(v.learned, fn)
+	filtered := filterAddrs(v.learned, fn)
+	changed := len(filtered) != len(v.learned)
+	v.learned = filtered
 	v.candidates = mergeCandidateAddrs(v.candidates, v.seeds, v.learned)
+	if changed && v.path != "" {
+		_ = writeVotersFile(v.path, v.learned)
+	}
 }
 
 func filterAddrs(addrs []string, fn func(string) bool) []string {

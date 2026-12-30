@@ -22,6 +22,8 @@ export interface WebhookConfig {
   /**
      * JSON template with placeholders such as {{monitor.name}}, {{status}},
      * {{confirmed}}. Values are JSON-encoded on insertion (FA-ALR-07).
+     * Stored unencrypted and readable by all tenant roles (including
+     * viewers); put credentials in templateSecrets.
      * ${{Name}} inserts the entry of templateSecrets with that name.
      */
   bodyTemplate?: string;

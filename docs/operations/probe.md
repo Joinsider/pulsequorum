@@ -83,7 +83,7 @@ If the connection to the cluster is lost, the probe continuously buffers all che
 - The connected voter closes the active `Subscribe` stream immediately; subsequent requests are rejected with `PERMISSION_DENIED` or by the mTLS revocation.
 - As soon as all known voters have confirmed the rejection, the probe process terminates with a distinct error (`ErrCertRejected` → exit code `1`), to avoid a permanent reconnect storm. To rejoin, the old `DATA_DIR` is deleted and a new join token is created.
 
-**Removed voters:** A probe refuses every voter that the cluster has removed, and uses another one. Voters that were removed before command level 17 are reported only to public probes, because the cluster did not record whether the removed node was a voter. If a voter was compromised before that update, restart private probes with an empty `DATA_DIR` and a new join token. If all voters appear in the list by mistake, stop the probe and delete `probe/revoked-voters.json`.
+**Removed voters:** A probe refuses every voter that the cluster has removed, and uses another one. Also remove decommissioned voters from `CLUSTER_SEEDS` so a restarted probe does not dial them before learning the updated list. Voters that were removed before command level 17 are reported only to public probes, because the cluster did not record whether the removed node was a voter. If a voter was compromised before that update, restart private probes with an empty `DATA_DIR` and a new join token. If all voters appear in the list by mistake, stop the probe and delete `probe/revoked-voters.json`.
 
 A certificate renewal is accepted only if the new CAs overlap with the ones the probe trusts. A probe that missed a complete CA rotation has to join again.
 

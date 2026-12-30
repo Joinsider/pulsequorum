@@ -106,10 +106,19 @@ func formatDownMessage(err error) string {
 	case *BlockedError:
 		return fmt.Sprintf("blocked by SSRF protection (%s)", e.Reason)
 	case *net.DNSError:
-		if e.Name != "" {
-			return fmt.Sprintf("lookup %s: %s", e.Name, e.Err)
+		reason := "dns lookup failed"
+		switch {
+		case e.IsNotFound:
+			reason = "no such host"
+		case e.IsTimeout:
+			reason = "dns lookup timed out"
+		case e.IsTemporary:
+			reason = "temporary dns error"
 		}
-		return "dns lookup: " + e.Err
+		if e.Name != "" {
+			return fmt.Sprintf("lookup %s: %s", e.Name, reason)
+		}
+		return reason
 	case *net.OpError:
 		if e.Err == nil {
 			return e.Op + " failed"

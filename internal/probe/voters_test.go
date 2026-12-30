@@ -289,4 +289,25 @@ func TestVoterListValidatesCapsAndFiltersLearnedAddrs(t *testing.T) {
 	if fn := PublicSeedLearnedFilter([]string{"127.0.0.1:9443"}); fn != nil {
 		t.Error("PublicSeedLearnedFilter returned non-nil filter for loopback seed")
 	}
+
+	// SetLearnedFilter removes disallowed entries already persisted in voters.json.
+	preDir := t.TempDir()
+	pre, err := NewVoterList(preDir, []string{"seed.example.com:8443"}, noShuffle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pre.Update([]*pb.NodeInfo{
+		{AdvertiseAddr: "127.0.0.1:8443"},
+		{AdvertiseAddr: "93.184.216.34:8443"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	pre.SetLearnedFilter(PublicSeedLearnedFilter([]string{"seed.example.com:8443"}))
+	reloaded, err := NewVoterList(preDir, []string{"seed.example.com:8443"}, noShuffle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := reloaded.Candidates(); slices.Contains(got, "127.0.0.1:8443") || !slices.Contains(got, "93.184.216.34:8443") {
+		t.Fatalf("reloaded voters.json after SetLearnedFilter = %v, want 127.0.0.1 removed and 93.184.216.34 kept", got)
+	}
 }
