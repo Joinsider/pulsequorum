@@ -34,8 +34,9 @@ const (
 	RefreshTTL = 14 * 24 * time.Hour
 	// KeyRotation is how often a new signing key is created.
 	KeyRotation = 30 * 24 * time.Hour
-	// keyOverlap keeps a retired key valid for verification.
-	keyOverlap = 24*time.Hour + AccessTTL
+	// KeyOverlap keeps a retired key valid for verification.
+	KeyOverlap = 24*time.Hour + AccessTTL
+	keyOverlap = KeyOverlap
 	setupTTL   = time.Hour
 	// Throttling (FA-AUTH-04): free failures per account and per IP.
 	accountFreeFailures = 5
@@ -324,32 +325,25 @@ func (l *Local) EnsureSigningKey(ctx context.Context) error {
 	return l.ReloadKeys(ctx)
 }
 
-// RotateSigningKeysImmediately creates a new active signing key and retires
-// all previous active and overlap-window keys with no verification overlap
-// (RetiredMs = 1). Use after removing a voter so the removed node cannot mint
-// access tokens with keys it still holds (audit #10).
-func (l *Local) RotateSigningKeysImmediately(ctx context.Context) error {
+// RotateSigningKeysCommands builds the Raft commands that create a fresh
+// active signing key and retire every existing active or overlap-window key
+// with no verification overlap (RetiredMs = 1).
+func RotateSigningKeysCommands(keyring Keyring, stored []store.SigningKey, now time.Time) (kid string, cmds []*pb.Command, err error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return fmt.Errorf("generate signing key: %w", err)
+		return "", nil, fmt.Errorf("generate signing key: %w", err)
 	}
-	kid := uuid.NewString()
-	enc, err := l.opts.Keyring.Encrypt(priv, privateKeyAAD(kid))
+	kid = uuid.NewString()
+	enc, err := keyring.Encrypt(priv, privateKeyAAD(kid))
 	if err != nil {
-		return fmt.Errorf("encrypt signing key: %w", err)
+		return "", nil, fmt.Errorf("encrypt signing key: %w", err)
 	}
-	cmd, err := cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc})
+	createCmd, err := cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc})
 	if err != nil {
-		return err
+		return "", nil, err
 	}
-	if _, err := l.apply(ctx, cmd); err != nil {
-		return fmt.Errorf("store signing key: %w", err)
-	}
-	stored, err := l.opts.State.ListSigningKeys(ctx)
-	if err != nil {
-		return err
-	}
-	now := l.opts.Now()
+	cmds = make([]*pb.Command, 0, 1+len(stored))
+	cmds = append(cmds, createCmd)
 	for _, k := range stored {
 		if k.KID == kid || (k.RetiredMs != 0 && now.Sub(time.UnixMilli(k.RetiredMs)) > keyOverlap) {
 			continue
@@ -360,10 +354,32 @@ func (l *Local) RotateSigningKeysImmediately(ctx context.Context) error {
 			Alg: k.Alg, PublicKey: k.PublicKey, PrivateKeyEnc: k.PrivateKeyEnc, RetiredMs: 1,
 		})
 		if err != nil {
-			return err
+			return "", nil, err
 		}
+		cmds = append(cmds, revokeCmd)
+	}
+	return kid, cmds, nil
+}
+
+// RotateSigningKeysImmediately creates a new active signing key and retires
+// all previous active and overlap-window keys with no verification overlap
+// (RetiredMs = 1). Use after removing a voter so the removed node cannot mint
+// access tokens with keys it still holds (audit #10).
+func (l *Local) RotateSigningKeysImmediately(ctx context.Context) error {
+	stored, err := l.opts.State.ListSigningKeys(ctx)
+	if err != nil {
+		return err
+	}
+	kid, cmds, err := RotateSigningKeysCommands(l.opts.Keyring, stored, l.opts.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := l.apply(ctx, cmds[0]); err != nil {
+		return fmt.Errorf("store signing key: %w", err)
+	}
+	for _, revokeCmd := range cmds[1:] {
 		if _, err := l.apply(ctx, revokeCmd); err != nil {
-			return fmt.Errorf("revoke signing key %s: %w", k.KID, err)
+			return fmt.Errorf("revoke signing key %s: %w", revokeCmd.GetPutEntity().GetId(), err)
 		}
 	}
 	l.opts.Logger.Info("rotated access token signing keys immediately", "kid", kid)

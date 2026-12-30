@@ -56,6 +56,7 @@ func commands() []command {
 		{"join-tokens", "list or revoke open join tokens (node running)", runJoinTokens},
 		{"rotate-kek", "wrap all data keys with the new master key (node running)", runRotateKEK},
 		{"rotate-dek", "create a new data key and re-encrypt all stored secrets (node running)", runRotateDEK},
+		{"rotate-jwt-keys", "replace local access token signing keys immediately (node running)", runRotateJWTKeys},
 		{"backup", "write an encrypted backup of this node's data (node running)", runBackup},
 		{"restore", "restore a backup into this fresh cluster; dry run without --yes (node running)", runRestore},
 		{"restore-metrics", "import the metrics of the backup this cluster was restored from (local, idempotent)", runRestoreMetrics},

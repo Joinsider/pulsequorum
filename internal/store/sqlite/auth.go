@@ -220,6 +220,10 @@ func (t *stateTx) PutSigningKey(ctx context.Context, k store.SigningKey) error {
 	}))
 }
 
+func (t *stateTx) RevokeAllSigningKeys(ctx context.Context) error {
+	return mapErr(t.q.RevokeAllSigningKeys(ctx))
+}
+
 func (t *stateTx) GetSession(ctx context.Context, tokenHash string) (store.Session, error) {
 	return getSession(ctx, t.q, tokenHash)
 }

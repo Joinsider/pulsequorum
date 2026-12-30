@@ -279,3 +279,73 @@ func TestRotateKeysNeedTheLevel(t *testing.T) {
 		}
 	}
 }
+
+func TestRotateJWTKeys(t *testing.T) {
+	l := newLiveCluster(t)
+	ctx := t.Context()
+	keys := secrets.MasterKeys{Key: l.masterKey}
+	kr := l.keyring(t, keys)
+	enc1, err := kr.Encrypt([]byte("s1"), "signing_keys/old-active/private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	enc2, err := kr.Encrypt([]byte("s2"), "signing_keys/old-overlap/private")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nowMs := time.Now().UnixMilli()
+	if err := l.state.Update(ctx, func(tx store.StateTx) error {
+		if err := tx.PutSigningKey(ctx, store.SigningKey{
+			KID: "old-active", Alg: "EdDSA", PublicKey: make([]byte, 32), PrivateKeyEnc: enc1, CreatedMs: nowMs - 1000,
+		}); err != nil {
+			return err
+		}
+		return tx.PutSigningKey(ctx, store.SigningKey{
+			KID: "old-overlap", Alg: "EdDSA", PublicKey: make([]byte, 32), PrivateKeyEnc: enc2, CreatedMs: nowMs - 2000, RetiredMs: nowMs - 500,
+		})
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	oidcCfg := l.cfg
+	oidcCfg.AuthMode = config.AuthOIDC
+	env, stdout, _ := backupEnv("")
+	if err := runRotateJWTKeys(ctx, oidcCfg, []string{"--yes"}, env); err == nil || !strings.Contains(err.Error(), "AUTH_MODE=local") {
+		t.Fatalf("non-local auth mode: %v", err)
+	}
+
+	if err := runRotateJWTKeys(ctx, l.cfg, nil, env); err != nil || !strings.Contains(stdout.String(), "preview") {
+		t.Fatalf("preview: %q %v", stdout.String(), err)
+	}
+	if stored, err := l.state.ListSigningKeys(ctx); err != nil || len(stored) != 2 {
+		t.Fatalf("preview changed signing keys: %d %v", len(stored), err)
+	}
+
+	stdout.Reset()
+	if err := runRotateJWTKeys(ctx, l.cfg, []string{"--yes"}, env); err != nil {
+		t.Fatalf("rotate-jwt-keys: %v\n%s", err, stdout.String())
+	}
+	stored, err := l.state.ListSigningKeys(ctx)
+	if err != nil || len(stored) != 3 {
+		t.Fatalf("after rotate: %d keys, %v", len(stored), err)
+	}
+	active := 0
+	for _, k := range stored {
+		if k.KID == "old-active" || k.KID == "old-overlap" {
+			if k.RetiredMs != 1 {
+				t.Errorf("old key %s retired_ms = %d, want 1", k.KID, k.RetiredMs)
+			}
+		} else {
+			active++
+			if k.RetiredMs != 0 {
+				t.Errorf("new key %s retired_ms = %d, want 0", k.KID, k.RetiredMs)
+			}
+			if id, _ := secrets.KeyID(k.PrivateKeyEnc); id != kr.ActiveKeyID() {
+				t.Errorf("new key uses DEK %q, want %q", id, kr.ActiveKeyID())
+			}
+		}
+	}
+	if active != 1 {
+		t.Errorf("active keys = %d, want 1", active)
+	}
+}

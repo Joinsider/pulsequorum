@@ -3597,6 +3597,15 @@ func (q *Queries) ResolveUnconfirmedAlert(ctx context.Context, arg ResolveUnconf
 	return result.RowsAffected()
 }
 
+const revokeAllSigningKeys = `-- name: RevokeAllSigningKeys :exec
+UPDATE signing_keys SET retired_ms = 1 WHERE retired_ms = 0 OR retired_ms > 1
+`
+
+func (q *Queries) RevokeAllSigningKeys(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, revokeAllSigningKeys)
+	return err
+}
+
 const revokeSessionFamily = `-- name: RevokeSessionFamily :exec
 UPDATE refresh_sessions SET revoked_ms = ? WHERE family_id = ? AND revoked_ms = 0
 `

@@ -761,3 +761,52 @@ func TestMonitorIncidentCap(t *testing.T) {
 		}
 	})
 }
+
+// TestRevokeVoterRevokesSigningKeys covers X-dca9be78e0: revoking a voter at
+// Command Level 17 immediately sets retired_ms = 1 on all active and overlap
+// signing keys in the same transaction; revoking a probe or running below
+// Level 17 leaves them untouched.
+func TestRevokeVoterRevokesSigningKeys(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name       string
+		level      uint32
+		role       string
+		wantRevoke bool
+	}{
+		{"voter at level 17", HardeningCommandLevel, store.NodeRoleVoter, true},
+		{"probe at level 17", HardeningCommandLevel, store.NodeRoleProbe, false},
+		{"voter below level 17", belowHardening, store.NodeRoleVoter, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := setupProbeAlertFSM(t, tt.level)
+			if err := h.st.Update(h.ctx, func(tx store.StateTx) error {
+				if err := tx.PutNode(h.ctx, store.Node{ID: "n-target", Role: tt.role}); err != nil {
+					return err
+				}
+				if err := tx.PutSigningKey(h.ctx, store.SigningKey{
+					KID: "k-active", Alg: "EdDSA", PublicKey: make([]byte, 32), PrivateKeyEnc: "enc:1", CreatedMs: 1000, RetiredMs: 0,
+				}); err != nil {
+					return err
+				}
+				return tx.PutSigningKey(h.ctx, store.SigningKey{
+					KID: "k-overlap", Alg: "EdDSA", PublicKey: make([]byte, 32), PrivateKeyEnc: "enc:2", CreatedMs: 900, RetiredMs: 2000,
+				})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			checkCode(t, h.apply(NewRevokeNode("rev-1", "n-target"), 3000).Err, "")
+			keys, err := h.st.ListSigningKeys(h.ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, k := range keys {
+				got := k.RetiredMs == 1
+				if got != tt.wantRevoke {
+					t.Errorf("key %s retired_ms=%d, want revoked=%v", k.KID, k.RetiredMs, tt.wantRevoke)
+				}
+			}
+		})
+	}
+}

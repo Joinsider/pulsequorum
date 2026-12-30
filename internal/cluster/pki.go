@@ -448,6 +448,14 @@ func applyRevokeNode(ctx context.Context, tx store.StateTx, cmd *pb.Command, r *
 	if err := tx.DeleteNode(ctx, id); err != nil {
 		return nil, storeError(err)
 	}
+	// Immediately invalidate local JWT signing keys on voter removal so a
+	// removed voter cannot mint tokens even if the leader restarts before
+	// OnVoterRemoved finishes (ADR 0049, X-dca9be78e0).
+	if level >= HardeningCommandLevel && rn.Role == store.NodeRoleVoter {
+		if err := tx.RevokeAllSigningKeys(ctx); err != nil {
+			return nil, storeError(err)
+		}
+	}
 	if level >= ProbeCommandLevel {
 		if err := clearRevokedProbeAlerts(ctx, tx, id, existing, nodeErr == nil, now); err != nil {
 			return nil, err

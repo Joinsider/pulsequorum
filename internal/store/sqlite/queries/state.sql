@@ -561,6 +561,9 @@ ON CONFLICT (kid) DO UPDATE SET
 -- name: ListSigningKeys :many
 SELECT * FROM signing_keys ORDER BY created_ms, kid;
 
+-- name: RevokeAllSigningKeys :exec
+UPDATE signing_keys SET retired_ms = 1 WHERE retired_ms = 0 OR retired_ms > 1;
+
 -- name: GetSession :one
 SELECT * FROM refresh_sessions WHERE token_hash = ?;
 

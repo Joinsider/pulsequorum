@@ -895,6 +895,9 @@ type StateTx interface {
 	// PutSigningKey creates a signing key or updates its retirement and private
 	// key ciphertext; the creation time and public key of an existing key are kept.
 	PutSigningKey(ctx context.Context, k SigningKey) error
+	// RevokeAllSigningKeys immediately retires all signing keys with no
+	// verification overlap (RetiredMs = 1) (ADR 0049).
+	RevokeAllSigningKeys(ctx context.Context) error
 
 	// GetSession returns the refresh token with the hash or ErrNotFound.
 	GetSession(ctx context.Context, tokenHash string) (Session, error)

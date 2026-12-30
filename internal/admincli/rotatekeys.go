@@ -437,3 +437,68 @@ func (k *keyRotation) retireUnused(ctx context.Context, active string, env Env) 
 	_, err = fmt.Fprintf(env.Stdout, "Retired %d old data key(s).\n", retired)
 	return err
 }
+
+const rotateJWTUsage = `usage: pulsequorum admin rotate-jwt-keys [--yes]
+
+Creates a new EdDSA access token signing key and invalidates all previous
+active and overlap-window keys immediately with zero overlap (ADR 0049).
+Only used with AUTH_MODE=local. See docs/operations/key-rotation.md.
+
+`
+
+// runRotateJWTKeys replaces local JWT access token signing keys immediately.
+func runRotateJWTKeys(ctx context.Context, cfg config.Config, args []string, env Env) error {
+	yes, ok, err := parseKeyFlags("rotate-jwt-keys", rotateJWTUsage, args, env, nil)
+	if err != nil || !ok {
+		return err
+	}
+	if cfg.AuthMode != config.AuthLocal {
+		return errors.New("rotate-jwt-keys is only used with AUTH_MODE=local")
+	}
+	ctx, cancel := context.WithTimeout(ctx, rotateKeysTimeout)
+	defer cancel()
+	k, err := openKeyRotation(ctx, cfg, env)
+	if err != nil {
+		return err
+	}
+	defer k.close()
+
+	keyring := secrets.NewKeyring(k.kek, k.src.state.ListSecretKeys)
+	if err := keyring.Reload(ctx); err != nil {
+		return err
+	}
+	stored, err := k.src.state.ListSigningKeys(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	active, overlap := 0, 0
+	for _, sk := range stored {
+		switch {
+		case sk.RetiredMs == 0:
+			active++
+		case sk.RetiredMs > 1 && now.Sub(time.UnixMilli(sk.RetiredMs)) <= auth.KeyOverlap:
+			overlap++
+		}
+	}
+	_, _ = fmt.Fprintf(env.Stdout, "active signing keys:  %d\noverlap signing keys: %d\ndata key:             %s\n",
+		active, overlap, keyring.ActiveKeyID())
+	if !yes {
+		_, err = fmt.Fprintln(env.Stdout, "\npreview: rerun with --yes to create a new signing key and invalidate all existing keys immediately.")
+		return err
+	}
+	kid, cmds, err := auth.RotateSigningKeysCommands(keyring, stored, now)
+	if err != nil {
+		return err
+	}
+	for _, cmd := range cmds {
+		if _, err := k.apply(ctx, cmd); err != nil {
+			return err
+		}
+	}
+	if err := k.catchUp(ctx); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(env.Stdout, "\nNew active signing key: %s\nInvalidated %d previous signing key(s).\n", kid, len(cmds)-1)
+	return err
+}
