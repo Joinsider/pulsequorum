@@ -422,10 +422,12 @@ func auditActorKind(kind pb.Actor_Kind) string {
 }
 
 // RunAuditPrune proposes PruneAudit once per hour on the leader, from command
-// level AuditCommandLevel on (ADR 0031, section 2). The cut-offs are computed
+// level AuditCommandLevel on (ADR 0031, section 2). When incidentRetention is
+// positive and the cluster reached HardeningCommandLevel, resolved incidents
+// older than that window are pruned too (ADR 0049). The cut-offs are computed
 // from the leader clock; the FSM checks them against the command time. It runs
 // until ctx ends.
-func RunAuditPrune(ctx context.Context, n *Node, state store.State, retention time.Duration, log *slog.Logger) {
+func RunAuditPrune(ctx context.Context, n *Node, state store.State, retention, incidentRetention time.Duration, log *slog.Logger) {
 	ticker := time.NewTicker(auditPruneInterval)
 	defer ticker.Stop()
 	for {
@@ -442,11 +444,16 @@ func RunAuditPrune(ctx context.Context, n *Node, state store.State, retention ti
 			log.Warn("read command level for audit pruning", "err", err)
 			continue
 		}
-		if EffectiveCommandLevel(level) < AuditCommandLevel {
+		eff := EffectiveCommandLevel(level)
+		if eff < AuditCommandLevel {
 			continue
 		}
 		now := n.now().UnixMilli()
-		cmd := NewPruneAudit(now-retention.Milliseconds(), now-APITokenRetentionAfterExpiry.Milliseconds())
+		var incidentsBefore int64
+		if incidentRetention > 0 && eff >= HardeningCommandLevel {
+			incidentsBefore = now - incidentRetention.Milliseconds()
+		}
+		cmd := NewPruneAuditWithIncidents(now-retention.Milliseconds(), now-APITokenRetentionAfterExpiry.Milliseconds(), incidentsBefore)
 		if _, err := n.Apply(ctx, cmd); err != nil {
 			log.Warn("audit pruning failed", "err", err)
 		}

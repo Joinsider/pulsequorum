@@ -1205,3 +1205,17 @@ func TestProbePolicySettings(t *testing.T) {
 		})
 	}
 }
+
+func TestRetentionIncidentsDays(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"NODE_NAME": "n1"}))
+	if err != nil || cfg.RetentionIncidents != 0 {
+		t.Fatalf("default RetentionIncidents = %v, %v; want 0", cfg.RetentionIncidents, err)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "n1", "RETENTION_INCIDENTS_DAYS": "90"}))
+	if err != nil || cfg.RetentionIncidents != 90*24*time.Hour {
+		t.Fatalf("RETENTION_INCIDENTS_DAYS=90: %v, %v", cfg.RetentionIncidents, err)
+	}
+	if _, err := Load(env(map[string]string{"NODE_NAME": "n1", "RETENTION_INCIDENTS_DAYS": "-1"})); err == nil || !strings.Contains(err.Error(), "RETENTION_INCIDENTS_DAYS") {
+		t.Fatalf("negative RETENTION_INCIDENTS_DAYS: err = %v", err)
+	}
+}

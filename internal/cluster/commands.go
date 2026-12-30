@@ -44,6 +44,10 @@ const HardeningCommandLevel = 17
 // FSM at HardeningCommandLevel, matching the API cap (audit #34, #113).
 const MaxMaintenanceWindowsPerTenant = 100
 
+// MaxResolvedIncidentsPerMonitor caps retained resolved incidents per monitor
+// in the FSM at HardeningCommandLevel so replicated state stays bounded (ADR 0049).
+const MaxResolvedIncidentsPerMonitor = 1000
+
 // StatusPageCommandLevel is the command level of the status page commands
 // (ADR 0046). Below it the FSM rejects them, and the table status_pages is not
 // written.

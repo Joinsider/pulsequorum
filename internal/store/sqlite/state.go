@@ -647,6 +647,18 @@ func (t *stateTx) ResolveIncident(ctx context.Context, tenantID, monitorID strin
 	return mapErr(err)
 }
 
+func (t *stateTx) PruneIncidents(ctx context.Context, beforeMs int64) error {
+	return mapErr(t.q.PruneIncidents(ctx, beforeMs))
+}
+
+func (t *stateTx) TrimMonitorIncidents(ctx context.Context, tenantID, monitorID string, keep int) error {
+	return mapErr(t.q.TrimMonitorIncidents(ctx, statedb.TrimMonitorIncidentsParams{
+		TenantID:  tenantID,
+		MonitorID: monitorID,
+		Keep:      int64(keep),
+	}))
+}
+
 func monitorState(status string, confirmed, sinceMs, flapping, flappingSinceMs int64) store.MonitorState {
 	return store.MonitorState{
 		Status: store.MonitorStatus(status), Confirmed: confirmed != 0, SinceMs: sinceMs,

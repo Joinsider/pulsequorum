@@ -476,7 +476,9 @@ func startCoreBackgroundJobs(ctx context.Context, bg *sync.WaitGroup, deps voter
 			stop(err)
 		}
 	})
-	bg.Go(func() { cluster.RunAuditPrune(ctx, raftNode, deps.state, deps.cfg.AuditRetention, deps.log) })
+	bg.Go(func() {
+		cluster.RunAuditPrune(ctx, raftNode, deps.state, deps.cfg.AuditRetention, deps.cfg.RetentionIncidents, deps.log)
+	})
 	bg.Go(func() { bridge.Run(ctx) })
 }
 

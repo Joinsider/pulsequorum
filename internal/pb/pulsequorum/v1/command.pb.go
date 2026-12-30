@@ -3848,12 +3848,15 @@ func (x *RevokeAPIToken) GetId() string {
 
 // PruneAudit deletes audit entries and expired API tokens that are older than
 // the given times (ADR 0031). The leader sends it hourly with the time in the command.
+// When incidents_resolved_before_ms is positive (Command Level 17, ADR 0049),
+// resolved incidents older than that time are pruned; open incidents stay.
 type PruneAudit struct {
-	state                 protoimpl.MessageState `protogen:"open.v1"`
-	AuditBeforeMs         int64                  `protobuf:"varint,1,opt,name=audit_before_ms,json=auditBeforeMs,proto3" json:"audit_before_ms,omitempty"`
-	TokensExpiredBeforeMs int64                  `protobuf:"varint,2,opt,name=tokens_expired_before_ms,json=tokensExpiredBeforeMs,proto3" json:"tokens_expired_before_ms,omitempty"`
-	unknownFields         protoimpl.UnknownFields
-	sizeCache             protoimpl.SizeCache
+	state                     protoimpl.MessageState `protogen:"open.v1"`
+	AuditBeforeMs             int64                  `protobuf:"varint,1,opt,name=audit_before_ms,json=auditBeforeMs,proto3" json:"audit_before_ms,omitempty"`
+	TokensExpiredBeforeMs     int64                  `protobuf:"varint,2,opt,name=tokens_expired_before_ms,json=tokensExpiredBeforeMs,proto3" json:"tokens_expired_before_ms,omitempty"`
+	IncidentsResolvedBeforeMs int64                  `protobuf:"varint,3,opt,name=incidents_resolved_before_ms,json=incidentsResolvedBeforeMs,proto3" json:"incidents_resolved_before_ms,omitempty"`
+	unknownFields             protoimpl.UnknownFields
+	sizeCache                 protoimpl.SizeCache
 }
 
 func (x *PruneAudit) Reset() {
@@ -3896,6 +3899,13 @@ func (x *PruneAudit) GetAuditBeforeMs() int64 {
 func (x *PruneAudit) GetTokensExpiredBeforeMs() int64 {
 	if x != nil {
 		return x.TokensExpiredBeforeMs
+	}
+	return 0
+}
+
+func (x *PruneAudit) GetIncidentsResolvedBeforeMs() int64 {
+	if x != nil {
+		return x.IncidentsResolvedBeforeMs
 	}
 	return 0
 }
@@ -5300,11 +5310,12 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\rexpires_at_ms\x18\x06 \x01(\x03R\vexpiresAtMs\x12&\n" +
 	"\x0fexpected_org_id\x18\a \x01(\tR\rexpectedOrgId\" \n" +
 	"\x0eRevokeAPIToken\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"m\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xae\x01\n" +
 	"\n" +
 	"PruneAudit\x12&\n" +
 	"\x0faudit_before_ms\x18\x01 \x01(\x03R\rauditBeforeMs\x127\n" +
-	"\x18tokens_expired_before_ms\x18\x02 \x01(\x03R\x15tokensExpiredBeforeMs\"2\n" +
+	"\x18tokens_expired_before_ms\x18\x02 \x01(\x03R\x15tokensExpiredBeforeMs\x12?\n" +
+	"\x1cincidents_resolved_before_ms\x18\x03 \x01(\x03R\x19incidentsResolvedBeforeMs\"2\n" +
 	"\x05Batch\x12)\n" +
 	"\x03ops\x18\x01 \x03(\v2\x17.pulsequorum.v1.BatchOpR\x03ops\"\xb3\x01\n" +
 	"\aBatchOp\x12:\n" +

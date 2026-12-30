@@ -257,6 +257,23 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
 UPDATE incidents SET resolved_ms = sqlc.arg(resolved_ms)
 WHERE tenant_id = sqlc.arg(tenant_id) AND monitor_id = sqlc.arg(monitor_id) AND resolved_ms = 0;
 
+-- name: PruneIncidents :exec
+DELETE FROM incidents WHERE resolved_ms > 0 AND resolved_ms < ?;
+
+-- name: TrimMonitorIncidents :exec
+DELETE FROM incidents
+WHERE incidents.tenant_id = sqlc.arg(tenant_id)
+  AND incidents.monitor_id = sqlc.arg(monitor_id)
+  AND incidents.resolved_ms > 0
+  AND incidents.id NOT IN (
+      SELECT k.id FROM incidents k
+      WHERE k.tenant_id = sqlc.arg(tenant_id)
+        AND k.monitor_id = sqlc.arg(monitor_id)
+        AND k.resolved_ms > 0
+      ORDER BY k.resolved_ms DESC, k.started_ms DESC, k.id DESC
+      LIMIT sqlc.arg(keep)
+  );
+
 -- name: GetIncident :one
 SELECT sqlc.embed(i), m.name AS monitor_name
 FROM incidents i

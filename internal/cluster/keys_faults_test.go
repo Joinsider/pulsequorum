@@ -204,5 +204,5 @@ func TestRunAuditPruneEndsWithContext(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	RunAuditPrune(ctx, nil, nil, time.Hour, slog.New(slog.DiscardHandler))
+	RunAuditPrune(ctx, nil, nil, time.Hour, 0, slog.New(slog.DiscardHandler))
 }

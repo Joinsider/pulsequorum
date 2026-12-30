@@ -722,6 +722,15 @@ func applySetMonitorState(ctx context.Context, tx store.StateTx, cmd *pb.Command
 		if err := tx.ResolveIncident(ctx, tenantID, monitorID, since); err != nil {
 			return nil, storeError(err)
 		}
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel {
+			if err := tx.TrimMonitorIncidents(ctx, tenantID, monitorID, MaxResolvedIncidentsPerMonitor); err != nil {
+				return nil, storeError(err)
+			}
+		}
 	}
 	if to == store.StatusDown {
 		if err := openMonitorIncident(ctx, tx, tenantID, monitorID, set, since); err != nil {

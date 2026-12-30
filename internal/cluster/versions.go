@@ -78,8 +78,12 @@ func minVersion(cmd *pb.Command) uint32 {
 			return HardeningCommandLevel
 		}
 		return AuditCommandLevel
+	case *pb.Command_PruneAudit:
+		if cmd.GetPruneAudit().GetIncidentsResolvedBeforeMs() > 0 {
+			return HardeningCommandLevel
+		}
+		return AuditCommandLevel
 	case *pb.Command_RevokeApiToken,
-		*pb.Command_PruneAudit,
 		*pb.Command_Batch:
 		return AuditCommandLevel
 	case *pb.Command_RegisterProbe,

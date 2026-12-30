@@ -608,3 +608,156 @@ func TestReservedSlugsAreBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestPruneAuditIncidents covers X-5060c9836a: resolved incidents older than
+// incidents_resolved_before_ms are removed at Command Level 17 while open and
+// newer resolved incidents are kept.
+func TestPruneAuditIncidents(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name            string
+		level           uint32
+		incidentsBefore int64
+		issuedAt        int64
+		wantCode        string
+		wantOldKept     bool
+	}{
+		{"prunes old resolved at level 17", HardeningCommandLevel, 5000, 10_000, "", false},
+		{"rejects below level 17", belowHardening, 5000, 10_000, CodeUnsupported, true},
+		{"rejects negative cutoff", HardeningCommandLevel, -1, 10_000, CodeInvalid, true},
+		{"rejects future cutoff", HardeningCommandLevel, 20_000, 10_000, CodeInvalid, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := setupMonitorStateFSM(t, tt.level)
+			if err := h.st.Update(h.ctx, func(tx store.StateTx) error {
+				for _, inc := range []store.Incident{
+					{TenantID: "t1", ID: "inc-old", MonitorID: "m1", StartedMs: 1000, ResolvedMs: 2000, Confirmed: true},
+					{TenantID: "t1", ID: "inc-new", MonitorID: "m1", StartedMs: 4000, ResolvedMs: 6000, Confirmed: true},
+					{TenantID: "t1", ID: "inc-open", MonitorID: "m1", StartedMs: 7000, ResolvedMs: 0, Confirmed: true},
+				} {
+					if err := tx.OpenIncident(h.ctx, inc); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cmd := NewPruneAuditWithIncidents(1000, 1000, tt.incidentsBefore)
+			checkCode(t, h.apply(cmd, tt.issuedAt).Err, tt.wantCode)
+
+			_, oldErr := h.st.GetIncident(h.ctx, "t1", "inc-old")
+			if (oldErr == nil) != tt.wantOldKept {
+				t.Errorf("inc-old present=%v (err=%v), want %v", oldErr == nil, oldErr, tt.wantOldKept)
+			}
+			if _, err := h.st.GetIncident(h.ctx, "t1", "inc-new"); err != nil {
+				t.Errorf("inc-new removed: %v", err)
+			}
+			if _, err := h.st.GetIncident(h.ctx, "t1", "inc-open"); err != nil {
+				t.Errorf("inc-open removed: %v", err)
+			}
+		})
+	}
+}
+
+// TestMonitorIncidentCap covers X-5060c9836a: resolving incidents past
+// MaxResolvedIncidentsPerMonitor trims the oldest resolved rows at Command
+// Level 17 while leaving open incidents and lower-level behavior intact.
+func TestMonitorIncidentCap(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		name     string
+		level    uint32
+		wantKept int
+	}{
+		{"level 17 trims resolved incidents", HardeningCommandLevel, MaxResolvedIncidentsPerMonitor},
+		{"below level 17 keeps all", belowHardening, MaxResolvedIncidentsPerMonitor + 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := setupMonitorStateFSM(t, tt.level)
+			if err := h.st.Update(h.ctx, func(tx store.StateTx) error {
+				for i := range MaxResolvedIncidentsPerMonitor + 1 {
+					id := fmt.Sprintf("inc-%04d", i)
+					start := int64(2000 + i*10)
+					if err := tx.OpenIncident(h.ctx, store.Incident{
+						TenantID: "t1", ID: id, MonitorID: "m1",
+						StartedMs: start, ResolvedMs: start + 5, Confirmed: true,
+					}); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			base := int64(2000 + (MaxResolvedIncidentsPerMonitor+2)*10)
+			h.changeState(base, "t1", "m1", store.StatusPending, store.StatusDown, base, "inc-last")
+			h.changeState(base+10, "t1", "m1", store.StatusDown, store.StatusUp, base+10, "")
+			h.changeState(base+20, "t1", "m1", store.StatusUp, store.StatusDown, base+20, "inc-open")
+
+			resolved, open := 0, 0
+			q := store.IncidentQuery{MonitorID: "m1", FromMs: 0, ToMs: base + 100, Limit: 500}
+			for {
+				page, err := h.st.ListIncidents(h.ctx, "t1", q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, inc := range page.Items {
+					if inc.ResolvedMs == 0 {
+						open++
+					} else {
+						resolved++
+					}
+				}
+				if page.Next == nil {
+					break
+				}
+				q.After = page.Next
+			}
+			if open != 1 || resolved != tt.wantKept {
+				t.Errorf("got open=%d resolved=%d, want open=1 resolved=%d", open, resolved, tt.wantKept)
+			}
+			if tt.level >= HardeningCommandLevel {
+				if _, err := h.st.GetIncident(h.ctx, "t1", "inc-0000"); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("oldest incident inc-0000 = %v, want ErrNotFound", err)
+				}
+				if _, err := h.st.GetIncident(h.ctx, "t1", "inc-0001"); !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("second oldest incident inc-0001 = %v, want ErrNotFound", err)
+				}
+			}
+		})
+	}
+
+	t.Run("record monitor history also trims resolved incidents", func(t *testing.T) {
+		t.Parallel()
+		h := setupMonitorStateFSM(t, HardeningCommandLevel)
+		if err := h.st.Update(h.ctx, func(tx store.StateTx) error {
+			for i := range MaxResolvedIncidentsPerMonitor + 2 {
+				start := int64(1000 + i*10)
+				if err := tx.OpenIncident(h.ctx, store.Incident{
+					TenantID: "t1", ID: fmt.Sprintf("hist-%04d", i), MonitorID: "m1",
+					StartedMs: start, ResolvedMs: start + 5, Confirmed: true,
+				}); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		h.changeState(20_000, "t1", "m1", store.StatusPending, store.StatusUp, 20_000, "")
+		cmd := NewRecordMonitorHistory("t1", "m1", store.StatusUp, 21_000, 25_000, []HistoryChange{
+			{SinceMs: 22_000, Status: store.StatusDown, IncidentID: "hist-gap"},
+			{SinceMs: 23_000, Status: store.StatusUp},
+		})
+		checkCode(t, h.apply(cmd, 26_000).Err, "")
+		if _, err := h.st.GetIncident(h.ctx, "t1", "hist-0000"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("oldest incident hist-0000 = %v, want ErrNotFound", err)
+		}
+		if _, err := h.st.GetIncident(h.ctx, "t1", "hist-gap"); err != nil {
+			t.Errorf("new gap incident hist-gap = %v, want kept", err)
+		}
+	})
+}

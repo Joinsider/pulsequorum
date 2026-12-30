@@ -207,6 +207,9 @@ type Config struct {
 	RetentionRaw    time.Duration
 	RetentionHourly time.Duration
 	RetentionDaily  time.Duration
+	// RetentionIncidents is how long resolved incidents are kept (RETENTION_INCIDENTS_DAYS,
+	// ADR 0049); 0 keeps them until the per-monitor cap trims older ones.
+	RetentionIncidents time.Duration
 	// AuditRetention is how long audit log entries are kept, in command time
 	// (AUDIT_RETENTION, FA-DAT-01, ADR 0031). At least 24 hours.
 	AuditRetention time.Duration
@@ -519,6 +522,9 @@ func loadRetentionAndAlerts(get func(string, string) string, cfg *Config) []erro
 		errs = append(errs, err)
 	}
 	if cfg.RetentionDaily, err = parseDays(get, "RETENTION_DAILY_DAYS", "0", 0); err != nil {
+		errs = append(errs, err)
+	}
+	if cfg.RetentionIncidents, err = parseDays(get, "RETENTION_INCIDENTS_DAYS", "0", 0); err != nil {
 		errs = append(errs, err)
 	}
 

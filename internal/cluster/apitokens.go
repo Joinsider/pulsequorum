@@ -229,9 +229,21 @@ func applyPruneAudit(ctx context.Context, tx store.StateTx, cmd *pb.Command, p *
 	if err := tx.PruneAPITokens(ctx, p.GetTokensExpiredBeforeMs()); err != nil {
 		return nil, err
 	}
+	incidentsBefore := p.GetIncidentsResolvedBeforeMs()
+	if incidentsBefore < 0 || incidentsBefore > issuedAt {
+		return nil, invalid("incidents_resolved_before_ms must be between 0 and the command time")
+	}
 	level, err := currentCommandLevel(ctx, tx)
 	if err != nil {
 		return nil, err
+	}
+	if incidentsBefore > 0 {
+		if level < HardeningCommandLevel {
+			return nil, &CommandError{Code: CodeUnsupported, Message: "pruning incidents needs all voters on command level 17"}
+		}
+		if err := tx.PruneIncidents(ctx, incidentsBefore); err != nil {
+			return nil, err
+		}
 	}
 	if level >= HardeningCommandLevel {
 		if err := tx.PruneRevokedNodes(ctx, issuedAt); err != nil {
@@ -269,12 +281,19 @@ func NewRevokeAPIToken(requestID, tenantID string, actor *pb.Actor, id string) *
 // 0031). The request ID is derived from the audit cut-off, so a retry of the
 // same run is deduplicated.
 func NewPruneAudit(auditBeforeMs, tokensExpiredBeforeMs int64) *pb.Command {
+	return NewPruneAuditWithIncidents(auditBeforeMs, tokensExpiredBeforeMs, 0)
+}
+
+// NewPruneAuditWithIncidents builds PruneAudit with an optional resolved
+// incident retention cut-off (ADR 0049, Command Level 17).
+func NewPruneAuditWithIncidents(auditBeforeMs, tokensExpiredBeforeMs, incidentsResolvedBeforeMs int64) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: "prune-audit:" + strconv.FormatInt(auditBeforeMs, 10),
 		Actor:     &pb.Actor{Kind: pb.Actor_KIND_SYSTEM},
 		Payload: &pb.Command_PruneAudit{PruneAudit: &pb.PruneAudit{
-			AuditBeforeMs:         auditBeforeMs,
-			TokensExpiredBeforeMs: tokensExpiredBeforeMs,
+			AuditBeforeMs:             auditBeforeMs,
+			TokensExpiredBeforeMs:     tokensExpiredBeforeMs,
+			IncidentsResolvedBeforeMs: incidentsResolvedBeforeMs,
 		}},
 	})
 }

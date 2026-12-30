@@ -781,6 +781,10 @@ type StateTx interface {
 	OpenIncident(ctx context.Context, inc Incident) error
 	// ResolveIncident ends the open incident of a monitor, if there is one.
 	ResolveIncident(ctx context.Context, tenantID, monitorID string, resolvedMs int64) error
+	// PruneIncidents deletes resolved incidents with ResolvedMs before beforeMs (ADR 0049).
+	PruneIncidents(ctx context.Context, beforeMs int64) error
+	// TrimMonitorIncidents keeps only the newest keep resolved incidents of a monitor (ADR 0049).
+	TrimMonitorIncidents(ctx context.Context, tenantID, monitorID string, keep int) error
 	// ReplaceStatusHistory deletes the changes of a monitor in [fromMs, toMs)
 	// and stores entries instead (FA-UPT-07, ADR 0024). An entry outside the
 	// interval is an error.

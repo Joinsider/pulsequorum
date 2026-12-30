@@ -522,9 +522,12 @@ message RevokeAPIToken {
 
 // PruneAudit deletes audit entries and expired API tokens that are older than
 // the given times (ADR 0031). The leader sends it hourly with the time in the command.
+// When incidents_resolved_before_ms is positive (Command Level 17, ADR 0049),
+// resolved incidents older than that time are pruned; open incidents stay.
 message PruneAudit {
   int64 audit_before_ms = 1;
   int64 tokens_expired_before_ms = 2;
+  int64 incidents_resolved_before_ms = 3;
 }
 
 // Batch applies several PutEntity and DeleteEntity commands atomically: either

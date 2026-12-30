@@ -3257,6 +3257,15 @@ func (q *Queries) PruneDedup(ctx context.Context, issuedAtMs int64) (int64, erro
 	return result.RowsAffected()
 }
 
+const pruneIncidents = `-- name: PruneIncidents :exec
+DELETE FROM incidents WHERE resolved_ms > 0 AND resolved_ms < ?
+`
+
+func (q *Queries) PruneIncidents(ctx context.Context, resolvedMs int64) error {
+	_, err := q.db.ExecContext(ctx, pruneIncidents, resolvedMs)
+	return err
+}
+
 const pruneIssuedCerts = `-- name: PruneIssuedCerts :exec
 DELETE FROM issued_certs WHERE not_after_ms < ?
 `
@@ -3986,6 +3995,32 @@ func (q *Queries) StatusPageRevision(ctx context.Context, arg StatusPageRevision
 	var revision int64
 	err := row.Scan(&revision)
 	return revision, err
+}
+
+const trimMonitorIncidents = `-- name: TrimMonitorIncidents :exec
+DELETE FROM incidents
+WHERE incidents.tenant_id = ?1
+  AND incidents.monitor_id = ?2
+  AND incidents.resolved_ms > 0
+  AND incidents.id NOT IN (
+      SELECT k.id FROM incidents k
+      WHERE k.tenant_id = ?1
+        AND k.monitor_id = ?2
+        AND k.resolved_ms > 0
+      ORDER BY k.resolved_ms DESC, k.started_ms DESC, k.id DESC
+      LIMIT ?3
+  )
+`
+
+type TrimMonitorIncidentsParams struct {
+	TenantID  string
+	MonitorID string
+	Keep      int64
+}
+
+func (q *Queries) TrimMonitorIncidents(ctx context.Context, arg TrimMonitorIncidentsParams) error {
+	_, err := q.db.ExecContext(ctx, trimMonitorIncidents, arg.TenantID, arg.MonitorID, arg.Keep)
+	return err
 }
 
 const trimStatusPageSlugTombstones = `-- name: TrimStatusPageSlugTombstones :exec
