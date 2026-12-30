@@ -131,11 +131,23 @@ func tokenFor(t *testing.T, e *probeJoinEnv, role pki.Role) (string, string) {
 // leafOf issues a certificate for the identity and returns it for a peer context.
 func leafOf(t *testing.T, e *probeJoinEnv, id pki.Identity) *x509.Certificate {
 	t.Helper()
-	ca, err := e.auth.Renew(e.ctx, id, nil, joinCSR(t))
+	if id.Role == pki.RoleVoter {
+		issued, err := e.auth.IssueSelf(e.ctx, id.NodeID, joinCSR(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return issued.Leaf
+	}
+	raw, _, err := e.auth.CreateJoinTokenFor(e.ctx, id.Role, id.TenantID, time.Hour,
+		&pb.Actor{Kind: pb.Actor_KIND_USER, Id: "u-admin", Name: "Admin"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return ca.Leaf
+	issued, err := e.auth.Redeem(e.ctx, raw, id.NodeID, joinCSR(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return issued.Leaf
 }
 
 // newServiceEnv is the probe join environment with promotion polling wired
@@ -700,7 +712,7 @@ func TestServiceRenewCertificate(t *testing.T) {
 
 	t.Run("voter forwards a probe renewal on the leader", func(t *testing.T) {
 		_, err := base(leader).RenewCertificate(peerCtxWithCert(e.ctx, voterLeaf),
-			&pb.RenewCertificateRequest{CsrDer: csr, ForwardNodeId: probeID, ForwardTenantId: cluster.DefaultTenantID})
+			&pb.RenewCertificateRequest{CsrDer: csr, ForwardNodeId: probeID, ForwardTenantId: cluster.DefaultTenantID, ForwardCertificateDer: probeLeaf.Raw})
 		if err != nil {
 			t.Fatalf("err = %v", err)
 		}

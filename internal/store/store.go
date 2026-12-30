@@ -828,6 +828,9 @@ type StateTx interface {
 	PutIssuedCert(ctx context.Context, c IssuedCert) error
 	// PruneIssuedCerts deletes the certificates that expired before beforeMs.
 	PruneIssuedCerts(ctx context.Context, beforeMs int64) error
+	// PruneIssuedCertsByCAExcept removes issued_certs for caFingerprint except
+	// keepSerials during an emergency CA rotation (ADR 0049).
+	PruneIssuedCertsByCAExcept(ctx context.Context, caFingerprint string, keepSerials []string) error
 	// MaxIssuedCertNotAfter returns the latest NotAfterMs recorded for nodeID, or 0.
 	MaxIssuedCertNotAfter(ctx context.Context, nodeID string) (int64, error)
 	// SetPushToken sets or replaces the push token of a monitor and keeps its

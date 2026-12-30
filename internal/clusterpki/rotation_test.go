@@ -182,6 +182,10 @@ func TestRotationTrustsOldCA(t *testing.T) {
 			if err := e.verify(t, forged); err != nil {
 				t.Fatalf("without a rotation: %v", err)
 			}
+			// At Command Level 17, Renew rejects a nil current certificate even with a single CA (X-69fa1731b2).
+			if _, err := e.auth.Renew(e.ctx, good.Identity, nil, csr(t)); !errors.Is(err, ErrUntrustedLeaf) {
+				t.Fatalf("Renew with nil current cert on single CA at level 17 = %v, want ErrUntrustedLeaf", err)
+			}
 
 			check := func(phase string) {
 				t.Helper()

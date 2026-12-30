@@ -651,6 +651,11 @@ DELETE FROM issued_certs WHERE not_after_ms < ?;
 -- name: DeleteIssuedCertsByCA :exec
 DELETE FROM issued_certs WHERE ca_fingerprint = ?;
 
+-- name: PruneIssuedCertsByCAExcept :exec
+DELETE FROM issued_certs
+WHERE ca_fingerprint = sqlc.arg(ca_fingerprint)
+  AND serial NOT IN (sqlc.slice(keep_serials));
+
 -- name: DeleteUnusedJoinTokens :exec
 DELETE FROM join_tokens WHERE used_ms IS NULL;
 

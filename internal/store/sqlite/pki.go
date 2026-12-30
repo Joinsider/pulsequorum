@@ -160,6 +160,16 @@ func (t *stateTx) PruneIssuedCerts(ctx context.Context, beforeMs int64) error {
 	return mapErr(t.q.PruneIssuedCerts(ctx, beforeMs))
 }
 
+func (t *stateTx) PruneIssuedCertsByCAExcept(ctx context.Context, caFingerprint string, keepSerials []string) error {
+	if len(keepSerials) == 0 {
+		return mapErr(t.q.DeleteIssuedCertsByCA(ctx, caFingerprint))
+	}
+	return mapErr(t.q.PruneIssuedCertsByCAExcept(ctx, statedb.PruneIssuedCertsByCAExceptParams{
+		CaFingerprint: caFingerprint,
+		KeepSerials:   keepSerials,
+	}))
+}
+
 func (t *stateTx) MaxIssuedCertNotAfter(ctx context.Context, nodeID string) (int64, error) {
 	n, err := t.q.MaxIssuedCertNotAfter(ctx, nodeID)
 	if err != nil {

@@ -4235,9 +4235,12 @@ type AddClusterCA struct {
 	// accepted if their serial was recorded, and there is no way back to it.
 	Emergency bool `protobuf:"varint,4,opt,name=emergency,proto3" json:"emergency,omitempty"`
 	// The leader waits for the operator before each phase.
-	Manual        bool `protobuf:"varint,5,opt,name=manual,proto3" json:"manual,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Manual bool `protobuf:"varint,5,opt,name=manual,proto3" json:"manual,omitempty"`
+	// On an emergency rotation at Command Level 17 (ADR 0049), keep only these
+	// recorded serials for the active (compromised) CA and prune all others.
+	KeepIssuedSerials []string `protobuf:"bytes,6,rep,name=keep_issued_serials,json=keepIssuedSerials,proto3" json:"keep_issued_serials,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *AddClusterCA) Reset() {
@@ -4303,6 +4306,13 @@ func (x *AddClusterCA) GetManual() bool {
 		return x.Manual
 	}
 	return false
+}
+
+func (x *AddClusterCA) GetKeepIssuedSerials() []string {
+	if x != nil {
+		return x.KeepIssuedSerials
+	}
+	return nil
 }
 
 // ActivateClusterCA makes a CA the signing one (phase "issue"). The target
@@ -5343,13 +5353,14 @@ const file_pulsequorum_v1_command_proto_rawDesc = "" +
 	"\x04Kind\x12\x14\n" +
 	"\x10KIND_UNSPECIFIED\x10\x00\x12\x0f\n" +
 	"\vKIND_EXPORT\x10\x01\x12\x10\n" +
-	"\fKIND_RESTORE\x10\x02\"\x9a\x01\n" +
+	"\fKIND_RESTORE\x10\x02\"\xca\x01\n" +
 	"\fAddClusterCA\x12 \n" +
 	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\x12\x19\n" +
 	"\bcert_der\x18\x02 \x01(\fR\acertDer\x12\x17\n" +
 	"\akey_enc\x18\x03 \x01(\tR\x06keyEnc\x12\x1c\n" +
 	"\temergency\x18\x04 \x01(\bR\temergency\x12\x16\n" +
-	"\x06manual\x18\x05 \x01(\bR\x06manual\"5\n" +
+	"\x06manual\x18\x05 \x01(\bR\x06manual\x12.\n" +
+	"\x13keep_issued_serials\x18\x06 \x03(\tR\x11keepIssuedSerials\"5\n" +
 	"\x11ActivateClusterCA\x12 \n" +
 	"\vfingerprint\x18\x01 \x01(\tR\vfingerprint\"3\n" +
 	"\x0fRemoveClusterCA\x12 \n" +

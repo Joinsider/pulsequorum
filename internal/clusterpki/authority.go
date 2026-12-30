@@ -64,7 +64,7 @@ const maxActiveUnexpiredCertsPerNode = 6
 // renewalRetryWindow is how long a node can still renew with a certificate
 // whose record has no fingerprint after it got a newer one. The answer of the
 // first renewal may have been lost, and the node must not be locked out then.
-const renewalRetryWindow = 24 * time.Hour
+const renewalRetryWindow = 5 * time.Minute
 
 // Applier proposes commands to the Raft cluster.
 type Applier interface {
@@ -160,6 +160,12 @@ func (a *Authority) newCA(clusterID string, alg pki.Algorithm) (fingerprint stri
 // rotation is in progress. The algorithm may differ from the active CA's
 // (ADR 0048, 3).
 func (a *Authority) AddNext(ctx context.Context, actor *pb.Actor, alg pki.Algorithm, emergency, manual bool) (string, error) {
+	return a.AddNextWithAllowlist(ctx, actor, alg, emergency, manual, nil)
+}
+
+// AddNextWithAllowlist is AddNext with an optional emergency allowlist of
+// recorded serials to retain for the active (compromised) CA (ADR 0049).
+func (a *Authority) AddNextWithAllowlist(ctx context.Context, actor *pb.Actor, alg pki.Algorithm, emergency, manual bool, keepSerials []string) (string, error) {
 	active, err := a.current(ctx)
 	if err != nil {
 		return "", err
@@ -170,6 +176,7 @@ func (a *Authority) AddNext(ctx context.Context, actor *pb.Actor, alg pki.Algori
 	}
 	res, err := a.Cluster.Apply(ctx, cluster.NewAddClusterCA(uuid.NewString(), actor, cluster.AddClusterCADocument{
 		Fingerprint: fp, CertDER: certDER, KeyEnc: keyEnc, Emergency: emergency, Manual: manual,
+		KeepIssuedSerials: keepSerials,
 	}))
 	if err == nil {
 		err = res.Err
@@ -567,6 +574,13 @@ func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.
 	}
 	if current == nil {
 		if len(bundle) > 1 {
+			return Issued{}, ErrUntrustedLeaf
+		}
+		level, err := a.State.CommandLevel(ctx)
+		if err != nil {
+			return Issued{}, fmt.Errorf("read command level: %w", err)
+		}
+		if level >= cluster.HardeningCommandLevel {
 			return Issued{}, ErrUntrustedLeaf
 		}
 		return a.issue(ctx, csrDER, peer)

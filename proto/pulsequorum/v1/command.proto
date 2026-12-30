@@ -595,6 +595,9 @@ message AddClusterCA {
   bool emergency = 4;
   // The leader waits for the operator before each phase.
   bool manual = 5;
+  // On an emergency rotation at Command Level 17 (ADR 0049), keep only these
+  // recorded serials for the active (compromised) CA and prune all others.
+  repeated string keep_issued_serials = 6;
 }
 
 // ActivateClusterCA makes a CA the signing one (phase "issue"). The target

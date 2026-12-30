@@ -299,21 +299,31 @@ func (c *CARotator) step(ctx context.Context, st *pb.RotateCAResponse, r caRotat
 }
 
 func (c *CARotator) start(ctx context.Context, r caRotation, req *pb.RotateCARequest, actor *pb.Actor) error {
+	var keepSerials []string
 	switch {
 	case r.phase != caPhaseNone:
 		return fmt.Errorf("%w: a rotation is already in progress", ErrCARotationInvalid)
 	case req.GetEmergency() && req.GetManual():
 		return fmt.Errorf("%w: an emergency rotation cannot wait for manual steps", ErrCARotationInvalid)
 	case req.GetEmergency():
-		if err := c.checkRecorded(ctx); err != nil {
+		var err error
+		keepSerials, err = c.checkRecorded(ctx)
+		if err != nil {
 			return err
+		}
+		level, err := c.State.CommandLevel(ctx)
+		if err != nil {
+			return fmt.Errorf("read command level: %w", err)
+		}
+		if level < cluster.HardeningCommandLevel {
+			keepSerials = nil
 		}
 	}
 	alg, err := c.newAlgorithm(ctx, req)
 	if err != nil {
 		return err
 	}
-	fp, err := c.Authority.AddNext(ctx, actor, alg, req.GetEmergency(), req.GetManual())
+	fp, err := c.Authority.AddNextWithAllowlist(ctx, actor, alg, req.GetEmergency(), req.GetManual(), keepSerials)
 	if err != nil {
 		return err
 	}
@@ -347,36 +357,43 @@ func (c *CARotator) newAlgorithm(ctx context.Context, req *pb.RotateCARequest) (
 
 // checkRecorded makes sure that an emergency rotation does not lock out a
 // voter: from its first step on, only recorded certificates of the old CA are
-// accepted (ADR 0039, 7).
-func (c *CARotator) checkRecorded(ctx context.Context) error {
+// accepted (ADR 0039, 7). It returns the sorted, deduplicated serials of the
+// reachable voters so the FSM can prune other records under the compromised CA
+// (ADR 0049, X-69fa1731b2).
+func (c *CARotator) checkRecorded(ctx context.Context) ([]string, error) {
 	voters, err := c.voterStatus(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	level, err := c.State.CommandLevel(ctx)
 	if err != nil {
-		return fmt.Errorf("read command level: %w", err)
+		return nil, fmt.Errorf("read command level: %w", err)
 	}
 	var missing []string
+	keep := make([]string, 0, len(voters))
 	for _, v := range voters {
 		if v.status == nil {
 			missing = append(missing, v.member.ID+" is not reachable")
 			continue
 		}
-		rec, err := c.State.GetIssuedCert(ctx, v.status.GetCertSerial())
+		serial := v.status.GetCertSerial()
+		rec, err := c.State.GetIssuedCert(ctx, serial)
 		switch {
 		case errors.Is(err, store.ErrNotFound) || (err == nil && rec.NodeID != v.member.ID):
 			missing = append(missing, v.member.ID+" has a certificate that was not recorded")
 		case err != nil:
-			return fmt.Errorf("read issued certificate: %w", err)
+			return nil, fmt.Errorf("read issued certificate: %w", err)
 		case level >= cluster.HardeningCommandLevel && rec.CertFingerprint == "":
 			missing = append(missing, v.member.ID+" has a certificate from before the update, which it replaces on its own")
+		default:
+			keep = append(keep, serial)
 		}
 	}
 	if len(missing) > 0 {
-		return fmt.Errorf("%w: these voters would be locked out: %s", ErrCARotationBlocked, strings.Join(missing, "; "))
+		return nil, fmt.Errorf("%w: these voters would be locked out: %s", ErrCARotationBlocked, strings.Join(missing, "; "))
 	}
-	return nil
+	slices.Sort(keep)
+	return slices.Compact(keep), nil
 }
 
 // abort returns to the old CA. Before the activation nobody has a certificate

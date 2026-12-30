@@ -22,11 +22,12 @@ import (
 
 // AddClusterCADocument is what NewAddClusterCA needs of the new CA.
 type AddClusterCADocument struct {
-	Fingerprint string
-	CertDER     []byte
-	KeyEnc      string
-	Emergency   bool
-	Manual      bool
+	Fingerprint       string
+	CertDER           []byte
+	KeyEnc            string
+	Emergency         bool
+	Manual            bool
+	KeepIssuedSerials []string
 }
 
 // NewAddClusterCA builds the command that starts a CA rotation.
@@ -36,7 +37,7 @@ func NewAddClusterCA(requestID string, actor *pb.Actor, doc AddClusterCADocument
 		Actor:     actor,
 		Payload: &pb.Command_AddClusterCa{AddClusterCa: &pb.AddClusterCA{
 			Fingerprint: doc.Fingerprint, CertDer: doc.CertDER, KeyEnc: doc.KeyEnc,
-			Emergency: doc.Emergency, Manual: doc.Manual,
+			Emergency: doc.Emergency, Manual: doc.Manual, KeepIssuedSerials: doc.KeepIssuedSerials,
 		}},
 	})
 }
@@ -123,8 +124,22 @@ func applyAddClusterCA(ctx context.Context, tx store.StateTx, cmd *pb.Command, a
 	if err := validateNextCA(add, active); err != nil {
 		return nil, err
 	}
-	if err := requireCommandLevel(ctx, tx, "ML-DSA cluster CA", addClusterCALevel(add)); err != nil {
+	feature := "ML-DSA cluster CA"
+	if len(add.GetKeepIssuedSerials()) > 0 {
+		feature = "emergency CA allowlist"
+	}
+	if err := requireCommandLevel(ctx, tx, feature, addClusterCALevel(add)); err != nil {
 		return nil, err
+	}
+	if keep := add.GetKeepIssuedSerials(); len(keep) > 0 {
+		if !add.GetEmergency() {
+			return nil, invalid("keep_issued_serials is only allowed for emergency rotations")
+		}
+		for _, s := range keep {
+			if len(s) > 40 || !isLowerHex(s) {
+				return nil, invalid("keep_issued_serials entries must be lower-case hex of at most 40 characters")
+			}
+		}
 	}
 	err = tx.PutClusterCA(ctx, store.ClusterCA{
 		Fingerprint: add.GetFingerprint(), ClusterID: active.ClusterID, CertDER: add.GetCertDer(),
@@ -134,13 +149,22 @@ func applyAddClusterCA(ctx context.Context, tx store.StateTx, cmd *pb.Command, a
 	if err != nil {
 		return nil, storeError(err)
 	}
+	if keep := add.GetKeepIssuedSerials(); len(keep) > 0 {
+		if err := tx.PruneIssuedCertsByCAExcept(ctx, active.Fingerprint, keep); err != nil {
+			return nil, storeError(err)
+		}
+	}
 	return json.Marshal(PutResult{ID: add.GetFingerprint()})
 }
 
 // addClusterCALevel returns the command level add needs. It depends on the key,
 // because voters below MLDSACommandLevel accept only ECDSA P-256 and would
-// otherwise reject what newer ones apply (ADR 0048, 4).
+// otherwise reject what newer ones apply (ADR 0048, 4), and on
+// keep_issued_serials (Command Level 17, ADR 0049).
 func addClusterCALevel(add *pb.AddClusterCA) uint32 {
+	if len(add.GetKeepIssuedSerials()) > 0 {
+		return HardeningCommandLevel
+	}
 	if cert, err := x509.ParseCertificate(add.GetCertDer()); err == nil {
 		if alg, err := pki.AlgorithmOf(cert.PublicKey); err == nil && alg == pki.MLDSA65 {
 			return MLDSACommandLevel

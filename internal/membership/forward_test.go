@@ -164,6 +164,18 @@ func TestServiceApply(t *testing.T) {
 			t.Fatal("ApplyLocal called for revoked/non-member voter")
 		}
 	})
+
+	t.Run("forwarded RecordIssuedCertificate returns PermissionDenied", func(t *testing.T) {
+		node := &fakeNode{leader: true}
+		s := &Service{Node: node, State: memberListState{}}
+		recCmd := cluster.NewRecordIssuedCertificate("r-rec", "aa01", "voter-1", "fp", 99999)
+		if _, err := s.Apply(voterCtx, &pb.ApplyRequest{Command: recCmd}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied", status.Code(err))
+		}
+		if node.called {
+			t.Fatal("ApplyLocal called for forwarded RecordIssuedCertificate")
+		}
+	})
 }
 
 func TestForwarderForward(t *testing.T) {

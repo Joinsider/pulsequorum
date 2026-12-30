@@ -619,6 +619,13 @@ func TestEmergencyIgnoresWaits(t *testing.T) {
 	f := newCAFixture(t)
 	f.addProbe("p1", true) // healthy, never connected: would block a normal rotation
 	f.startRotation(t, true, false)
+	if len(f.applied) == 0 {
+		t.Fatal("expected AddClusterCA command")
+	}
+	wantKeep := []string{"serial-v1", "serial-v2", "serial-v3"}
+	if got := f.applied[0].GetAddClusterCa().GetKeepIssuedSerials(); !slices.Equal(got, wantKeep) {
+		t.Errorf("KeepIssuedSerials = %v, want %v", got, wantKeep)
+	}
 	if f.rot.wait(context.Background()) != caEmergencyInterval {
 		t.Errorf("wait during an emergency = %v, want %v", f.rot.wait(context.Background()), caEmergencyInterval)
 	}

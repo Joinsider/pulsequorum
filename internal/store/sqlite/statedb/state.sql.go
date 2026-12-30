@@ -3275,6 +3275,33 @@ func (q *Queries) PruneIssuedCerts(ctx context.Context, notAfterMs int64) error 
 	return err
 }
 
+const pruneIssuedCertsByCAExcept = `-- name: PruneIssuedCertsByCAExcept :exec
+DELETE FROM issued_certs
+WHERE ca_fingerprint = ?1
+  AND serial NOT IN (/*SLICE:keep_serials*/?)
+`
+
+type PruneIssuedCertsByCAExceptParams struct {
+	CaFingerprint string
+	KeepSerials   []string
+}
+
+func (q *Queries) PruneIssuedCertsByCAExcept(ctx context.Context, arg PruneIssuedCertsByCAExceptParams) error {
+	query := pruneIssuedCertsByCAExcept
+	var queryParams []interface{}
+	queryParams = append(queryParams, arg.CaFingerprint)
+	if len(arg.KeepSerials) > 0 {
+		for _, v := range arg.KeepSerials {
+			queryParams = append(queryParams, v)
+		}
+		query = strings.Replace(query, "/*SLICE:keep_serials*/?", strings.Repeat(",?", len(arg.KeepSerials))[1:], 1)
+	} else {
+		query = strings.Replace(query, "/*SLICE:keep_serials*/?", "NULL", 1)
+	}
+	_, err := q.db.ExecContext(ctx, query, queryParams...)
+	return err
+}
+
 const pruneJoinTokens = `-- name: PruneJoinTokens :exec
 DELETE FROM join_tokens WHERE expires_ms < ?
 `

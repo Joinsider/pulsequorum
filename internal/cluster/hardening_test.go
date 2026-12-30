@@ -810,3 +810,56 @@ func TestRevokeVoterRevokesSigningKeys(t *testing.T) {
 		})
 	}
 }
+
+// TestEmergencyAddClusterCAPrunesIssuedCerts covers X-69fa1731b2: starting an
+// emergency rotation at Command Level 17 with keep_issued_serials removes all
+// other issued_certs rows of the compromised CA, rejects non-emergency use, and
+// enforces Level 17.
+func TestEmergencyAddClusterCAPrunesIssuedCerts(t *testing.T) {
+	t.Parallel()
+	f := newRotationFixture(t)
+	fp1 := caFingerprint(f.ca1)
+	fp2 := caFingerprint(f.ca2)
+
+	t.Run("prunes extra serials on emergency rotation", func(t *testing.T) {
+		t.Parallel()
+		r := newCAReplica(t, HardeningCommandLevel, f.ca1, f.key1)
+		expectErr(t, r.apply(NewRecordIssuedCertificate("r-keep", "aa01", "node-1", fp1, 100*caHour), recordAt), nil)
+		expectErr(t, r.apply(NewRecordIssuedCertificate("r-drop", "bb02", "node-1", fp1, 100*caHour), recordAt), nil)
+
+		cmd := NewAddClusterCA("add-emg", cliActor, AddClusterCADocument{
+			Fingerprint: fp2, CertDER: f.ca2.Cert.Raw, KeyEnc: f.key2,
+			Emergency: true, KeepIssuedSerials: []string{"aa01"},
+		})
+		if cmd.GetVersion() != HardeningCommandLevel {
+			t.Fatalf("version = %d, want %d", cmd.GetVersion(), HardeningCommandLevel)
+		}
+		expectErr(t, r.apply(cmd, recordAt+100), nil)
+		if _, err := r.st.GetIssuedCert(t.Context(), "aa01"); err != nil {
+			t.Errorf("kept serial aa01 missing: %v", err)
+		}
+		if _, err := r.st.GetIssuedCert(t.Context(), "bb02"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("extra serial bb02 = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("rejects keep_issued_serials on non-emergency rotation", func(t *testing.T) {
+		t.Parallel()
+		r := newCAReplica(t, HardeningCommandLevel, f.ca1, f.key1)
+		cmd := NewAddClusterCA("add-reg", cliActor, AddClusterCADocument{
+			Fingerprint: fp2, CertDER: f.ca2.Cert.Raw, KeyEnc: f.key2,
+			Emergency: false, KeepIssuedSerials: []string{"aa01"},
+		})
+		expectErr(t, r.apply(cmd, recordAt), ErrInvalidCommand)
+	})
+
+	t.Run("rejects keep_issued_serials below level 17", func(t *testing.T) {
+		t.Parallel()
+		r := newCAReplica(t, belowHardening, f.ca1, f.key1)
+		cmd := NewAddClusterCA("add-old", cliActor, AddClusterCADocument{
+			Fingerprint: fp2, CertDER: f.ca2.Cert.Raw, KeyEnc: f.key2,
+			Emergency: true, KeepIssuedSerials: []string{"aa01"},
+		})
+		checkCode(t, r.apply(cmd, recordAt).Err, CodeUnsupported)
+	})
+}

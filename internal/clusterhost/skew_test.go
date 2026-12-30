@@ -202,18 +202,31 @@ func TestClockSkewAcrossVoters(t *testing.T) {
 		t.Errorf("leader-issued certificate at the leader: %v", err)
 	}
 
-	// A certificate issued by a voter whose clock is 6 min ahead of the
-	// leader's is not yet valid for the leader (NotBefore = issuer -5 min).
-	ahead, err := n3.host.Authority.IssueSelf(ctx, n3.id, csr)
+	// A certificate issued with a clock 6 min ahead of the leader's is not yet
+	// valid for the leader (NotBefore = issuer -5 min). Sign it directly with
+	// the CA because followers cannot forward RecordIssuedCertificate (ADR 0049).
+	cas, err := n3.state.ListClusterCAs(ctx)
+	if err != nil || len(cas) == 0 {
+		t.Fatalf("list cluster CAs: %v (len=%d)", err, len(cas))
+	}
+	caKeyDER, err := n3.keyring.Decrypt(ctx, cas[0].KeyEnc, "cluster_ca/"+cas[0].Fingerprint+"/key")
+	if err != nil {
+		t.Fatalf("decrypt CA key: %v", err)
+	}
+	ca, err := pki.ParseCA(cas[0].CertDER, caKeyDER)
+	if err != nil {
+		t.Fatalf("parse CA: %v", err)
+	}
+	aheadLeaf, err := ca.Issue(csr, pki.Identity{ClusterID: cas[0].ClusterID, NodeID: n3.id, Role: pki.RoleVoter}, clockC.now())
 	if err != nil {
 		t.Fatalf("issue at +6 min: %v", err)
 	}
-	if _, err := n1.host.sec.Verifier.Verify([]*x509.Certificate{ahead.Leaf}, usage[0]); err == nil || !strings.Contains(err.Error(), "not yet valid") {
+	if _, err := n1.host.sec.Verifier.Verify([]*x509.Certificate{aheadLeaf}, usage[0]); err == nil || !strings.Contains(err.Error(), "not yet valid") {
 		t.Errorf("certificate of a voter 6 min ahead at the leader: err = %v, want not yet valid", err)
 	} else {
 		t.Logf("certificate issued at +6 min is rejected by the leader: %v", err)
 	}
-	if _, err := n2.host.sec.Verifier.Verify([]*x509.Certificate{ahead.Leaf}, usage[0]); err != nil {
+	if _, err := n2.host.sec.Verifier.Verify([]*x509.Certificate{aheadLeaf}, usage[0]); err != nil {
 		t.Errorf("certificate of a voter 6 min ahead at n2 (+90 s): %v", err)
 	}
 
