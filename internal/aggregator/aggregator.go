@@ -113,10 +113,11 @@ type Aggregator struct {
 	leaderSince time.Time // zero while not leader
 	registry    []store.Node
 	registryAt  time.Time
-	// deviations and deviationSeen hold the slots counted for Deviation (ADR 0022).
-	deviations           []deviationEvent
-	deviationSeen        map[deviationKey]int64
-	lastDeviationPruneMs int64
+	// deviations, deviationSeen, and deviationTenantCounts hold the slots counted for Deviation (ADR 0022).
+	deviations            []deviationEvent
+	deviationSeen         map[deviationKey]int64
+	deviationTenantCounts map[string]int
+	lastDeviationPruneMs  int64
 	// handover holds, per monitor, the end of the window the gap job
 	// re-evaluated (ADR 0033). The next rebuild of that monitor replays from
 	// there. The gap job clears them when its leadership starts.
@@ -143,7 +144,8 @@ func New(opts Options) *Aggregator {
 	return &Aggregator{opts: opts, observed: make(chan []store.Heartbeat, observeQueueSize),
 		droppedMonitors: map[monitorKey]bool{},
 		watches:         map[monitorKey]*watch{}, deviationSeen: map[deviationKey]int64{},
-		handover: map[monitorKey]int64{}}
+		deviationTenantCounts: map[string]int{},
+		handover:              map[monitorKey]int64{}}
 }
 
 // HandOver records toMs as the end of the window the gap job re-evaluated
@@ -587,10 +589,12 @@ func (a *Aggregator) streamHeartbeats(ctx context.Context, tenantID, monitorID s
 }
 
 // loadHeartbeats reads the heartbeats of all nodes of a monitor from fromMs on,
-// up to toMs if it is not zero (the store reads without bound for zero).
+// up to toMs if it is not zero (the store reads without bound for zero), with
+// Details stripped so callers never hold full check detail payloads in memory.
 func (a *Aggregator) loadHeartbeats(ctx context.Context, tenantID, monitorID string, fromMs, toMs int64) ([]store.Heartbeat, error) {
 	var out []store.Heartbeat
 	if err := a.streamHeartbeats(ctx, tenantID, monitorID, fromMs, toMs, func(hb store.Heartbeat) {
+		hb.Details = nil
 		out = append(out, hb)
 	}); err != nil {
 		return nil, err

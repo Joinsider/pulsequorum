@@ -282,14 +282,22 @@ func (d *LocalDispatcher) dispatchDue(ctx context.Context, now time.Time) *sync.
 		finishLocal(e.del, LocalOutcomeFailed, errTenantSuspended)
 	}
 
-	capPerTenant := defaultConcurrency
-	if len(tenants) > 1 {
-		capPerTenant = max(1, defaultConcurrency/2)
+	tenantCap := defaultConcurrency
+	if defaultConcurrency > 1 {
+		if len(tenants) > 1 {
+			tenantCap = max(1, defaultConcurrency/2)
+		} else {
+			tenantCap = max(1, defaultConcurrency-1)
+		}
 	}
 	var roundWg sync.WaitGroup
 	for _, k := range keys {
 		if ctx.Err() != nil {
 			break
+		}
+		capForTenant := tenantCap
+		if k.tenant == store.SystemTenantID {
+			capForTenant = defaultConcurrency
 		}
 		select {
 		case d.sem <- struct{}{}:
@@ -297,7 +305,7 @@ func (d *LocalDispatcher) dispatchDue(ctx context.Context, now time.Time) *sync.
 			continue
 		}
 		d.chMu.Lock()
-		if d.busy[k] || d.tenantActive[k.tenant] >= capPerTenant {
+		if d.busy[k] || d.tenantActive[k.tenant] >= capForTenant {
 			d.chMu.Unlock()
 			<-d.sem
 			continue

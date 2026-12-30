@@ -122,3 +122,41 @@ func TestStepAppliesOutsideLockAndCapsPerTenant(t *testing.T) {
 		t.Fatalf("Apply calls = %d, want capped at %d", lc.calls, maxProposalsPerTenantPerStep)
 	}
 }
+
+func TestReevaluateGapCollapsesSlotsAndStripsDetails(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1")
+	m := store.Monitor{
+		TenantID: "default", ID: "m-gap", Name: "m-gap", Type: "http",
+		IntervalSeconds: 10, TimeoutSeconds: 5, Retries: 0, RecoveryThreshold: 1,
+		ConsensusPolicy: "majority", Assignment: store.Assignment{Mode: "all"}, Revision: 1,
+	}
+	w := &watch{}
+	w.configure(m, time.Second, defaultReportDelay)
+	slot0 := w.start(0)
+	// Two redundant heartbeats in slot 0 (older UP, newer DOWN) with large details.
+	// Newer DOWN must win, yielding a single DOWN change.
+	if _, err := r.f.metrics.InsertHeartbeats(r.f.ctx, []store.Heartbeat{
+		{NodeID: "n1", Incarnation: "i1", Seq: 1, TenantID: "default", MonitorID: m.ID, TsMs: slot0 + 10, Status: store.CheckUp, Details: json.RawMessage(`{"pad":"old"}`)},
+		{NodeID: "n1", Incarnation: "i1", Seq: 2, TenantID: "default", MonitorID: m.ID, TsMs: slot0 + 20, Status: store.CheckDown, Message: "boom", Details: json.RawMessage(`{"pad":"new"}`)},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := r.a.loadHeartbeats(r.f.ctx, m.TenantID, m.ID, slot0-10_000, slot0+20_000)
+	if err != nil {
+		t.Fatalf("loadHeartbeats: %v", err)
+	}
+	for _, hb := range loaded {
+		if hb.Details != nil {
+			t.Fatalf("loadHeartbeats kept Details: %q", hb.Details)
+		}
+	}
+	changes, err := r.a.ReevaluateGap(r.f.ctx, m, store.StatusUp, slot0, slot0+10_000)
+	if err != nil {
+		t.Fatalf("ReevaluateGap: %v", err)
+	}
+	if len(changes) != 1 || changes[0].Status != store.StatusDown {
+		t.Fatalf("ReevaluateGap changes = %+v, want single DOWN change", changes)
+	}
+}

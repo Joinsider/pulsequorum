@@ -181,9 +181,22 @@ func (a *Aggregator) ReevaluateGap(ctx context.Context, m store.Monitor, from st
 	// The slots need one interval before fromMs and one after the last slot
 	// start, and the rules look back lookback slots.
 	lo := fromMs - w.lookback()*w.intervalMs
-	hbs, err := a.loadHeartbeats(ctx, m.TenantID, m.ID, lo, toMs+w.intervalMs)
-	if err != nil {
+	collapsed := make(map[slotKey]store.Heartbeat)
+	if err := a.streamHeartbeats(ctx, m.TenantID, m.ID, lo, toMs+w.intervalMs, func(hb store.Heartbeat) {
+		if hb.TenantID != m.TenantID || hb.MonitorID != m.ID || !countable(hb.Status) {
+			return
+		}
+		hb.Details = nil
+		key := slotKey{nodeID: hb.NodeID, slot: w.slotOf(hb.TsMs)}
+		if cur, ok := collapsed[key]; !ok || newerThan(hb, cur) {
+			collapsed[key] = hb
+		}
+	}); err != nil {
 		return nil, fmt.Errorf("load heartbeats: %w", err)
+	}
+	hbs := make([]store.Heartbeat, 0, len(collapsed))
+	for _, hb := range collapsed {
+		hbs = append(hbs, hb)
 	}
 	var maintenance func(at time.Time) bool
 	if a.opts.Maintenance != nil {

@@ -53,4 +53,24 @@ func TestExpensiveScheduleAndFarFutureNextStartAreFast(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
 		t.Fatalf("every-minute Occurrence took %v", elapsed)
 	}
+
+	// Expired every-minute window with endsAt in the past 24h must return immediately.
+	ended := now.Add(-2 * time.Hour)
+	expired, err := Compile(store.MaintenanceSchedule{
+		Kind:            store.ScheduleRecurring,
+		Cron:            "* * * * *",
+		DurationMinutes: 1,
+		Timezone:        "UTC",
+		EndsMs:          ended.UnixMilli(),
+	})
+	if err != nil {
+		t.Fatalf("Compile expired: %v", err)
+	}
+	start = time.Now()
+	if _, _, ok := expired.Occurrence(now); ok {
+		t.Fatal("expected Occurrence=false after endsAt + duration")
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Millisecond {
+		t.Fatalf("expired every-minute Occurrence took %v", elapsed)
+	}
 }

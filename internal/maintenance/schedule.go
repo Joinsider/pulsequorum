@@ -39,6 +39,8 @@ const (
 	searchYears = 5
 	// dstSlack covers any zone offset and any single transition near a local time.
 	dstSlack = 24 * time.Hour
+	// dstShiftMax bounds backward scan slack after the latest non-matching end (all IANA DST shifts are <= 2h).
+	dstShiftMax = 3 * time.Hour
 )
 
 // Schedule is a validated, compiled maintenance schedule.
@@ -119,6 +121,9 @@ func (s *Schedule) Occurrence(at time.Time) (start, end time.Time, ok bool) {
 	if s.startsMs != 0 && at.UnixMilli() < s.startsMs {
 		return time.Time{}, time.Time{}, false
 	}
+	if s.endsMs != 0 && !at.Before(time.UnixMilli(s.endsMs).Add(s.duration)) {
+		return time.Time{}, time.Time{}, false
+	}
 
 	// A start st is a candidate if at-duration < st <= at. Search backwards
 	// lazily from the latest candidate day and return the first match (since
@@ -141,7 +146,7 @@ func (s *Schedule) Occurrence(at time.Time) (start, end time.Time, ok bool) {
 
 	first := civilDay(lo.In(s.loc))
 	last := civilDay(hi.In(s.loc)).AddDate(0, 0, 1)
-	stopBefore := at.Add(-dstSlack)
+	stopBefore := at.Add(-dstShiftMax)
 	for day := last; !day.Before(first); day = day.AddDate(0, 0, -1) {
 		if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
 			continue

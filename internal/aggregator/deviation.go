@@ -13,7 +13,10 @@ import (
 // deviationWindow is how far back the deviation statistics reach (ADR 0022).
 const deviationWindow = 5 * time.Minute
 
-const maxDeviationEvents = 100_000
+const (
+	maxDeviationEvents          = 100_000
+	maxDeviationEventsPerTenant = 25_000
+)
 
 // DeviationStats counts the check slots in which the leader compared one node
 // with its peers (ADR 0022).
@@ -47,12 +50,31 @@ type deviationEvent struct {
 	down     bool
 }
 
+// isMultiTenantLocked reports whether watches currently span at least two
+// distinct tenants. It must be called with a.mu held.
+func (a *Aggregator) isMultiTenantLocked() bool {
+	var first string
+	for k := range a.watches {
+		if first == "" {
+			first = k.tenantID
+		} else if k.tenantID != first {
+			return true
+		}
+	}
+	return false
+}
+
 // recordDeviation counts the slot k of w for every node that reported in it,
 // whether or not the node is responsible any more: an excluded node keeps its
 // statistics, so that its return can be seen (ADR 0022). It runs under a.mu.
 func (a *Aggregator) recordDeviation(w *watch, k int64, reports []store.Heartbeat, startMs int64) {
 	if len(reports) < 2 {
 		return
+	}
+	nowMs := a.opts.Now().UnixMilli()
+	multiTenant := a.isMultiTenantLocked()
+	if a.deviationTenantCounts == nil {
+		a.deviationTenantCounts = map[string]int{}
 	}
 	for _, r := range reports {
 		if !slices.ContainsFunc(reports, func(o store.Heartbeat) bool {
@@ -64,21 +86,24 @@ func (a *Aggregator) recordDeviation(w *watch, k int64, reports []store.Heartbea
 		if _, ok := a.deviationSeen[key]; ok {
 			continue
 		}
-		a.deviationSeen[key] = startMs
-		if len(a.deviations) >= maxDeviationEvents {
-			a.pruneDeviation(a.opts.Now().UnixMilli() - deviationWindow.Milliseconds())
-			if len(a.deviations) >= maxDeviationEvents {
+		if len(a.deviations) >= maxDeviationEvents || (multiTenant && a.deviationTenantCounts[w.m.TenantID] >= maxDeviationEventsPerTenant) {
+			if a.lastDeviationPruneMs == 0 || nowMs-a.lastDeviationPruneMs >= time.Second.Milliseconds() {
+				a.pruneDeviation(nowMs - deviationWindow.Milliseconds())
+				a.lastDeviationPruneMs = nowMs
+			}
+			if len(a.deviations) >= maxDeviationEvents || (multiTenant && a.deviationTenantCounts[w.m.TenantID] >= maxDeviationEventsPerTenant) {
 				continue
 			}
 		}
+		a.deviationSeen[key] = startMs
 		a.deviations = append(a.deviations, deviationEvent{
 			startMs:  startMs,
 			tenantID: w.m.TenantID,
 			nodeID:   r.NodeID,
 			down:     r.Status == store.CheckDown,
 		})
+		a.deviationTenantCounts[w.m.TenantID]++
 	}
-	nowMs := a.opts.Now().UnixMilli()
 	if a.lastDeviationPruneMs == 0 || nowMs-a.lastDeviationPruneMs >= time.Second.Milliseconds() {
 		a.pruneDeviation(nowMs - deviationWindow.Milliseconds())
 		a.lastDeviationPruneMs = nowMs
@@ -88,9 +113,14 @@ func (a *Aggregator) recordDeviation(w *watch, k int64, reports []store.Heartbea
 // pruneDeviation forgets the slots that start before limitMs.
 func (a *Aggregator) pruneDeviation(limitMs int64) {
 	kept := a.deviations[:0]
+	clear(a.deviationTenantCounts)
+	if a.deviationTenantCounts == nil {
+		a.deviationTenantCounts = map[string]int{}
+	}
 	for _, ev := range a.deviations {
 		if ev.startMs >= limitMs {
 			kept = append(kept, ev)
+			a.deviationTenantCounts[ev.tenantID]++
 		}
 	}
 	a.deviations = kept
@@ -137,8 +167,16 @@ func (a *Aggregator) Deviation(sinceMs int64) map[string]DeviationStats {
 		}
 		tenants[ev.tenantID] = tc
 	}
+	clusterMultiTenant := a.isMultiTenantLocked()
 	for nodeID, tenants := range byNodeTenant {
 		if len(tenants) < 2 {
+			if clusterMultiTenant {
+				s := out[nodeID]
+				s.MultiTenant = true
+				s.OtherSlots = 0
+				s.OtherDown = 0
+				out[nodeID] = s
+			}
 			continue
 		}
 		var worstID string

@@ -117,3 +117,64 @@ func TestDeviationMultiTenantExcludesWorstTenant(t *testing.T) {
 		t.Fatalf("multi-tenant stats = %+v, want MultiTenant=true Slots=16 Down=10 OtherSlots=6 OtherDown=0", got)
 	}
 }
+
+func TestDeviationSingleReportingTenantInMultiTenantCluster(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1", "n2")
+	attacker := &watch{m: store.Monitor{TenantID: "attacker", ID: "m-att"}}
+	victim := &watch{m: store.Monitor{TenantID: "victim", ID: "m-vic"}}
+	r.a.mu.Lock()
+	r.a.watches[monitorKey{"attacker", "m-att"}] = attacker
+	r.a.watches[monitorKey{"victim", "m-vic"}] = victim
+	downReports := []store.Heartbeat{
+		{NodeID: "n1", Status: store.CheckDown},
+		{NodeID: "n2", Status: store.CheckUp},
+	}
+	for i := range int64(8) {
+		r.a.recordDeviation(attacker, i, downReports, r.slot(i))
+	}
+	r.a.mu.Unlock()
+
+	got := r.a.Deviation(0)["n1"]
+	if !got.MultiTenant || got.Slots != 8 || got.Down != 8 || got.OtherSlots != 0 || got.OtherDown != 0 {
+		t.Fatalf("single-reporting multi-tenant stats = %+v, want MultiTenant=true Slots=8 Down=8 OtherSlots=0 OtherDown=0", got)
+	}
+}
+
+func TestDeviationSaturationThrottlesPruneAndCapsTenant(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, doc(0, 1, false))
+	r.registry = r.nodes("n1", "n2")
+	attacker := &watch{m: store.Monitor{TenantID: "attacker", ID: "m-att"}}
+	victim := &watch{m: store.Monitor{TenantID: "victim", ID: "m-vic"}}
+	downReports := []store.Heartbeat{
+		{NodeID: "n1", Status: store.CheckDown},
+		{NodeID: "n2", Status: store.CheckUp},
+	}
+	nowMs := r.now.UnixMilli()
+	r.a.mu.Lock()
+	r.a.watches[monitorKey{"attacker", "m-att"}] = attacker
+	r.a.watches[monitorKey{"victim", "m-vic"}] = victim
+	// Pre-fill attacker to maxDeviationEventsPerTenant within window and set recent prune time.
+	r.a.lastDeviationPruneMs = nowMs
+	for i := range maxDeviationEventsPerTenant {
+		k := deviationKey{"attacker", "m-att", "n1", int64(i)}
+		r.a.deviationSeen[k] = nowMs
+		r.a.deviations = append(r.a.deviations, deviationEvent{startMs: nowMs, tenantID: "attacker", nodeID: "n1", down: true})
+		r.a.deviationTenantCounts["attacker"]++
+	}
+	// Additional attacker report must NOT grow deviationSeen or trigger pruning before 1s elapses.
+	r.a.recordDeviation(attacker, int64(maxDeviationEventsPerTenant+1), downReports, nowMs)
+	if len(r.a.deviationSeen) != maxDeviationEventsPerTenant || len(r.a.deviations) != maxDeviationEventsPerTenant {
+		r.a.mu.Unlock()
+		t.Fatalf("attacker exceeded cap: seen=%d events=%d, want %d", len(r.a.deviationSeen), len(r.a.deviations), maxDeviationEventsPerTenant)
+	}
+	// Victim report still fits because only attacker hit the per-tenant cap.
+	r.a.recordDeviation(victim, 1, downReports, nowMs)
+	if got := r.a.deviationTenantCounts["victim"]; got != 1 {
+		r.a.mu.Unlock()
+		t.Fatalf("victim deviation count = %d, want 1", got)
+	}
+	r.a.mu.Unlock()
+}

@@ -169,6 +169,14 @@ type channelState struct {
 	windowEnd time.Time
 }
 
+// tokensAt returns the available tokens at now without modifying s.
+func (s *channelState) tokensAt(now time.Time) float64 {
+	if now.After(s.last) {
+		return min(rateBurst, s.tokens+now.Sub(s.last).Seconds()*ratePerSecond)
+	}
+	return s.tokens
+}
+
 // take spends one token if one is available after refilling up to now.
 func (s *channelState) take(now time.Time) bool {
 	if now.After(s.last) {
@@ -306,14 +314,17 @@ func (d *Dispatcher) dispatchDue(ctx context.Context) (*sync.WaitGroup, error) {
 	perChannel := int(rateBurst)
 	d.chMu.Lock()
 	busyAtStart := maps.Clone(d.busy)
-	blockedOrBusy := len(busyAtStart)
+	heldBack := len(busyAtStart)
 	for k, st := range d.channels {
-		if !busyAtStart[k] && now.Before(st.blockedUntil) {
-			blockedOrBusy++
+		if busyAtStart[k] {
+			continue
+		}
+		if now.Before(st.blockedUntil) || now.Before(st.windowEnd) || st.tokensAt(now) < 1 {
+			heldBack++
 		}
 	}
 	d.chMu.Unlock()
-	limit := min(d.opts.BatchSize+blockedOrBusy*perChannel, maxDueAlertsLimit)
+	limit := min(d.opts.BatchSize+heldBack*perChannel, maxDueAlertsLimit)
 	due, err := d.opts.State.DueAlertsFair(ctx, now.UnixMilli(), perChannel, limit)
 	if err != nil {
 		return nil, fmt.Errorf("load due alerts: %w", err)
@@ -476,14 +487,22 @@ func (d *Dispatcher) startJobs(ctx context.Context, jobs []job) *sync.WaitGroup 
 		byChannel[j.key] = append(byChannel[j.key], j)
 		tenants[j.key.tenant] = true
 	}
-	capPerTenant := d.opts.Concurrency
-	if d.opts.Concurrency > 1 && len(tenants) > 1 {
-		capPerTenant = max(1, d.opts.Concurrency/2)
+	tenantCap := d.opts.Concurrency
+	if d.opts.Concurrency > 1 {
+		if len(tenants) > 1 {
+			tenantCap = max(1, d.opts.Concurrency/2)
+		} else {
+			tenantCap = max(1, d.opts.Concurrency-1)
+		}
 	}
 	var roundWg sync.WaitGroup
 	for _, k := range order {
 		if ctx.Err() != nil || !d.opts.IsLeader() {
 			break
+		}
+		capForTenant := tenantCap
+		if k.tenant == store.SystemTenantID {
+			capForTenant = d.opts.Concurrency
 		}
 		select {
 		case d.sem <- struct{}{}:
@@ -491,7 +510,7 @@ func (d *Dispatcher) startJobs(ctx context.Context, jobs []job) *sync.WaitGroup 
 			continue
 		}
 		d.chMu.Lock()
-		if d.busy[k] || d.tenantActive[k.tenant] >= capPerTenant {
+		if d.busy[k] || d.tenantActive[k.tenant] >= capForTenant {
 			d.chMu.Unlock()
 			<-d.sem
 			continue

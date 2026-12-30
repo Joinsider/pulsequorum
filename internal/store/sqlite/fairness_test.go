@@ -99,4 +99,39 @@ func TestDueAlertsFairAndOpenUnconfirmedFair(t *testing.T) {
 	if len(open) != 2 || open[0].TenantID != "t-noisy" || open[1].TenantID != "t-quiet" {
 		t.Fatalf("open unconfirmed = %+v, want [t-noisy, t-quiet]", open)
 	}
+
+	// 60 distinct channels of one tenant must not starve another tenant's newer alert in a limit-50 batch.
+	if err := s.Update(ctx, func(tx store.StateTx) error {
+		for i := range 60 {
+			cid := fmt.Sprintf("flood-%02d", i)
+			if err := tx.PutChannel(ctx, store.NotificationChannel{
+				TenantID: "t-noisy", ID: cid, Name: cid, Kind: store.ChannelWebhook,
+			}, 0); err != nil {
+				return err
+			}
+			if err := tx.EnqueueAlert(ctx, store.AlertDelivery{
+				TenantID: "t-noisy", AlertKey: fmt.Sprintf("f:%02d", i), ChannelID: cid, Payload: []byte(`{}`), NextAttemptMs: 1,
+			}); err != nil {
+				return err
+			}
+		}
+		return tx.EnqueueAlert(ctx, store.AlertDelivery{
+			TenantID: "t-quiet", AlertKey: "q:flood", ChannelID: "c2", Payload: []byte(`{}`), NextAttemptMs: 500,
+		})
+	}); err != nil {
+		t.Fatalf("seed 60 channels: %v", err)
+	}
+	due50, err := s.DueAlertsFair(ctx, 1000, 5, 50)
+	if err != nil {
+		t.Fatalf("DueAlertsFair(50): %v", err)
+	}
+	foundQuiet := false
+	for _, a := range due50 {
+		if a.AlertKey == "q:flood" {
+			foundQuiet = true
+		}
+	}
+	if !foundQuiet {
+		t.Fatal("60 channels of t-noisy starved t-quiet in limit-50 batch")
+	}
 }

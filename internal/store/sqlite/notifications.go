@@ -56,10 +56,10 @@ func (s *StateStore) DueAlerts(ctx context.Context, nowMs int64, limit int) ([]s
 }
 
 // dueAlertsFairSQL selects due pending deliveries excluding suspended tenants,
-// capped per channel and interleaved fairly across channels. It is written by
-// hand because sqlc cannot parse ROW_NUMBER() window aliases in CTEs.
+// capped per channel and interleaved fairly across tenants and channels. It is
+// written by hand because sqlc cannot parse ROW_NUMBER() window aliases in CTEs.
 const dueAlertsFairSQL = `
-WITH ranked AS (
+WITH per_channel AS (
     SELECT o.*,
            ROW_NUMBER() OVER (
                PARTITION BY o.tenant_id, o.channel_id
@@ -70,12 +70,20 @@ WITH ranked AS (
     WHERE o.state = 'pending'
       AND o.next_attempt_ms <= ?
       AND (o.tenant_id = '_system' OR COALESCE(t.suspended, 0) = 0)
+),
+per_tenant AS (
+    SELECT *,
+           ROW_NUMBER() OVER (
+               PARTITION BY tenant_id
+               ORDER BY rn, next_attempt_ms, alert_key, channel_id
+           ) AS trn
+    FROM per_channel
+    WHERE rn <= ?
 )
 SELECT tenant_id, alert_key, channel_id, monitor_id, payload_json, attempts,
        next_attempt_ms, state, last_error, created_ms, updated_ms
-FROM ranked
-WHERE rn <= ?
-ORDER BY rn, next_attempt_ms, alert_key, channel_id
+FROM per_tenant
+ORDER BY trn, next_attempt_ms, alert_key, channel_id
 LIMIT ?`
 
 // DueAlertsFair returns pending deliveries of non-suspended tenants due at
