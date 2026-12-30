@@ -54,5 +54,10 @@ Encryption cannot take back what somebody has already read. If the master key an
 
 - change the passwords and tokens of the monitored services and the URLs and tokens of the notification channels, and enter the new values,
 - run an emergency rotation of the cluster CA ([ca-rotation.md](ca-rotation.md#7-emergency-rotation)),
-- replace the token signing keys: in local mode the cluster does this on its own as soon as the affected voter is removed (`DELETE /api/v1/admin/nodes/{id}`),
+- replace the token signing keys: in local mode the cluster revokes all existing keys atomically when a voter is removed (`DELETE /api/v1/admin/nodes/{id}`). To rotate them immediately without removing a voter (for example after a leaked `DATA_DIR`), run:
+
+  ```bash
+  pulsequorum admin rotate-jwt-keys          # preview
+  pulsequorum admin rotate-jwt-keys --yes
+  ```
 - change the OIDC client secret and other secrets from the configuration of the affected voter.

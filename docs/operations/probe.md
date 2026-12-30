@@ -32,7 +32,9 @@ The container health check in the compose example calls `/pulsequorum-probe heal
    - **Private probe (FA-PRB-05, ADR 0035):** A `tenant-admin` creates a one-time token via REST `POST /api/v1/probes/join-tokens` (or in the web UI under *Private probes*). The token is bound on the voter to the creator's own tenant (`owner_tenant_id`) (subject to the plan limit `maxPrivateProbes`).
 2. **Configure the environment:**
    - `NODE_ROLE=probe`
+   - `PROBE_MODE`: `private` (default) or `public` — must be set to `public` explicitly for operator-run public probes. The probe validates the certificate's tenant binding against `PROBE_MODE` before installing it on initial join and on every restart (ADR 0049).
    - `CLUSTER_SEEDS`: comma-separated addresses of one or more voters (`host:port` or `https://host:port`)
+   - `PROBE_ALLOW_VOTERS` (optional): restricts learned voter failover addresses outside `CLUSTER_SEEDS` (`seeds`, comma-separated IP/CIDR entries with optional `:port`, or `any`). Enforced both before persisting `voters.json` and post-DNS at dial time (ADR 0049).
    - `JOIN_TOKEN_FILE` (preferred) or `CLUSTER_JOIN_TOKEN` / `JOIN_TOKEN` (only `JOIN_TOKEN_FILE` **or** the environment variable, never both at the same time)
    - optional `NODE_NAME`, `NODE_REGION` (max. 64 bytes), `NODE_LABELS` (`key=value,key2=value2`, max. 32 pairs)
 3. **Files in `DATA_DIR` (`/data`):**
@@ -83,9 +85,9 @@ If the connection to the cluster is lost, the probe continuously buffers all che
 - The connected voter closes the active `Subscribe` stream immediately; subsequent requests are rejected with `PERMISSION_DENIED` or by the mTLS revocation.
 - As soon as all known voters have confirmed the rejection, the probe process terminates with a distinct error (`ErrCertRejected` → exit code `1`), to avoid a permanent reconnect storm. To rejoin, the old `DATA_DIR` is deleted and a new join token is created.
 
-**Removed voters:** A probe refuses every voter that the cluster has removed, and uses another one. Also remove decommissioned voters from `CLUSTER_SEEDS` so a restarted probe does not dial them before learning the updated list. Voters that were removed before command level 17 are reported only to public probes, because the cluster did not record whether the removed node was a voter. If a voter was compromised before that update, restart private probes with an empty `DATA_DIR` and a new join token. If all voters appear in the list by mistake, stop the probe and delete `probe/revoked-voters.json`.
+**Removed voters and revoked serials:** A probe refuses every voter and certificate serial that the cluster has revoked (`probe/revoked-voters.json`, capped at 4,096 non-expired entries per list without evicting live revocations), and fails over to another voter. Also remove decommissioned voters from `CLUSTER_SEEDS` so a restarted probe does not dial them before learning the updated list. Voters that were removed before command level 17 are reported only to public probes, because the cluster did not record whether the removed node was a voter. Revoked certificate serials are sent without owning node IDs so private probe identities are not leaked. If a voter was compromised before that update, restart private probes with an empty `DATA_DIR` and a new join token. If all voters appear in the list by mistake, stop the probe and delete `probe/revoked-voters.json`.
 
-A certificate renewal is accepted only if the new CAs overlap with the ones the probe trusts. A probe that missed a complete CA rotation has to join again.
+A certificate renewal is accepted only if the new certificate is signed by a CA the probe already trusts and the bundle holds at most two self-signed CAs of the same cluster (following the two-phase ADR 0039 progression). A probe that was offline across the entire trust phase of a CA rotation has to join again.
 
 ## Probe offline alerts (`FA-PRB-06`)
 
