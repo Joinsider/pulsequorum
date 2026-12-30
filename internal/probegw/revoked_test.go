@@ -7,6 +7,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -71,5 +72,45 @@ func TestRevokedVotersSentToProbes(t *testing.T) {
 		if n := len(out.got[2].GetRevokedVoters()); n != len(tt.want)+1 {
 			t.Errorf("changed list has %d entries", n)
 		}
+	}
+}
+
+func TestRevokedCertsAndExpiryFiltering(t *testing.T) {
+	env := newGapEnv(t, nil)
+	now := time.Unix(1_800_000_000, 0)
+	env.srv.opts.Clock = func() time.Time { return now }
+	ctx := t.Context()
+	if err := env.state.Update(ctx, func(tx store.StateTx) error {
+		if err := tx.PutRevokedNode(ctx, store.RevokedNode{NodeID: "v-live", Role: store.NodeRoleVoter, RevokedMs: now.UnixMilli(), NotAfterMs: now.Add(time.Hour).UnixMilli()}); err != nil {
+			return err
+		}
+		if err := tx.PutRevokedNode(ctx, store.RevokedNode{NodeID: "v-expired", Role: store.NodeRoleVoter, RevokedMs: now.Add(-48 * time.Hour).UnixMilli(), NotAfterMs: now.Add(-25 * time.Hour).UnixMilli()}); err != nil {
+			return err
+		}
+		if err := tx.PutRevokedCert(ctx, store.RevokedCert{Serial: "aa01", NodeID: "secret-probe", RevokedMs: now.UnixMilli(), NotAfterMs: now.Add(time.Hour).UnixMilli()}); err != nil {
+			return err
+		}
+		return tx.PutRevokedCert(ctx, store.RevokedCert{Serial: "bb02", NodeID: "old-probe", RevokedMs: now.Add(-48 * time.Hour).UnixMilli(), NotAfterMs: now.Add(-25 * time.Hour).UnixMilli()})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := &captureStream{}
+	s := &revocationStream{ProbeService_SubscribeServer: out, srv: env.srv, caller: gapProbe("p", "t1")}
+	if err := s.Send(&pb.SubscribeResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send(&pb.SubscribeResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	voters := out.got[0].GetRevokedVoters()
+	if len(voters) != 1 || voters[0].GetNodeId() != "v-live" || voters[0].GetNotAfterMs() != now.Add(time.Hour).UnixMilli() {
+		t.Fatalf("revoked voters = %+v, want only v-live with not_after_ms", voters)
+	}
+	certs := out.got[0].GetRevokedCerts()
+	if len(certs) != 1 || certs[0].GetSerial() != "aa01" || certs[0].GetNotAfterMs() != now.Add(time.Hour).UnixMilli() {
+		t.Fatalf("revoked certs = %+v, want only aa01 with not_after_ms", certs)
+	}
+	if len(out.got[1].GetRevokedVoters()) != 0 || len(out.got[1].GetRevokedCerts()) != 0 {
+		t.Error("unchanged revocation lists were resent")
 	}
 }

@@ -1219,3 +1219,33 @@ func TestRetentionIncidentsDays(t *testing.T) {
 		t.Fatalf("negative RETENTION_INCIDENTS_DAYS: err = %v", err)
 	}
 }
+
+func TestProbeModeAndAllowVoters(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"NODE_NAME": "p1"}))
+	if err != nil {
+		t.Fatalf("default Load: %v", err)
+	}
+	if cfg.ProbeMode != ProbeModePrivate || cfg.ProbeAllowVotersSeeds || cfg.ProbeAllowVoters != nil {
+		t.Fatalf("defaults = mode=%q seeds=%v voters=%v", cfg.ProbeMode, cfg.ProbeAllowVotersSeeds, cfg.ProbeAllowVoters)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "p1", "PROBE_MODE": "public", "PROBE_ALLOW_VOTERS": "seeds"}))
+	if err != nil || cfg.ProbeMode != ProbeModePublic || !cfg.ProbeAllowVotersSeeds {
+		t.Fatalf("public+seeds = %v %v %v", cfg.ProbeMode, cfg.ProbeAllowVotersSeeds, err)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "p1", "PROBE_ALLOW_VOTERS": "10.0.0.0/8:9443"}))
+	if err != nil || cfg.ProbeAllowVoters == nil || cfg.ProbeAllowVoters.String() != "10.0.0.0/8:9443" {
+		t.Fatalf("targets = %v %v", cfg.ProbeAllowVoters, err)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "p1", "PROBE_ALLOW_VOTERS": "any"}))
+	if err != nil || cfg.ProbeAllowVoters == nil || !cfg.ProbeAllowVoters.Any() {
+		t.Fatalf("any = %v %v", cfg.ProbeAllowVoters, err)
+	}
+	for _, tt := range []struct{ k, v string }{
+		{"PROBE_MODE", "hybrid"},
+		{"PROBE_ALLOW_VOTERS", "not-a-cidr"},
+	} {
+		if _, err := Load(env(map[string]string{"NODE_NAME": "p1", tt.k: tt.v})); err == nil || !strings.Contains(err.Error(), tt.k) {
+			t.Errorf("%s=%q: err = %v", tt.k, tt.v, err)
+		}
+	}
+}

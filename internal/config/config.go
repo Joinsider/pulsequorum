@@ -36,6 +36,15 @@ const (
 	RoleProbe Role = "probe"
 )
 
+// ProbeMode declares locally whether a probe joins as a private (tenant-bound)
+// or public probe (ADR 0049, F-52a37f03c5).
+type ProbeMode string
+
+const (
+	ProbeModePrivate ProbeMode = "private"
+	ProbeModePublic  ProbeMode = "public"
+)
+
 // AuthMode selects how users authenticate.
 type AuthMode string
 
@@ -169,6 +178,15 @@ type Config struct {
 	ProbeAllowTypes []string
 	// ProbeResultDetail is full or minimal (PROBE_RESULT_DETAIL, ADR 0044).
 	ProbeResultDetail string
+	// ProbeMode declares locally whether this probe must be private or public
+	// (PROBE_MODE, ADR 0049). Defaults to ProbeModePrivate.
+	ProbeMode ProbeMode
+	// ProbeAllowVotersSeeds restricts learned voter connections strictly to
+	// CLUSTER_SEEDS when PROBE_ALLOW_VOTERS=seeds (ADR 0049).
+	ProbeAllowVotersSeeds bool
+	// ProbeAllowVoters restricts learned voter targets when PROBE_ALLOW_VOTERS
+	// is set to CIDR/IP entries or "any" (ADR 0049).
+	ProbeAllowVoters *probepolicy.Targets
 	// RaftTimeout is the Raft heartbeat and election timeout (ADR 0012 A6).
 	RaftTimeout time.Duration
 	PublicURL   string
@@ -703,6 +721,25 @@ func loadProbe(get func(string, string) string, getenv func(string) string, cfg 
 	case probepolicy.DetailFull, probepolicy.DetailMinimal:
 	default:
 		errs = append(errs, fmt.Errorf("PROBE_RESULT_DETAIL: must be full or minimal, got %q", cfg.ProbeResultDetail))
+	}
+
+	cfg.ProbeMode = ProbeMode(get("PROBE_MODE", string(ProbeModePrivate)))
+	switch cfg.ProbeMode {
+	case ProbeModePrivate, ProbeModePublic:
+	default:
+		errs = append(errs, fmt.Errorf("PROBE_MODE: must be %q or %q, got %q", ProbeModePrivate, ProbeModePublic, cfg.ProbeMode))
+	}
+
+	votersRaw := get("PROBE_ALLOW_VOTERS", "")
+	if votersRaw == "seeds" {
+		cfg.ProbeAllowVotersSeeds = true
+	} else if votersRaw != "" {
+		vt, err := probepolicy.ParseTargets(votersRaw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("PROBE_ALLOW_VOTERS: %w", err))
+		} else {
+			cfg.ProbeAllowVoters = vt
+		}
 	}
 
 	return errs

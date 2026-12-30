@@ -147,6 +147,29 @@ func TestPrepareErrorsAndExistingCert(t *testing.T) {
 		t.Fatalf("candidates = %v, want learned voter", voters.Candidates())
 	}
 
+	// LearnedFilter installed before Join prevents disallowed voters from being persisted.
+	dirFiltered := t.TempDir()
+	_, filteredVoters, err := Prepare(ctx, PrepareOptions{
+		DataDir:       dirFiltered,
+		NodeID:        uuid.NewString(),
+		Seeds:         []string{addr},
+		Token:         token,
+		LearnedFilter: DenyAllLearnedFilter(),
+	})
+	if err != nil {
+		t.Fatalf("Prepare filtered join: %v", err)
+	}
+	if slices.Contains(filteredVoters.Candidates(), "127.0.0.1:19443") {
+		t.Fatalf("filtered candidates unexpectedly kept learned voter: %v", filteredVoters.Candidates())
+	}
+	reloadedFiltered, err := NewVoterList(dirFiltered, []string{addr}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(reloadedFiltered.Candidates(), "127.0.0.1:19443") {
+		t.Fatalf("voters.json persisted disallowed learned voter: %v", reloadedFiltered.Candidates())
+	}
+
 	// Second Prepare with existing certificate ignores Token and does not dial.
 	cert2, _, err := Prepare(ctx, PrepareOptions{
 		DataDir: dir,

@@ -20,6 +20,7 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/checker"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/probepolicy"
 )
 
 const (
@@ -98,28 +99,73 @@ type VoterList struct {
 	learnedFilter func(string) bool
 }
 
+// AllSeedsPublic reports whether seeds is non-empty and every entry parses as
+// a public address (not localhost/loopback/private).
+func AllSeedsPublic(seeds []string) bool {
+	if len(seeds) == 0 {
+		return false
+	}
+	var block checker.BlockPrivate
+	for _, raw := range seeds {
+		addr, err := ParseSeed(raw)
+		if err != nil {
+			return false
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || isLocalhostName(host) {
+			return false
+		}
+		if ip, err := netip.ParseAddr(host); err == nil && block.Check(ip) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// DenyAllLearnedFilter rejects every learned voter address so only configured
+// CLUSTER_SEEDS are used.
+func DenyAllLearnedFilter() func(string) bool {
+	return func(string) bool { return false }
+}
+
+// TargetsLearnedFilter restricts learned voter IP literals (and localhost)
+// against t. Hostnames pass so the dial-time policy enforces post-DNS IPs.
+func TargetsLearnedFilter(t *probepolicy.Targets) func(string) bool {
+	loopback4 := netip.MustParseAddr("127.0.0.1")
+	loopback6 := netip.MustParseAddr("::1")
+	return func(addr string) bool {
+		parsed, err := ParseSeed(addr)
+		if err != nil {
+			return false
+		}
+		host, portStr, err := net.SplitHostPort(parsed)
+		if err != nil {
+			return false
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+		if isLocalhostName(host) {
+			return t.AllowAddrPort(netip.AddrPortFrom(loopback4, uint16(port))) ||
+				t.AllowAddrPort(netip.AddrPortFrom(loopback6, uint16(port)))
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			return t.AllowAddrPort(netip.AddrPortFrom(ip.Unmap().WithZone(""), uint16(port)))
+		}
+		return true
+	}
+}
+
 // PublicSeedLearnedFilter returns a filter that rejects private/loopback
 // learned voter IP literals and localhost when all configured seeds are public
 // addresses (audit #126). If any configured seed is private or loopback, it
 // returns nil so on-premise clusters and local tests keep working.
 func PublicSeedLearnedFilter(seeds []string) func(string) bool {
-	var block checker.BlockPrivate
-	for _, raw := range seeds {
-		addr, err := ParseSeed(raw)
-		if err != nil {
-			continue
-		}
-		host, _, err := net.SplitHostPort(addr)
-		if err != nil {
-			continue
-		}
-		if isLocalhostName(host) {
-			return nil
-		}
-		if ip, err := netip.ParseAddr(host); err == nil && block.Check(ip) != nil {
-			return nil
-		}
+	if !AllSeedsPublic(seeds) {
+		return nil
 	}
+	var block checker.BlockPrivate
 	return func(addr string) bool {
 		parsed, err := ParseSeed(addr)
 		if err != nil {
@@ -137,6 +183,17 @@ func PublicSeedLearnedFilter(seeds []string) func(string) bool {
 		}
 		return true
 	}
+}
+
+// IsSeed reports whether addr matches one of the configured CLUSTER_SEEDS.
+func (v *VoterList) IsSeed(addr string) bool {
+	parsed, err := ParseSeed(addr)
+	if err != nil {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return slices.Contains(v.seeds, parsed)
 }
 
 func isLocalhostName(host string) bool {

@@ -441,10 +441,9 @@ func parseIssuedBundle(ders [][]byte) (bundle []*x509.Certificate, bundlePEM []b
 }
 
 // checkTrust checks a new certificate against the CAs it comes with and the
-// ones this node trusts now (ADR 0049). The new trust has to overlap with the
-// current one: every CA rotation, also an emergency one, keeps the old CA in the
-// bundle until the nodes have followed. A bundle that replaces all CAs at once
-// is not a rotation but another cluster.
+// ones this node trusts now (ADR 0049). The bundle may hold at most two CAs of
+// the same cluster (active plus next/previous during a rotation), and a new
+// certificate must be signed by a CA this node already trusts.
 func (n *NodeCert) checkTrust(chain, bundle []*x509.Certificate) error {
 	leaf, ca := chain[0], chain[1]
 	if !ca.IsCA {
@@ -453,18 +452,34 @@ func (n *NodeCert) checkTrust(chain, bundle []*x509.Certificate) error {
 	if err := leaf.CheckSignatureFrom(ca); err != nil {
 		return fmt.Errorf("issued certificate is not signed by its CA: %w", err)
 	}
+	if len(bundle) > 2 {
+		return errors.New("issued CA bundle has more than 2 certificates")
+	}
 	if len(bundle) > 0 && !slices.ContainsFunc(bundle, ca.Equal) {
 		return errors.New("issued CA bundle does not contain the CA of the certificate")
+	}
+	checkBundle := bundle
+	if len(checkBundle) == 0 {
+		checkBundle = []*x509.Certificate{ca}
+	}
+	if prev := n.Leaf(); prev != nil {
+		if prevID, err := pki.IdentityOf(prev); err == nil {
+			for _, c := range checkBundle {
+				if pki.ClusterIDOfCA(c) != prevID.ClusterID {
+					return errors.New("issued CA bundle contains a CA from another cluster")
+				}
+				if err := c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature); err != nil {
+					return fmt.Errorf("issued CA bundle contains a CA without a valid self-signature: %w", err)
+				}
+			}
+		}
 	}
 	trusted := n.Bundle()
 	if len(trusted) == 0 {
 		return nil
 	}
-	if len(bundle) == 0 {
-		bundle = []*x509.Certificate{ca}
-	}
-	if !slices.ContainsFunc(bundle, func(c *x509.Certificate) bool { return slices.ContainsFunc(trusted, c.Equal) }) {
-		return errors.New("issued CA bundle has no CA in common with the trusted one; the node has to join again")
+	if !slices.ContainsFunc(trusted, ca.Equal) {
+		return errors.New("issued certificate is not signed by a currently trusted CA; the node has to join again")
 	}
 	return nil
 }

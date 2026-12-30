@@ -6,6 +6,7 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -78,11 +80,14 @@ type ClientOptions struct {
 	Voters       *VoterList
 	// Revoked holds the voters removed from the cluster; nil keeps them in
 	// memory only.
-	Revoked        *RevokedVoters
-	Buffer         *Buffer
-	Metrics        UploadMetricsStore
-	Sync           MonitorSync
-	Policy         *Policy
+	Revoked *RevokedVoters
+	Buffer  *Buffer
+	Metrics UploadMetricsStore
+	Sync    MonitorSync
+	Policy  *Policy
+	// LearnedPolicy restricts dial-time connections (post-DNS) to voter
+	// addresses that were not explicitly configured in CLUSTER_SEEDS (ADR 0049).
+	LearnedPolicy  checker.AddressPolicy
 	SessionTimeout time.Duration
 	// MaxSessionAge is how long a session may stay with one voter while there
 	// are others; zero means 1 h. Only another voter tells the probe that this
@@ -156,7 +161,15 @@ func NewClient(opts ClientOptions) (*Client, error) {
 		},
 		Roots:       opts.Cert.Bundle,
 		RevokedNode: opts.Revoked.RevokedNode,
-		Now:         opts.Clock,
+		Accept: func(leaf *x509.Certificate) error {
+			// Return ErrPeerRevoked (not ErrRevoked) so isCertRejected stays
+			// false and the probe fails over to another voter.
+			if opts.Revoked.RevokedSerial(pki.SerialString(leaf)) {
+				return pki.ErrPeerRevoked
+			}
+			return nil
+		},
+		Now: opts.Clock,
 	}
 	return &Client{
 		opts:     opts,
@@ -246,7 +259,14 @@ func (c *Client) dial(ctx context.Context, addr string) (*grpc.ClientConn, error
 	if c.opts.Dial != nil {
 		return c.opts.Dial(ctx, addr)
 	}
-	return clusternet.DialProbe(addr, c.sec)
+	var dialOpts []grpc.DialOption
+	if c.opts.LearnedPolicy != nil && !c.opts.Voters.IsSeed(addr) {
+		d := &checker.Dialer{Policy: c.opts.LearnedPolicy}
+		dialOpts = append(dialOpts, grpc.WithContextDialer(func(dialCtx context.Context, target string) (net.Conn, error) {
+			return d.DialContext(dialCtx, "tcp", target)
+		}))
+	}
+	return clusternet.DialProbe(addr, c.sec, dialOpts...)
 }
 
 // Run maintains a probe session across voter failovers until ctx is cancelled
@@ -468,6 +488,11 @@ func (c *Client) handleSubscribeResponse(ctx context.Context, conn *grpc.ClientC
 	if revoked := resp.GetRevokedVoters(); len(revoked) > 0 {
 		if err := c.opts.Revoked.Add(revoked, c.now()); err != nil {
 			c.log.Warn("storing removed voters failed", "err", err)
+		}
+	}
+	if certs := resp.GetRevokedCerts(); len(certs) > 0 {
+		if err := c.opts.Revoked.AddCerts(certs, c.now()); err != nil {
+			c.log.Warn("storing revoked certificates failed", "err", err)
 		}
 	}
 	c.applyAssignment(resp)

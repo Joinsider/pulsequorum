@@ -75,19 +75,26 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 
+	// Derive private/public mode from local PROBE_MODE before joining so the
+	// cluster cannot weaken defaults by issuing a tenantless certificate (ADR 0049).
+	isPrivate := cfg.ProbeMode == config.ProbeModePrivate
+	learnedFilter, learnedPolicy := voterPolicy(cfg, isPrivate)
+
 	cert, voters, err := probe.Prepare(ctx, probe.PrepareOptions{
-		DataDir:      cfg.DataDir,
-		NodeID:       nodeID,
-		Name:         cfg.NodeName,
-		Seeds:        cfg.ClusterSeeds,
-		Token:        joinToken,
-		Region:       cfg.NodeRegion,
-		Labels:       cfg.NodeLabels,
-		Capabilities: capabilities,
-		Version:      version.Version,
-		Incarnation:  metrics.Incarnation(),
-		Log:          log,
-		Clock:        clock,
+		DataDir:       cfg.DataDir,
+		NodeID:        nodeID,
+		Name:          cfg.NodeName,
+		Seeds:         cfg.ClusterSeeds,
+		Token:         joinToken,
+		Region:        cfg.NodeRegion,
+		Labels:        cfg.NodeLabels,
+		Capabilities:  capabilities,
+		Version:       version.Version,
+		Incarnation:   metrics.Incarnation(),
+		Log:           log,
+		Clock:         clock,
+		ExpectPrivate: &isPrivate,
+		LearnedFilter: learnedFilter,
 	})
 	if err != nil {
 		return err
@@ -97,9 +104,8 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	isPrivate := id.TenantID != ""
-	if isPrivate {
-		voters.SetLearnedFilter(probe.PublicSeedLearnedFilter(cfg.ClusterSeeds))
+	if (id.TenantID != "") != isPrivate {
+		return fmt.Errorf("probe certificate tenant binding (private=%t) does not match PROBE_MODE=%s", id.TenantID != "", cfg.ProbeMode)
 	}
 	// ADR 0044: a private probe runs in the customer's network and must be
 	// told locally what it may reach there.
@@ -200,6 +206,7 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Metrics:        metrics,
 		Sync:           sched,
 		Policy:         policy,
+		LearnedPolicy:  learnedPolicy,
 		SessionTimeout: cfg.ProbeSessionTimeout,
 		Clock:          clock,
 		Log:            log,
@@ -309,6 +316,24 @@ func writeProbeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// voterPolicy selects the pre-join learned-voter filter and dial-time address
+// policy for addresses outside CLUSTER_SEEDS (ADR 0049, F-85949ac199).
+func voterPolicy(cfg config.Config, isPrivate bool) (func(string) bool, checker.AddressPolicy) {
+	if cfg.ProbeAllowVotersSeeds {
+		return probe.DenyAllLearnedFilter(), probe.DenyAllAddressPolicy()
+	}
+	if cfg.ProbeAllowVoters != nil {
+		return probe.TargetsLearnedFilter(cfg.ProbeAllowVoters), probe.TargetsAddressPolicy(cfg.ProbeAllowVoters)
+	}
+	if isPrivate {
+		if probe.AllSeedsPublic(cfg.ClusterSeeds) {
+			return probe.PublicSeedLearnedFilter(cfg.ClusterSeeds), checker.BlockPrivate{}
+		}
+		return probe.DenyAllLearnedFilter(), probe.DenyAllAddressPolicy()
+	}
+	return nil, nil
 }
 
 // policyString shows an unset local policy setting as "unrestricted".

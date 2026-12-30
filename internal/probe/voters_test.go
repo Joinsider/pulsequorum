@@ -13,7 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"net/netip"
+
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/probepolicy"
 )
 
 func TestParseSeed(t *testing.T) {
@@ -309,5 +312,42 @@ func TestVoterListValidatesCapsAndFiltersLearnedAddrs(t *testing.T) {
 	}
 	if got := reloaded.Candidates(); slices.Contains(got, "127.0.0.1:8443") || !slices.Contains(got, "93.184.216.34:8443") {
 		t.Fatalf("reloaded voters.json after SetLearnedFilter = %v, want 127.0.0.1 removed and 93.184.216.34 kept", got)
+	}
+}
+
+func TestVoterPolicyHelpers(t *testing.T) {
+	vl, err := NewVoterList(t.TempDir(), []string{"https://Seed.Example.com:8443/"}, noShuffle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !vl.IsSeed("Seed.Example.com:8443") {
+		t.Error("expected normalized seed to match IsSeed")
+	}
+	if vl.IsSeed("other.example.com:8443") {
+		t.Error("unexpected non-seed matched IsSeed")
+	}
+	if AllSeedsPublic(nil) || AllSeedsPublic([]string{"127.0.0.1:9443"}) || AllSeedsPublic([]string{"localhost:9443"}) {
+		t.Error("AllSeedsPublic accepted non-public or empty seeds")
+	}
+	if !AllSeedsPublic([]string{"93.184.216.34:9443", "seed.example.com:9443"}) {
+		t.Error("AllSeedsPublic rejected public seeds")
+	}
+	if DenyAllLearnedFilter()("93.184.216.34:9443") {
+		t.Error("DenyAllLearnedFilter allowed an address")
+	}
+	targets, err := probepolicy.ParseTargets("10.0.0.0/8:9443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tf := TargetsLearnedFilter(targets)
+	if !tf("10.1.2.3:9443") || tf("10.1.2.3:80") || tf("192.168.1.1:9443") || tf("localhost:9443") || !tf("voter.internal:9443") {
+		t.Error("TargetsLearnedFilter returned unexpected decision")
+	}
+	tp := TargetsAddressPolicy(targets).(interface{ CheckAddrPort(netip.AddrPort) error })
+	if tp.CheckAddrPort(netip.MustParseAddrPort("10.1.2.3:9443")) != nil {
+		t.Error("TargetsAddressPolicy blocked allowed CIDR:port")
+	}
+	if tp.CheckAddrPort(netip.MustParseAddrPort("10.1.2.3:80")) == nil {
+		t.Error("TargetsAddressPolicy allowed disallowed port")
 	}
 }

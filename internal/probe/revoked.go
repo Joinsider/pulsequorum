@@ -4,7 +4,6 @@
 package probe
 
 import (
-	"cmp"
 	"context"
 	"crypto/x509"
 	"encoding/json"
@@ -13,7 +12,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -26,27 +24,37 @@ import (
 
 const (
 	revokedFileName = "revoked-voters.json"
-	// maxRevokedVoters bounds the list; the oldest entries are dropped first.
-	maxRevokedVoters = 256
-	maxNodeIDBytes   = 128
+	// maxRevokedVoters and maxRevokedCerts bound the persisted lists without
+	// evicting existing live revocations (ADR 0049, X-28deef2a8e).
+	maxRevokedVoters   = 4096
+	maxRevokedCerts    = 4096
+	maxNodeIDBytes     = 128
+	maxSerialBytes     = 40
+	revokedExpiryGrace = 24 * time.Hour
 )
 
 type revokedFile struct {
 	// Revoked maps node IDs to the time of the revocation in Unix milliseconds.
 	Revoked map[string]int64 `json:"revoked"`
+	// NodeNotAfter maps node IDs to their latest certificate expiry in Unix ms.
+	NodeNotAfter map[string]int64 `json:"node_not_after,omitempty"`
+	// Certs maps revoked certificate serials to their expiry in Unix ms.
+	Certs map[string]int64 `json:"revoked_certs,omitempty"`
 }
 
-// RevokedVoters remembers which voters were removed from the cluster, in
+// RevokedVoters remembers removed voters and revoked certificate serials in
 // DATA_DIR/probe/revoked-voters.json (ADR 0049). A probe has no replicated
 // state: without the list, a removed voter that still holds its certificate
-// could serve it. Entries are only added. A voter that joined again has a
-// certificate from after its revocation and is accepted. The zero value keeps
-// the list in memory only.
+// could serve it. Existing non-expired entries are never evicted when the list
+// reaches its cap. A voter that joined again has a certificate from after its
+// revocation and is accepted. The zero value keeps the list in memory only.
 type RevokedVoters struct {
 	path string
 
-	mu    sync.RWMutex
-	nodes map[string]int64
+	mu           sync.RWMutex
+	nodes        map[string]int64
+	nodeNotAfter map[string]int64
+	certs        map[string]int64
 }
 
 // NewRevokedVoters loads the list from dataDir. A file that cannot be read is an
@@ -65,11 +73,15 @@ func NewRevokedVoters(dataDir string) (*RevokedVoters, error) {
 		return nil, fmt.Errorf("parse %s: %w", r.path, err)
 	}
 	r.nodes = f.Revoked
+	r.nodeNotAfter = f.NodeNotAfter
+	r.certs = f.Certs
 	return r, nil
 }
 
-// Add merges the list a voter sent. Times in the future count as now: a
-// certificate issued later must stay valid.
+// Add merges removed voters sent by a voter. Expired entries (past NotAfter +
+// grace) are pruned, and existing entries are never evicted once the cap is
+// reached. Times in the future count as now: a certificate issued later must
+// stay valid.
 func (r *RevokedVoters) Add(list []*pb.RevokedVoter, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -77,30 +89,93 @@ func (r *RevokedVoters) Add(list []*pb.RevokedVoter, now time.Time) error {
 	if next == nil {
 		next = map[string]int64{}
 	}
+	nextNotAfter := maps.Clone(r.nodeNotAfter)
+	if nextNotAfter == nil {
+		nextNotAfter = map[string]int64{}
+	}
+	nowMs := now.UnixMilli()
+	cutoff := nowMs - revokedExpiryGrace.Milliseconds()
+	for id, na := range nextNotAfter {
+		if na > 0 && na <= cutoff {
+			delete(next, id)
+			delete(nextNotAfter, id)
+		}
+	}
 	for _, v := range list {
-		id, at := v.GetNodeId(), min(v.GetRevokedMs(), now.UnixMilli())
-		if id == "" || len(id) > maxNodeIDBytes || at <= next[id] {
+		id, at, na := v.GetNodeId(), min(v.GetRevokedMs(), nowMs), v.GetNotAfterMs()
+		if id == "" || len(id) > maxNodeIDBytes || at <= 0 {
 			continue
 		}
-		next[id] = at
-	}
-	if len(next) > maxRevokedVoters {
-		ids := slices.SortedFunc(maps.Keys(next), func(a, b string) int {
-			return cmp.Or(cmp.Compare(next[b], next[a]), cmp.Compare(a, b))
-		})
-		for _, id := range ids[maxRevokedVoters:] {
-			delete(next, id)
+		if na > 0 && na <= cutoff {
+			continue
+		}
+		_, exists := next[id]
+		if !exists && len(next) >= maxRevokedVoters {
+			continue
+		}
+		if at > next[id] {
+			next[id] = at
+		}
+		if na > nextNotAfter[id] {
+			nextNotAfter[id] = na
 		}
 	}
-	if maps.Equal(next, r.nodes) {
+	if maps.Equal(next, r.nodes) && maps.Equal(nextNotAfter, r.nodeNotAfter) {
 		return nil
 	}
 	// The list applies even if it cannot be stored.
 	r.nodes = next
+	r.nodeNotAfter = nextNotAfter
+	return r.persistLocked()
+}
+
+// AddCerts merges revoked certificate serials sent by a voter. Expired entries
+// are pruned and existing entries are never evicted once the cap is reached.
+func (r *RevokedVoters) AddCerts(list []*pb.RevokedCert, now time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	nextCerts := maps.Clone(r.certs)
+	if nextCerts == nil {
+		nextCerts = map[string]int64{}
+	}
+	cutoff := now.UnixMilli() - revokedExpiryGrace.Milliseconds()
+	for serial, na := range nextCerts {
+		if na > 0 && na <= cutoff {
+			delete(nextCerts, serial)
+		}
+	}
+	for _, v := range list {
+		serial, na := v.GetSerial(), v.GetNotAfterMs()
+		if serial == "" || len(serial) > maxSerialBytes {
+			continue
+		}
+		if na > 0 && na <= cutoff {
+			continue
+		}
+		cur, exists := nextCerts[serial]
+		if !exists && len(nextCerts) >= maxRevokedCerts {
+			continue
+		}
+		if !exists || na > cur {
+			nextCerts[serial] = na
+		}
+	}
+	if maps.Equal(nextCerts, r.certs) {
+		return nil
+	}
+	r.certs = nextCerts
+	return r.persistLocked()
+}
+
+func (r *RevokedVoters) persistLocked() error {
 	if r.path == "" {
 		return nil
 	}
-	return writeJSONFile(r.path, revokedFile{Revoked: next})
+	return writeJSONFile(r.path, revokedFile{
+		Revoked:      r.nodes,
+		NodeNotAfter: r.nodeNotAfter,
+		Certs:        r.certs,
+	})
 }
 
 // RevokedNode returns when a voter was removed (pki.Verifier.RevokedNode).
@@ -111,10 +186,21 @@ func (r *RevokedVoters) RevokedNode(nodeID string) (time.Time, bool) {
 	return time.UnixMilli(at), ok
 }
 
-// leafRevoked reports whether the voter of an open session was removed.
+// RevokedSerial reports whether a certificate serial is revoked.
+func (r *RevokedVoters) RevokedSerial(serial string) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.certs[serial]
+	return ok
+}
+
+// leafRevoked reports whether the voter certificate of an open session was revoked.
 func (r *RevokedVoters) leafRevoked(leaf *x509.Certificate) bool {
 	if leaf == nil {
 		return false
+	}
+	if r.RevokedSerial(pki.SerialString(leaf)) {
+		return true
 	}
 	id, err := pki.IdentityOf(leaf)
 	if err != nil {

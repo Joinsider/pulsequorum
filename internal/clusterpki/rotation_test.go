@@ -456,61 +456,81 @@ func TestOldRecordRenewsOnlyOnce(t *testing.T) {
 	}
 }
 
-// TestInstallChecksTrust covers the trust checks of a renewal (audit #59): the
-// certificate must be signed by the CA it comes with, and the CAs must overlap
-// with the trusted ones.
+// TestInstallChecksTrust covers the trust checks of a renewal (audit #59,
+// X-28deef2a8e): the certificate must be signed by a currently trusted CA of
+// the same cluster, and the bundle holds at most two self-signed CAs of that
+// cluster across the 3-phase ADR 0039 progression.
 func TestInstallChecksTrust(t *testing.T) {
 	now := time.Now()
-	newCA := func() *pki.CA {
-		ca, err := pki.NewCA("c1", pki.DefaultAlgorithm, now)
+	newCA := func(clusterID string) *pki.CA {
+		ca, err := pki.NewCA(clusterID, pki.DefaultAlgorithm, now)
 		if err != nil {
 			t.Fatal(err)
 		}
 		return ca
 	}
-	oldCA, nextCA, foreign := newCA(), newCA(), newCA()
+	oldCA, nextCA, foreign, otherCluster := newCA("c1"), newCA("c1"), newCA("c1"), newCA("c2")
 	id := pki.Identity{ClusterID: "c1", NodeID: "n1", Role: pki.RoleProbe}
+	install := func(nc *NodeCert, signer, ca *pki.CA, bundle []*pki.CA) error {
+		key, csr, err := nc.NewCSR(pki.DefaultAlgorithm)
+		if err != nil {
+			return err
+		}
+		leaf, err := signer.Issue(csr, id, now)
+		if err != nil {
+			return err
+		}
+		issued := Issued{ChainDER: [][]byte{leaf.Raw, ca.Cert.Raw}}
+		for _, c := range bundle {
+			issued.BundleDER = append(issued.BundleDER, c.Cert.Raw)
+		}
+		return nc.Install(key, issued)
+	}
+
+	t.Run("3-phase ADR 0039 rotation succeeds", func(t *testing.T) {
+		nc := &NodeCert{DataDir: t.TempDir(), NodeID: "n1"}
+		if err := install(nc, oldCA, oldCA, []*pki.CA{oldCA}); err != nil {
+			t.Fatalf("initial install: %v", err)
+		}
+		// Phase 1: oldCA adds nextCA to the bundle.
+		if err := install(nc, oldCA, oldCA, []*pki.CA{oldCA, nextCA}); err != nil {
+			t.Fatalf("phase 1 trust: %v", err)
+		}
+		// Phase 2: nextCA signs once trusted.
+		if err := install(nc, nextCA, nextCA, []*pki.CA{oldCA, nextCA}); err != nil {
+			t.Fatalf("phase 2 issue: %v", err)
+		}
+		// Phase 3: nextCA retires oldCA.
+		if err := install(nc, nextCA, nextCA, []*pki.CA{nextCA}); err != nil {
+			t.Fatalf("phase 3 retire: %v", err)
+		}
+	})
+
 	tests := []struct {
 		name   string
 		signer *pki.CA
 		ca     *pki.CA
 		bundle []*pki.CA
-		ok     bool
 	}{
-		{"same CA", oldCA, oldCA, []*pki.CA{oldCA}, true},
-		{"rotation", nextCA, nextCA, []*pki.CA{oldCA, nextCA}, true},
-		{"other signer", foreign, oldCA, []*pki.CA{oldCA}, false},
-		{"CA not in the bundle", nextCA, nextCA, []*pki.CA{oldCA}, false},
-		{"all CAs replaced", foreign, foreign, []*pki.CA{foreign}, false},
-		{"replaced without a bundle", foreign, foreign, nil, false},
+		{"other signer", foreign, oldCA, []*pki.CA{oldCA}},
+		{"CA not in the bundle", nextCA, nextCA, []*pki.CA{oldCA}},
+		{"untrusted CA smuggled with old CA", foreign, foreign, []*pki.CA{oldCA, foreign}},
+		{"all CAs replaced", foreign, foreign, []*pki.CA{foreign}},
+		{"replaced without a bundle", foreign, foreign, nil},
+		{"more than 2 CAs in bundle", oldCA, oldCA, []*pki.CA{oldCA, nextCA, foreign}},
+		{"other cluster CA in bundle", oldCA, oldCA, []*pki.CA{oldCA, otherCluster}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			nc := &NodeCert{DataDir: t.TempDir(), NodeID: "n1"}
-			install := func(signer, ca *pki.CA, bundle []*pki.CA) error {
-				key, csr, err := nc.NewCSR(pki.DefaultAlgorithm)
-				if err != nil {
-					t.Fatal(err)
-				}
-				leaf, err := signer.Issue(csr, id, now)
-				if err != nil {
-					t.Fatal(err)
-				}
-				issued := Issued{ChainDER: [][]byte{leaf.Raw, ca.Cert.Raw}}
-				for _, c := range bundle {
-					issued.BundleDER = append(issued.BundleDER, c.Cert.Raw)
-				}
-				return nc.Install(key, issued)
-			}
-			if err := install(oldCA, oldCA, []*pki.CA{oldCA}); err != nil {
+			if err := install(nc, oldCA, oldCA, []*pki.CA{oldCA}); err != nil {
 				t.Fatal(err)
 			}
 			before := nc.Leaf()
-			err := install(tt.signer, tt.ca, tt.bundle)
-			if (err == nil) != tt.ok {
-				t.Fatalf("Install = %v, want ok %v", err, tt.ok)
+			if err := install(nc, tt.signer, tt.ca, tt.bundle); err == nil {
+				t.Fatal("Install succeeded, want error")
 			}
-			if !tt.ok && !nc.Leaf().Equal(before) {
+			if !nc.Leaf().Equal(before) {
 				t.Error("a rejected certificate replaced the current one")
 			}
 		})
