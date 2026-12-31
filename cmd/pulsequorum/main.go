@@ -260,12 +260,12 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 						return
 					case <-timer.C:
 					}
-					if err := rotate(ctx); err == nil {
+					err := rotate(ctx)
+					if err == nil {
 						log.Info("rotated access token signing keys after voter removal on retry", "node_id", nodeID, "attempt", attempt)
 						return
-					} else {
-						log.Error("retrying access token signing key rotation failed", "node_id", nodeID, "attempt", attempt, "err", err)
 					}
+					log.Error("retrying access token signing key rotation failed", "node_id", nodeID, "attempt", attempt, "err", err)
 					backoff *= 2
 				}
 			}()

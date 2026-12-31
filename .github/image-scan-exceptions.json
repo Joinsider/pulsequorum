@@ -1,1 +1,12 @@
-[]
+[
+  {
+    "id": "CVE-2026-120664",
+    "reason": "OpenSSL libssl3/libcrypto3 3.5.10-r0, no fixed Alpine package yet; the image serves static files over plain HTTP behind a TLS proxy. Remove once apk upgrade picks up the fix.",
+    "expires": "2027-01-14"
+  },
+  {
+    "id": "CVE-2026-157324",
+    "reason": "BusyBox 1.37.0-r35 (busybox, busybox-binsh, ssl_client), no fixed Alpine package yet; container runs non-root (UID 101) with read-only root and only runs the static entrypoint script before execing nginx. Remove once apk upgrade picks up the fix.",
+    "expires": "2027-01-14"
+  }
+]

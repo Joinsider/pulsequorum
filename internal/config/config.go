@@ -40,6 +40,7 @@ const (
 // or public probe (ADR 0049, F-52a37f03c5).
 type ProbeMode string
 
+// Supported probe modes (PROBE_MODE).
 const (
 	ProbeModePrivate ProbeMode = "private"
 	ProbeModePublic  ProbeMode = "public"

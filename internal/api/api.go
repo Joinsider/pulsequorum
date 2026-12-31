@@ -15,6 +15,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -187,6 +188,13 @@ func (w *statusTrackingWriter) Flush() {
 
 func (w *statusTrackingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
+// sanitizeLogValue removes line breaks from request-derived values before logging (CWE-117).
+func sanitizeLogValue(s string) string {
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\r", "")
+	return s
+}
+
 func trackResponseStarted(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		next.ServeHTTP(&statusTrackingWriter{ResponseWriter: w}, r)
@@ -234,7 +242,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		RequestErrorHandlerFunc: writeRequestErr,
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
 			if st, ok := w.(*statusTrackingWriter); ok && st.wroteHeader {
-				log.Error("api streaming response failed after headers sent", "method", r.Method, "path", r.URL.Path, "err", err)
+				log.Error("api streaming response failed after headers sent", "method", sanitizeLogValue(r.Method), "path", sanitizeLogValue(r.URL.Path), "err", err)
 				panic(http.ErrAbortHandler)
 			}
 			var p *Problem
@@ -244,7 +252,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 			case errors.Is(err, ErrNotImplemented):
 				WriteProblem(w, http.StatusNotImplemented, "Not Implemented", r.Method+" "+r.URL.Path+" is not implemented yet")
 			default:
-				log.Error("api handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+				log.Error("api handler failed", "method", sanitizeLogValue(r.Method), "path", sanitizeLogValue(r.URL.Path), "err", err)
 				WriteProblem(w, http.StatusInternalServerError, "Internal Server Error", "")
 			}
 		},
