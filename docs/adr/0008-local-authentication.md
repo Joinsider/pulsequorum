@@ -7,6 +7,8 @@
 | **Decider**     | Project owner                                                                         |
 | **References**  | FA-AUTH-01..04, FA-AUTH-09, FA-AUTH-11, NFA-SEC-03/04, PF-32..34, O-04, E13, E15 |
 
+> [ADR 0050](0050-quantum-safe-access-tokens.md) replaces the signing algorithm of the access tokens: HMAC-SHA-256 instead of Ed25519.
+
 ## Context
 
 In mode `local`, the cluster itself issues tokens. The SPA contacts any voter and switches on errors

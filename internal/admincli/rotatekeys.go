@@ -348,17 +348,30 @@ func (k *keyRotation) staleObjects(ctx context.Context, keyring *secrets.Keyring
 			out = append(out, cluster.NewReencryptSecrets("rotate-dek:"+uuid.NewString(), t, values))
 		}
 	}
-	state := k.src.state
-	monitors, err := store.AllMonitors(ctx, state)
+	for _, collect := range []func(context.Context, *secrets.Keyring, reencryptAdd) error{
+		k.staleMonitors, k.staleChannels, k.staleSigningKeys,
+	} {
+		if err := collect(ctx, keyring, add); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// reencryptAdd queues the re-encrypted values of one object.
+type reencryptAdd func(cluster.ReencryptTarget, map[string]string)
+
+func (k *keyRotation) staleMonitors(ctx context.Context, keyring *secrets.Keyring, add reencryptAdd) error {
+	monitors, err := store.AllMonitors(ctx, k.src.state)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, m := range monitors {
 		values := map[string]string{}
 		for ptr, enc := range m.Secrets {
 			n, renewed, err := keyring.Renew(ctx, enc, configsecret.AAD(m.ID, ptr))
 			if err != nil {
-				return nil, fmt.Errorf("monitor %s: %w", m.ID, err)
+				return fmt.Errorf("monitor %s: %w", m.ID, err)
 			}
 			if renewed {
 				values[enc] = n
@@ -366,37 +379,45 @@ func (k *keyRotation) staleObjects(ctx context.Context, keyring *secrets.Keyring
 		}
 		add(cluster.ReencryptTarget{Kind: pb.ReencryptSecrets_KIND_MONITOR, TenantID: m.TenantID, ID: m.ID}, values)
 	}
-	tenants, err := state.ListTenants(ctx)
+	return nil
+}
+
+func (k *keyRotation) staleChannels(ctx context.Context, keyring *secrets.Keyring, add reencryptAdd) error {
+	tenants, err := k.src.state.ListTenants(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, t := range tenants {
-		channels, err := state.ListChannels(ctx, t.ID)
+		channels, err := k.src.state.ListChannels(ctx, t.ID)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		for _, ch := range channels {
 			values, err := alert.RenewChannel(ctx, keyring, ch)
 			if err != nil {
-				return nil, err
+				return err
 			}
 			add(cluster.ReencryptTarget{Kind: pb.ReencryptSecrets_KIND_CHANNEL, TenantID: t.ID, ID: ch.ID}, values)
 		}
 	}
-	signing, err := state.ListSigningKeys(ctx)
+	return nil
+}
+
+func (k *keyRotation) staleSigningKeys(ctx context.Context, keyring *secrets.Keyring, add reencryptAdd) error {
+	signing, err := k.src.state.ListSigningKeys(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for _, sk := range signing {
 		n, renewed, err := auth.RenewSigningKey(ctx, keyring, sk)
 		if err != nil {
-			return nil, fmt.Errorf("signing key %s: %w", sk.KID, err)
+			return fmt.Errorf("signing key %s: %w", sk.KID, err)
 		}
 		if renewed {
 			add(cluster.ReencryptTarget{Kind: pb.ReencryptSecrets_KIND_SIGNING_KEY, ID: sk.KID}, map[string]string{sk.PrivateKeyEnc: n})
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // retireUnused marks the data keys that protect nothing any more. They are
@@ -487,7 +508,11 @@ func runRotateJWTKeys(ctx context.Context, cfg config.Config, args []string, env
 		_, err = fmt.Fprintln(env.Stdout, "\npreview: rerun with --yes to create a new signing key and invalidate all existing keys immediately.")
 		return err
 	}
-	kid, cmds, err := auth.RotateSigningKeysCommands(keyring, stored, now)
+	level, err := k.src.state.CommandLevel(ctx)
+	if err != nil {
+		return err
+	}
+	kid, cmds, err := auth.RotateSigningKeysCommands(keyring, stored, level, now)
 	if err != nil {
 		return err
 	}

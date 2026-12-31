@@ -24,6 +24,22 @@ describe('ConfigService', () => {
     vi.restoreAllMocks();
   });
 
+  it('keeps the resource indicator of the OIDC settings (ADR 0050)', async () => {
+    const loading = service.load();
+    httpMock.expectOne('/config.json').flush({
+      nodes: [],
+      auth: {
+        mode: 'oidc',
+        issuer: 'https://id.example.test',
+        clientId: 'uptime',
+        resource: 'https://api.example.test/pulsequorum',
+      },
+    });
+    await loading;
+
+    expect(service.config().auth.resource).toBe('https://api.example.test/pulsequorum');
+  });
+
   it('loads the configuration from /config.json', async () => {
     const loading = service.load();
     httpMock.expectOne('/config.json').flush({

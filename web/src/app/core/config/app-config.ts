@@ -7,6 +7,8 @@ export interface AuthConfig {
   issuer?: string;
   clientId?: string;
   scopes?: string[];
+  /** RFC 8707 resource indicator sent with the authorization request (ADR 0050). */
+  resource?: string;
 }
 
 /** Runtime configuration served as `/config.json` next to the SPA. */

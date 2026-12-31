@@ -57,6 +57,27 @@ describe('toOpenIdConfiguration', () => {
     ).toBe('openid profile offline_access');
   });
 
+  it('sends the resource indicator as a custom authorization parameter (ADR 0050)', () => {
+    const cfg = toOpenIdConfiguration(
+      {
+        mode: 'oidc',
+        issuer: 'https://id.example.test',
+        clientId: 'c',
+        resource: 'https://api.example.test/pq',
+      },
+      ORIGIN,
+    );
+    expect(cfg.customParamsAuthRequest).toEqual({ resource: 'https://api.example.test/pq' });
+  });
+
+  it('sends no custom authorization parameters without a resource indicator', () => {
+    const cfg = toOpenIdConfiguration(
+      { mode: 'oidc', issuer: 'https://id.example.test', clientId: 'c' },
+      ORIGIN,
+    );
+    expect(cfg).not.toHaveProperty('customParamsAuthRequest');
+  });
+
   it('returns an inert placeholder in local mode', () => {
     expect(toOpenIdConfiguration({ mode: 'local' }, ORIGIN)).toEqual({
       configId: OIDC_CONFIG_ID,

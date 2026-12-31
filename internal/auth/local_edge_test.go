@@ -172,9 +172,9 @@ func TestReloadKeysFailures(t *testing.T) {
 func TestReloadKeysRetirementWindow(t *testing.T) {
 	f := newLocalFixture(t)
 	active, _ := f.state.ListSigningKeys(f.ctx)
-	old := store.SigningKey{KID: "old-recent", Alg: jwtAlg, PublicKey: make([]byte, ed25519.PublicKeySize),
+	old := store.SigningKey{KID: "old-recent", Alg: algEdDSA, PublicKey: make([]byte, ed25519.PublicKeySize),
 		CreatedMs: f.now.Add(-40 * 24 * time.Hour).UnixMilli(), RetiredMs: f.now.Add(-time.Hour).UnixMilli()}
-	ancient := store.SigningKey{KID: "old-ancient", Alg: jwtAlg, PublicKey: make([]byte, ed25519.PublicKeySize),
+	ancient := store.SigningKey{KID: "old-ancient", Alg: algEdDSA, PublicKey: make([]byte, ed25519.PublicKeySize),
 		CreatedMs: f.now.Add(-400 * 24 * time.Hour).UnixMilli(), RetiredMs: f.now.Add(-(keyOverlap + time.Hour)).UnixMilli()}
 	st := &hookState{listKeys: func(context.Context) ([]store.SigningKey, error) {
 		return append(append([]store.SigningKey{}, active...), old, ancient), nil
@@ -286,7 +286,7 @@ func TestEnsureSigningKeyFailures(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		old := store.SigningKey{KID: "old", Alg: jwtAlg, PublicKey: make([]byte, ed25519.PublicKeySize), PrivateKeyEnc: privEnc, CreatedMs: 1}
+		old := store.SigningKey{KID: "old", Alg: algEdDSA, PublicKey: make([]byte, ed25519.PublicKeySize), PrivateKeyEnc: privEnc, CreatedMs: 1}
 		st := &hookState{listKeys: func(context.Context) ([]store.SigningKey, error) {
 			return []store.SigningKey{old}, nil
 		}}
@@ -307,7 +307,7 @@ func TestRunKeyMaintenance(t *testing.T) {
 	boom := errors.New("state down")
 	var failing atomic.Bool
 	reads := make(chan struct{}, 64)
-	st := &hookState{listKeys: func(ctx context.Context) ([]store.SigningKey, error) {
+	st := &hookState{State: f.state, listKeys: func(ctx context.Context) ([]store.SigningKey, error) {
 		keys, err := f.state.ListSigningKeys(ctx)
 		select {
 		case reads <- struct{}{}:
@@ -666,11 +666,11 @@ func TestAuthenticateRejects(t *testing.T) {
 func TestAuthenticateRejectsForgedToken(t *testing.T) {
 	f := newLocalFixture(t)
 	f.createUser("frank", string(RoleTenantViewer), false)
-	_, priv, err := ed25519.GenerateKey(nil)
+	pub, priv, err := ed25519.GenerateKey(nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	forged := mint("forged-kid", priv, uuid.NewString(), f.now)
+	forged := mint("forged-kid", TokenKey{Alg: algEdDSA, Secret: priv, Public: pub}, uuid.NewString(), f.now)
 	if _, err := f.local.Authenticate(bearer(forged)); !errors.Is(err, ErrUnauthenticated) {
 		t.Fatalf("forged token: err = %v", err)
 	}

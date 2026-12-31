@@ -5,8 +5,10 @@ package webfront
 
 import (
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/joinsider/pulsequorum/internal/publicorigin"
 )
@@ -26,6 +28,19 @@ type AuthConfig struct {
 	Issuer   string   `json:"issuer,omitempty"`
 	ClientID string   `json:"clientId,omitempty"`
 	Scopes   []string `json:"scopes,omitempty"`
+	// Resource is sent as the resource parameter of the authorization request
+	// (RFC 8707, ADR 0050); empty sends none.
+	Resource string `json:"resource,omitempty"`
+}
+
+// ValidResource reports whether raw can be used as a resource indicator: an
+// absolute URI without fragment (RFC 8707, section 2).
+func ValidResource(raw string) bool {
+	if strings.ContainsFunc(raw, unicode.IsSpace) || strings.Contains(raw, "#") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	return err == nil && u.IsAbs() && (u.Host != "" || u.Opaque != "")
 }
 
 // ParseNodes reads a comma-separated list of node URLs (FRONTEND_NODES) for

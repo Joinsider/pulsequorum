@@ -28,12 +28,17 @@ func newTestKey(t *testing.T, kid string) testKey {
 	return testKey{kid: kid, pub: pub, priv: priv}
 }
 
+// tokenKey is the EdDSA access token key of k.
+func (k testKey) tokenKey() TokenKey {
+	return TokenKey{Alg: algEdDSA, Secret: k.priv, Public: k.pub}
+}
+
 // lookup knows only the key of k.
-func (k testKey) lookup(kid string) (ed25519.PublicKey, bool) {
+func (k testKey) lookup(kid string) (TokenKey, bool) {
 	if kid != k.kid {
-		return nil, false
+		return TokenKey{}, false
 	}
-	return k.pub, true
+	return k.tokenKey(), true
 }
 
 func enc(b []byte) string { return base64.RawURLEncoding.EncodeToString(b) }
@@ -80,7 +85,7 @@ func TestVerifyAccessTokenAccepts(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	k := newTestKey(t, "kid-1")
 	c := validClaims(now)
-	tok, err := SignAccessToken(k.kid, k.priv, c)
+	tok, err := SignAccessToken(k.kid, k.tokenKey(), c)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,10 +248,10 @@ func TestVerifyAccessTokenRejects(t *testing.T) {
 
 func TestSignAccessTokenRejectsBadKey(t *testing.T) {
 	k := newTestKey(t, "kid-1")
-	if _, err := SignAccessToken("", k.priv, validClaims(time.Now())); err == nil {
+	if _, err := SignAccessToken("", k.tokenKey(), validClaims(time.Now())); err == nil {
 		t.Error("empty kid accepted")
 	}
-	if _, err := SignAccessToken(k.kid, k.priv[:10], validClaims(time.Now())); err == nil {
+	if _, err := SignAccessToken(k.kid, TokenKey{Alg: algEdDSA, Secret: k.priv[:10], Public: k.pub}, validClaims(time.Now())); err == nil {
 		t.Error("short private key accepted")
 	}
 }
@@ -260,7 +265,7 @@ func TestAccessTokenClockTolerance(t *testing.T) {
 	c := Claims{Issuer: Issuer, Audience: Audience, Subject: "user-1", TenantID: "default",
 		Roles: []string{"tenant-editor"}, IssuedAt: issued.Unix(), NotBefore: issued.Unix(),
 		ExpiresAt: issued.Add(AccessTTL).Unix(), ID: "clock"}
-	tok, err := SignAccessToken(k.kid, k.priv, c)
+	tok, err := SignAccessToken(k.kid, k.tokenKey(), c)
 	if err != nil {
 		t.Fatal(err)
 	}

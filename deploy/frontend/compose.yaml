@@ -81,6 +81,8 @@ services:
       OIDC_ISSUER: https://id.example.com
       OIDC_CLIENT_ID: pulsequorum-spa
       OIDC_SCOPES: openid,profile,email,offline_access
+      # Optional, only for an ML-DSA access token (see docs/operations/oidc-pocketid-mldsa.md):
+      # OIDC_RESOURCE: https://monitor.example.com/api
       # auto | on | off: HSTS only for https origins (auto) or enforced.
       FRONTEND_HSTS: auto
     # Write protection for the root file system. The container writes only to /tmp.

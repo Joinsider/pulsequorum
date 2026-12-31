@@ -8,6 +8,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
@@ -41,6 +42,9 @@ const (
 	AlgRS256 = "RS256"
 	AlgES256 = "ES256"
 	AlgEdDSA = "EdDSA"
+	// ML-DSA (FIPS 204, RFC 9964), ADR 0050. ML-DSA-44 is not offered.
+	AlgMLDSA65 = "ML-DSA-65"
+	AlgMLDSA87 = "ML-DSA-87"
 )
 
 // ErrNoKeys means the key set has never been loaded: no cache file and no
@@ -149,7 +153,7 @@ func signatureAlgorithms(names []string) ([]jose.SignatureAlgorithm, error) {
 	out := make([]jose.SignatureAlgorithm, 0, len(names))
 	for _, n := range names {
 		switch n {
-		case AlgRS256, AlgES256, AlgEdDSA:
+		case AlgRS256, AlgES256, AlgEdDSA, AlgMLDSA65, AlgMLDSA87:
 			out = append(out, jose.SignatureAlgorithm(n))
 		default:
 			return nil, fmt.Errorf("oidc: unsupported signature algorithm %q", n)
@@ -270,6 +274,10 @@ func keyMatchesAlg(key jose.JSONWebKey, alg string) bool {
 		return alg == AlgES256 && pub.Curve == elliptic.P256()
 	case ed25519.PublicKey:
 		return alg == AlgEdDSA
+	case *mldsa.PublicKey:
+		// The parameter set of the key decides, not what the token claims.
+		return (alg == AlgMLDSA65 && pub.Parameters() == mldsa.MLDSA65()) ||
+			(alg == AlgMLDSA87 && pub.Parameters() == mldsa.MLDSA87())
 	}
 	return false
 }

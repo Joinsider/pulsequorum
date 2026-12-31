@@ -51,6 +51,7 @@ func (s *Server) handleFrontendConfig(w http.ResponseWriter, r *http.Request) {
 			auth.ClientID = s.cfg.OIDC.ClientIDs[0]
 		}
 		auth.Scopes = s.cfg.OIDC.Scopes
+		auth.Resource = s.cfg.OIDC.Resource
 	}
 	writeJSON(w, http.StatusOK, FrontendConfig{
 		Nodes: nodes,

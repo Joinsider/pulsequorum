@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -125,11 +126,11 @@ func TestLocalAuthHelperCoverageBranches(t *testing.T) {
 
 	// RotateSigningKeysCommands skips already-expired retired keys and keeps active/overlap.
 	stored := []store.SigningKey{
-		{KID: "active", Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc, CreatedMs: now.UnixMilli()},
-		{KID: "overlap", Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc, RetiredMs: now.Add(-time.Minute).UnixMilli()},
-		{KID: "expired", Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc, RetiredMs: now.Add(-keyOverlap - time.Hour).UnixMilli()},
+		{KID: "active", Alg: algEdDSA, PublicKey: pub, PrivateKeyEnc: enc, CreatedMs: now.UnixMilli()},
+		{KID: "overlap", Alg: algEdDSA, PublicKey: pub, PrivateKeyEnc: enc, RetiredMs: now.Add(-time.Minute).UnixMilli()},
+		{KID: "expired", Alg: algEdDSA, PublicKey: pub, PrivateKeyEnc: enc, RetiredMs: now.Add(-keyOverlap - time.Hour).UnixMilli()},
 	}
-	kid, cmds, err := RotateSigningKeysCommands(kr, stored, now)
+	kid, cmds, err := RotateSigningKeysCommands(kr, stored, cluster.CommandVersion, now)
 	if err != nil || kid == "" || len(cmds) != 3 {
 		t.Fatalf("RotateSigningKeysCommands = %q %d %v", kid, len(cmds), err)
 	}
