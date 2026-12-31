@@ -557,6 +557,78 @@ func CheckPassword(password string) error {
 	return nil
 }
 
+// rejectUsername fails a login with an empty or overlong user name. Only the IP
+// is throttled: unbounded user names are never stored in the throttle maps.
+func (l *Local) rejectUsername(ctx context.Context, password, ipKey string, now time.Time) error {
+	if wait := l.ips.Reserve(ipKey, now); wait > 0 {
+		return &ThrottledError{RetryAfter: wait}
+	}
+	if len(password) > MaxPasswordLen {
+		password = password[:MaxPasswordLen]
+	}
+	if err := DummyVerifyContext(ctx, password); err != nil {
+		l.ips.CancelReserved(ipKey)
+		return err
+	}
+	l.ips.FailReserved(ipKey, now)
+	return ErrInvalidCredentials
+}
+
+// loginAttempt is a login that holds a reservation in all three throttles. It
+// ends with exactly one of cancel, fail or succeed.
+type loginAttempt struct {
+	l                               *Local
+	accountKey, accountIPKey, ipKey string
+	now                             time.Time
+}
+
+// reserveLogin reserves the three throttles of a login, or none of them.
+func (l *Local) reserveLogin(folded, normIP, ipKey string, now time.Time) (loginAttempt, error) {
+	a := loginAttempt{l: l, accountKey: "u:" + folded, accountIPKey: "uip:" + folded + "|" + normIP, ipKey: ipKey, now: now}
+	if wait := l.accountIPs.Reserve(a.accountIPKey, now); wait > 0 {
+		return loginAttempt{}, &ThrottledError{RetryAfter: wait}
+	}
+	if wait := l.accounts.Reserve(a.accountKey, now); wait > 0 {
+		l.accountIPs.CancelReserved(a.accountIPKey)
+		return loginAttempt{}, &ThrottledError{RetryAfter: wait}
+	}
+	if wait := l.ips.Reserve(ipKey, now); wait > 0 {
+		l.accountIPs.CancelReserved(a.accountIPKey)
+		l.accounts.CancelReserved(a.accountKey)
+		return loginAttempt{}, &ThrottledError{RetryAfter: wait}
+	}
+	return a, nil
+}
+
+func (a loginAttempt) fail() {
+	a.l.accountIPs.FailReserved(a.accountIPKey, a.now)
+	a.l.accounts.FailReserved(a.accountKey, a.now)
+	a.l.ips.FailReserved(a.ipKey, a.now)
+}
+
+func (a loginAttempt) cancel() {
+	a.l.accountIPs.CancelReserved(a.accountIPKey)
+	a.l.accounts.CancelReserved(a.accountKey)
+	a.l.ips.CancelReserved(a.ipKey)
+}
+
+// succeed clears the account throttles; the IP throttle keeps its failures.
+func (a loginAttempt) succeed() {
+	a.l.accountIPs.SucceedReserved(a.accountIPKey)
+	a.l.accounts.SucceedReserved(a.accountKey)
+	a.l.ips.CancelReserved(a.ipKey)
+}
+
+// reject spends the time of a password check and records the failure.
+func (a loginAttempt) reject(ctx context.Context, password string) error {
+	if err := DummyVerifyContext(ctx, password); err != nil {
+		a.cancel()
+		return err
+	}
+	a.fail()
+	return ErrInvalidCredentials
+}
+
 // Login checks the credentials with throttling per account, account+IP, and IP
 // (FA-AUTH-04) and starts a session.
 func (l *Local) Login(ctx context.Context, username, password, clientIP string) (Tokens, error) {
@@ -565,83 +637,37 @@ func (l *Local) Login(ctx context.Context, username, password, clientIP string) 
 	ipKey := "ip:" + normIP
 	trimmed := strings.TrimSpace(username)
 	if len(trimmed) == 0 || len(trimmed) > 64 {
-		// Never store unbounded usernames in the throttle maps.
-		if wait := l.ips.Reserve(ipKey, now); wait > 0 {
-			return Tokens{}, &ThrottledError{RetryAfter: wait}
-		}
-		if len(password) > MaxPasswordLen {
-			password = password[:MaxPasswordLen]
-		}
-		if err := DummyVerifyContext(ctx, password); err != nil {
-			l.ips.CancelReserved(ipKey)
-			return Tokens{}, err
-		}
-		l.ips.FailReserved(ipKey, now)
-		return Tokens{}, ErrInvalidCredentials
+		return Tokens{}, l.rejectUsername(ctx, password, ipKey, now)
 	}
 
-	folded := asciiLower(trimmed)
-	accountKey := "u:" + folded
-	accountIPKey := "uip:" + folded + "|" + normIP
-
-	if wait := l.accountIPs.Reserve(accountIPKey, now); wait > 0 {
-		return Tokens{}, &ThrottledError{RetryAfter: wait}
-	}
-	if wait := l.accounts.Reserve(accountKey, now); wait > 0 {
-		l.accountIPs.CancelReserved(accountIPKey)
-		return Tokens{}, &ThrottledError{RetryAfter: wait}
-	}
-	if wait := l.ips.Reserve(ipKey, now); wait > 0 {
-		l.accountIPs.CancelReserved(accountIPKey)
-		l.accounts.CancelReserved(accountKey)
-		return Tokens{}, &ThrottledError{RetryAfter: wait}
-	}
-	failAll := func() {
-		l.accountIPs.FailReserved(accountIPKey, now)
-		l.accounts.FailReserved(accountKey, now)
-		l.ips.FailReserved(ipKey, now)
-	}
-	cancelAll := func() {
-		l.accountIPs.CancelReserved(accountIPKey)
-		l.accounts.CancelReserved(accountKey)
-		l.ips.CancelReserved(ipKey)
+	attempt, err := l.reserveLogin(asciiLower(trimmed), normIP, ipKey, now)
+	if err != nil {
+		return Tokens{}, err
 	}
 
 	if len(password) > MaxPasswordLen {
 		// No stored password is that long. Hash a bounded prefix only to keep
 		// the timing of a normal failure, then fail.
-		if err := DummyVerifyContext(ctx, password[:MaxPasswordLen]); err != nil {
-			cancelAll()
-			return Tokens{}, err
-		}
-		failAll()
-		return Tokens{}, ErrInvalidCredentials
+		return Tokens{}, attempt.reject(ctx, password[:MaxPasswordLen])
 	}
 	u, err := l.opts.State.GetUserByUsername(ctx, trimmed)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		if derr := DummyVerifyContext(ctx, password); derr != nil {
-			cancelAll()
-			return Tokens{}, derr
-		}
-		failAll()
-		return Tokens{}, ErrInvalidCredentials
+		return Tokens{}, attempt.reject(ctx, password)
 	case err != nil:
-		cancelAll()
+		attempt.cancel()
 		return Tokens{}, err
 	}
 	ok, _, err := VerifyPasswordContext(ctx, password, u.PasswordHash)
 	if errors.Is(err, ErrPasswordBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		cancelAll()
+		attempt.cancel()
 		return Tokens{}, err
 	}
 	if err != nil || !ok || u.Disabled {
-		failAll()
+		attempt.fail()
 		return Tokens{}, ErrInvalidCredentials
 	}
-	l.accountIPs.SucceedReserved(accountIPKey)
-	l.accounts.SucceedReserved(accountKey)
-	l.ips.CancelReserved(ipKey)
+	attempt.succeed()
 	if err := l.checkTenant(ctx, u.TenantID); err != nil {
 		return Tokens{}, err
 	}

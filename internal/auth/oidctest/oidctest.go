@@ -39,10 +39,14 @@ const (
 	jwksPath          = "/oauth/v2/keys"
 	defaultJWKSMaxAge = 300 * time.Second
 	defaultRSABits    = 2048
+
+	algMLDSA44 = "ML-DSA-44"
+	algMLDSA65 = "ML-DSA-65"
+	algMLDSA87 = "ML-DSA-87"
 )
 
 // supportedAlgs is advertised in the discovery document.
-var supportedAlgs = []string{"RS256", "ES256", "EdDSA", "ML-DSA-65", "ML-DSA-87"}
+var supportedAlgs = []string{"RS256", "ES256", "EdDSA", algMLDSA65, algMLDSA87}
 
 // key is one signing key. priv is a *rsa.PrivateKey, *ecdsa.PrivateKey or
 // ed25519.PrivateKey; pub is the matching public key. The fields alg, kid,
@@ -390,7 +394,7 @@ func newKey(alg string, rsaBits int) *key {
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		must(err)
 		k.priv, k.pub = priv, pub
-	case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87":
+	case algMLDSA44, algMLDSA65, algMLDSA87:
 		priv, err := mldsa.GenerateKey(mldsaParams(alg))
 		must(err)
 		k.priv, k.pub = priv, priv.PublicKey()
@@ -404,11 +408,11 @@ func newKey(alg string, rsaBits int) *key {
 // mldsaParams returns the ML-DSA parameter set of alg.
 func mldsaParams(alg string) mldsa.Parameters {
 	switch alg {
-	case "ML-DSA-44":
+	case algMLDSA44:
 		return mldsa.MLDSA44()
-	case "ML-DSA-65":
+	case algMLDSA65:
 		return mldsa.MLDSA65()
-	case "ML-DSA-87":
+	case algMLDSA87:
 		return mldsa.MLDSA87()
 	}
 	panic(fmt.Sprintf("oidctest: %q is not an ML-DSA algorithm", alg))

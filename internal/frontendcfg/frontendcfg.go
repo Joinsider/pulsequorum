@@ -95,9 +95,9 @@ func Load(get func(key, def string) string) (Config, error) {
 
 // loadAuth validates AUTH_MODE and, in oidc mode, the OIDC_* variables.
 func loadAuth(get func(key, def string) string) (webfront.AuthConfig, []error) {
-	var errs []error
 	switch mode := strings.TrimSpace(get("AUTH_MODE", authLocal)); mode {
 	case authLocal:
+		var errs []error
 		for _, key := range []string{"OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_SCOPES", "OIDC_RESOURCE"} {
 			if strings.TrimSpace(get(key, "")) != "" {
 				errs = append(errs, fmt.Errorf("%s: must be empty when AUTH_MODE is %s", key, authLocal))
@@ -105,42 +105,48 @@ func loadAuth(get func(key, def string) string) (webfront.AuthConfig, []error) {
 		}
 		return webfront.AuthConfig{Mode: authLocal}, errs
 	case authOIDC:
-		auth := webfront.AuthConfig{Mode: authOIDC}
-
-		issuer := strings.TrimSpace(get("OIDC_ISSUER", ""))
-		switch _, ok := webfront.IssuerOrigin(issuer); {
-		case issuer == "":
-			errs = append(errs, errors.New("OIDC_ISSUER: required in oidc mode"))
-		case !ok:
-			errs = append(errs, fmt.Errorf("OIDC_ISSUER: must be an absolute http(s) URL with a host, got %q", issuer))
-		default:
-			auth.Issuer = issuer
-		}
-
-		auth.ClientID = strings.TrimSpace(get("OIDC_CLIENT_ID", ""))
-		if auth.ClientID == "" {
-			errs = append(errs, errors.New("OIDC_CLIENT_ID: required in oidc mode"))
-		}
-
-		scopes := strings.FieldsFunc(get("OIDC_SCOPES", ""), func(r rune) bool {
-			return r == ',' || unicode.IsSpace(r)
-		})
-		if len(scopes) == 0 {
-			scopes = slices.Clone(defaultOIDCScopes)
-		}
-		if !slices.Contains(scopes, "openid") {
-			errs = append(errs, fmt.Errorf("OIDC_SCOPES: must contain openid, got %q", scopes))
-		}
-		auth.Scopes = scopes
-
-		auth.Resource = strings.TrimSpace(get("OIDC_RESOURCE", ""))
-		if auth.Resource != "" && !webfront.ValidResource(auth.Resource) {
-			errs = append(errs, fmt.Errorf("OIDC_RESOURCE: must be an absolute URI without fragment, got %q", auth.Resource))
-		}
-		return auth, errs
+		return loadOIDC(get)
 	default:
 		return webfront.AuthConfig{}, []error{fmt.Errorf("AUTH_MODE: must be %s or %s, got %q", authLocal, authOIDC, mode)}
 	}
+}
+
+// loadOIDC validates the OIDC_* variables of oidc mode.
+func loadOIDC(get func(key, def string) string) (webfront.AuthConfig, []error) {
+	auth := webfront.AuthConfig{Mode: authOIDC}
+	var errs []error
+
+	issuer := strings.TrimSpace(get("OIDC_ISSUER", ""))
+	switch _, ok := webfront.IssuerOrigin(issuer); {
+	case issuer == "":
+		errs = append(errs, errors.New("OIDC_ISSUER: required in oidc mode"))
+	case !ok:
+		errs = append(errs, fmt.Errorf("OIDC_ISSUER: must be an absolute http(s) URL with a host, got %q", issuer))
+	default:
+		auth.Issuer = issuer
+	}
+
+	auth.ClientID = strings.TrimSpace(get("OIDC_CLIENT_ID", ""))
+	if auth.ClientID == "" {
+		errs = append(errs, errors.New("OIDC_CLIENT_ID: required in oidc mode"))
+	}
+
+	scopes := strings.FieldsFunc(get("OIDC_SCOPES", ""), func(r rune) bool {
+		return r == ',' || unicode.IsSpace(r)
+	})
+	if len(scopes) == 0 {
+		scopes = slices.Clone(defaultOIDCScopes)
+	}
+	if !slices.Contains(scopes, "openid") {
+		errs = append(errs, fmt.Errorf("OIDC_SCOPES: must contain openid, got %q", scopes))
+	}
+	auth.Scopes = scopes
+
+	auth.Resource = strings.TrimSpace(get("OIDC_RESOURCE", ""))
+	if auth.Resource != "" && !webfront.ValidResource(auth.Resource) {
+		errs = append(errs, fmt.Errorf("OIDC_RESOURCE: must be an absolute URI without fragment, got %q", auth.Resource))
+	}
+	return auth, errs
 }
 
 // FrontendConfig returns the content of config.json.
