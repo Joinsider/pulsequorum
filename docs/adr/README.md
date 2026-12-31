@@ -55,4 +55,4 @@ Only the project owner sets an ADR to **Accepted**.
 | [0047](0047-additional-monitor-types.md) | Additional monitor types in stages | Accepted | 2026-12-26 |
 | [0048](0048-post-quantum-cryptography-in-the-cluster.md) | Post-quantum cryptography for the inter-node connections | Accepted | 2026-12-26 |
 | [0049](0049-security-audit-hardening.md) | Security audit hardening for schema, command level 17, and contract changes | Accepted | 2026-12-29 |
-| [0050](0050-quantum-safe-access-tokens.md) | Quantum-safe access tokens (HS256 in local mode, ML-DSA with OIDC) | Proposed | 2026-12-31 |
+| [0050](0050-quantum-safe-access-tokens.md) | Quantum-safe access tokens (HS256 in local mode, ML-DSA with OIDC) | Accepted | 2026-12-31 |

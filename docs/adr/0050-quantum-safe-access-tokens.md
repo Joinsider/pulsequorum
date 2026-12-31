@@ -2,7 +2,7 @@
 
 |                 |                                                             |
 |-----------------|-------------------------------------------------------------|
-| **Status**      | Proposed                                                    |
+| **Status**      | Accepted                                                    |
 | **Date**        | 2026-12-31                                                  |
 | **Decider**     | Project owner                                               |
 | **References**  | FA-AUTH-02, FA-AUTH-05 to FA-AUTH-07, ADR 0008, ADR 0018, ADR 0027, ADR 0028, ADR 0048 |
@@ -83,7 +83,7 @@ operator creates an API with that resource URI and ML-DSA-65.
 
 ## Decision
 
-Proposed: **Option 1A and Option 2A.**
+**Option 1A and Option 2A.**
 
 ### Local mode
 
@@ -119,13 +119,9 @@ Proposed: **Option 1A and Option 2A.**
     application only, step by step, including how to check the `alg` of the token and how to roll back. Written after
     the implementation and checked against a running Pocket ID.
 
-### Open Questions for the Project Owner
-
-- **F1:** `HS256` for local mode (proposal), ML-DSA-65 or opaque tokens?
-- **F2:** Option 2A (proposal: nothing weakened, more setup) or 2B (one switch, we take over the ID token checks)?
-
 ## Approval
 
 | Date       | Status   | By     | Note |
 |------------|----------|--------|------|
 | 2026-12-31 | Proposed | Claude |      |
+| 2026-12-31 | Accepted | Project owner | in chat: yes to 1A for local mode and to 2A |
