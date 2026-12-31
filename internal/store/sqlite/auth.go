@@ -211,8 +211,14 @@ func (t *stateTx) SetLastLogin(ctx context.Context, tenantID, userID string, ms 
 }
 
 func (t *stateTx) PutSigningKey(ctx context.Context, k store.SigningKey) error {
-	if k.KID == "" || k.Alg == "" || len(k.PublicKey) == 0 || k.PrivateKeyEnc == "" {
+	// An HS256 key is symmetric and has no public key (ADR 0050). The column is
+	// NOT NULL, so it is stored empty.
+	symmetric := k.Alg == "HS256"
+	if k.KID == "" || k.Alg == "" || (len(k.PublicKey) == 0 && !symmetric) || k.PrivateKeyEnc == "" {
 		return errors.New("put signing key: KID, algorithm, public key and encrypted private key are required")
+	}
+	if symmetric {
+		k.PublicKey = []byte{}
 	}
 	return mapErr(t.q.UpsertSigningKey(ctx, statedb.UpsertSigningKeyParams{
 		Kid: k.KID, Alg: k.Alg, PublicKey: k.PublicKey, PrivateKeyEnc: k.PrivateKeyEnc,

@@ -4,6 +4,7 @@
 package cluster
 
 import (
+	"encoding/json"
 	"errors"
 
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
@@ -23,10 +24,23 @@ var ErrIncompatibleVersion = errors.New("incompatible command version")
 // the payload of cmd the way it is applied now (ADR 0018). Every payload has
 // an entry, and a test enforces it. A nil or unknown payload returns 0.
 func minVersion(cmd *pb.Command) uint32 {
+	if isHMACSigningKey(cmd.GetPutEntity()) {
+		return SymmetricTokenCommandLevel
+	}
 	if v, ok := hardeningMinVersion(cmd); ok {
 		return v
 	}
 	return baseMinVersion(cmd)
+}
+
+// isHMACSigningKey reports whether put stores an HS256 signing key, which
+// older voters reject (ADR 0050).
+func isHMACSigningKey(put *pb.PutEntity) bool {
+	if put.GetKind() != pb.EntityKind_ENTITY_KIND_SIGNING_KEY {
+		return false
+	}
+	var doc SigningKeyDocument
+	return json.Unmarshal(put.GetDocumentJson(), &doc) == nil && doc.Alg == SigningAlgHS256
 }
 
 func hardeningMinVersion(cmd *pb.Command) (uint32, bool) {

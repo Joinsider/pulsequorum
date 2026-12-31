@@ -6,6 +6,9 @@ package auth
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,13 +16,19 @@ import (
 	"io"
 	"strings"
 	"time"
+
+	"github.com/joinsider/pulsequorum/internal/cluster"
 )
 
-// Access tokens are JWTs signed with Ed25519 (ADR 0008, FA-AUTH-02). The
-// implementation is deliberately small: one algorithm, fixed header, strict
-// claim checks; anything unexpected is rejected.
+// Access tokens are JWTs authenticated with HMAC-SHA-256 (ADR 0050,
+// FA-AUTH-02). EdDSA (ADR 0008) remains for clusters below command level 18
+// and for keys created before. The implementation is deliberately small: the
+// stored key names the algorithm, fixed header, strict claim checks; anything
+// unexpected is rejected.
 const (
-	jwtAlg      = "EdDSA"
+	algEdDSA    = cluster.SigningAlgEdDSA
+	algHS256    = cluster.SigningAlgHS256
+	hmacKeySize = sha256.Size
 	jwtTyp      = "JWT"
 	Issuer      = "pulsequorum"
 	Audience    = "pulsequorum"
@@ -51,12 +60,71 @@ type jwtHeader struct {
 	Kid string `json:"kid"`
 }
 
+// TokenKey is one access token key. The algorithm belongs to the key and is
+// never taken from a token.
+type TokenKey struct {
+	Alg string
+	// Secret signs: the Ed25519 private key or the HMAC key. It is nil for a
+	// retired EdDSA key, which only verifies.
+	Secret []byte
+	// Public is the Ed25519 public key; empty for HS256.
+	Public ed25519.PublicKey
+}
+
+// newTokenKey creates the key material for a new signing key.
+func newTokenKey(alg string) (TokenKey, error) {
+	switch alg {
+	case algHS256:
+		secret := make([]byte, hmacKeySize)
+		if _, err := rand.Read(secret); err != nil {
+			return TokenKey{}, err
+		}
+		return TokenKey{Alg: alg, Secret: secret, Public: ed25519.PublicKey{}}, nil
+	case algEdDSA:
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			return TokenKey{}, err
+		}
+		return TokenKey{Alg: alg, Secret: priv, Public: pub}, nil
+	}
+	return TokenKey{}, fmt.Errorf("unsupported signing algorithm %q", alg)
+}
+
+func (k TokenKey) canSign() bool {
+	switch k.Alg {
+	case algHS256:
+		return len(k.Secret) == hmacKeySize
+	case algEdDSA:
+		return len(k.Secret) == ed25519.PrivateKeySize
+	}
+	return false
+}
+
+func (k TokenKey) sign(input []byte) []byte {
+	if k.Alg == algHS256 {
+		m := hmac.New(sha256.New, k.Secret)
+		m.Write(input)
+		return m.Sum(nil)
+	}
+	return ed25519.Sign(ed25519.PrivateKey(k.Secret), input)
+}
+
+func (k TokenKey) verify(input, sig []byte) bool {
+	switch k.Alg {
+	case algHS256:
+		return len(k.Secret) == hmacKeySize && hmac.Equal(sig, k.sign(input))
+	case algEdDSA:
+		return len(k.Public) == ed25519.PublicKeySize && ed25519.Verify(k.Public, input, sig)
+	}
+	return false
+}
+
 // SignAccessToken returns a signed token for the claims.
-func SignAccessToken(kid string, key ed25519.PrivateKey, c Claims) (string, error) {
-	if kid == "" || len(key) != ed25519.PrivateKeySize {
+func SignAccessToken(kid string, key TokenKey, c Claims) (string, error) {
+	if kid == "" || !key.canSign() {
 		return "", errors.New("sign access token: invalid signing key")
 	}
-	header, err := json.Marshal(jwtHeader{Alg: jwtAlg, Typ: jwtTyp, Kid: kid})
+	header, err := json.Marshal(jwtHeader{Alg: key.Alg, Typ: jwtTyp, Kid: kid})
 	if err != nil {
 		return "", err
 	}
@@ -66,13 +134,12 @@ func SignAccessToken(kid string, key ed25519.PrivateKey, c Claims) (string, erro
 	}
 	b64 := base64.RawURLEncoding
 	signingInput := b64.EncodeToString(header) + "." + b64.EncodeToString(payload)
-	sig := ed25519.Sign(key, []byte(signingInput))
-	return signingInput + "." + b64.EncodeToString(sig), nil
+	return signingInput + "." + b64.EncodeToString(key.sign([]byte(signingInput))), nil
 }
 
-// KeyLookup returns the public key for a key ID, or false if the key is
-// unknown or no longer valid for verification.
-type KeyLookup func(kid string) (ed25519.PublicKey, bool)
+// KeyLookup returns the key for a key ID, or false if the key is unknown or no
+// longer valid for verification.
+type KeyLookup func(kid string) (TokenKey, bool)
 
 // VerifyAccessToken checks signature, header and claims at now and returns the
 // claims. Every failure is ErrInvalidToken.
@@ -89,16 +156,17 @@ func VerifyAccessToken(token string, keys KeyLookup, now time.Time) (Claims, err
 	if err := strictUnmarshal(b64, parts[0], &h); err != nil {
 		return Claims{}, ErrInvalidToken
 	}
-	// The algorithm is fixed; the header is not trusted to choose it.
-	if h.Alg != jwtAlg || h.Typ != jwtTyp || h.Kid == "" {
+	if h.Typ != jwtTyp || h.Kid == "" {
 		return Claims{}, ErrInvalidToken
 	}
-	pub, ok := keys(h.Kid)
-	if !ok || len(pub) != ed25519.PublicKeySize {
+	// The header is not trusted to choose the algorithm: it has to name the
+	// one of the stored key.
+	key, ok := keys(h.Kid)
+	if !ok || h.Alg != key.Alg {
 		return Claims{}, ErrInvalidToken
 	}
 	sig, err := b64.DecodeString(parts[2])
-	if err != nil || !ed25519.Verify(pub, []byte(parts[0]+"."+parts[1]), sig) {
+	if err != nil || !key.verify([]byte(parts[0]+"."+parts[1]), sig) {
 		return Claims{}, ErrInvalidToken
 	}
 	var c Claims

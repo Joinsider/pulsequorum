@@ -38,6 +38,12 @@ type SigningKeyDocument struct {
 	RetiredMs     int64  `json:"retiredMs,omitempty"`
 }
 
+// Access token signing algorithms of a SigningKeyDocument (ADR 0050).
+const (
+	SigningAlgEdDSA = "EdDSA" // PublicKey is the Ed25519 public key
+	SigningAlgHS256 = "HS256" // PublicKey is empty
+)
+
 // Session command results.
 const (
 	SessionRotated = "rotated"
@@ -284,6 +290,16 @@ func applyDeleteUser(ctx context.Context, tx store.StateTx, cmd *pb.Command, id 
 	return json.Marshal(PutResult{ID: id})
 }
 
+func validSigningKey(doc SigningKeyDocument) bool {
+	switch doc.Alg {
+	case SigningAlgEdDSA:
+		return len(doc.PublicKey) == 32
+	case SigningAlgHS256:
+		return len(doc.PublicKey) == 0
+	}
+	return false
+}
+
 func applyPutSigningKey(ctx context.Context, tx store.StateTx, cmd *pb.Command, put *pb.PutEntity) (json.RawMessage, error) {
 	var doc SigningKeyDocument
 	if err := json.Unmarshal(put.GetDocumentJson(), &doc); err != nil {
@@ -292,10 +308,16 @@ func applyPutSigningKey(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 	switch {
 	case put.GetId() == "":
 		return nil, invalid("signing key without ID")
-	case doc.Alg != "EdDSA" || len(doc.PublicKey) != 32:
-		return nil, invalid("signing key must be an Ed25519 public key")
+	case !validSigningKey(doc):
+		return nil, invalid("signing key must be an Ed25519 public key or an HS256 key without one")
 	case !secrets.IsEncrypted(doc.PrivateKeyEnc):
 		return nil, invalid("signing key private part must be encrypted")
+	}
+	if doc.Alg == SigningAlgHS256 {
+		if err := requireCommandLevel(ctx, tx, "HS256 signing keys", SymmetricTokenCommandLevel); err != nil {
+			return nil, err
+		}
+		doc.PublicKey = []byte{} // the column is NOT NULL
 	}
 	err := tx.PutSigningKey(ctx, store.SigningKey{
 		KID: put.GetId(), Alg: doc.Alg, PublicKey: doc.PublicKey, PrivateKeyEnc: doc.PrivateKeyEnc,

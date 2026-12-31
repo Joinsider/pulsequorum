@@ -6,7 +6,6 @@ package auth
 import (
 	"context"
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,8 +113,9 @@ type Local struct {
 }
 
 type signingKey struct {
+	alg     string
 	pub     ed25519.PublicKey
-	priv    ed25519.PrivateKey
+	priv    []byte // Ed25519 private key or HMAC key, see TokenKey.Secret
 	created time.Time
 	retired time.Time // zero = active
 }
@@ -183,7 +183,7 @@ func (l *Local) ReloadKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cached := l.cachedActiveKeys()
+	cached := l.cachedSecrets()
 	now := l.opts.Now()
 	keys := make(map[string]signingKey, len(stored))
 	for _, k := range stored {
@@ -201,26 +201,36 @@ func (l *Local) ReloadKeys(ctx context.Context) error {
 	return nil
 }
 
-func (l *Local) cachedActiveKeys() map[string]ed25519.PrivateKey {
+func (k signingKey) tokenKey() TokenKey {
+	return TokenKey{Alg: k.alg, Secret: k.priv, Public: k.pub}
+}
+
+// cachedSecrets returns the decrypted key material already held, so a reload
+// does not decrypt it again.
+func (l *Local) cachedSecrets() map[string][]byte {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	cached := make(map[string]ed25519.PrivateKey, len(l.keys))
+	cached := make(map[string][]byte, len(l.keys))
 	for id, k := range l.keys {
-		if k.retired.IsZero() && k.priv != nil {
+		if k.priv != nil {
 			cached[id] = k.priv
 		}
 	}
 	return cached
 }
 
-func (l *Local) loadSigningKey(ctx context.Context, k store.SigningKey, now time.Time, cached map[string]ed25519.PrivateKey) (signingKey, bool, error) {
-	sk := signingKey{pub: ed25519.PublicKey(k.PublicKey), created: time.UnixMilli(k.CreatedMs)}
+func (l *Local) loadSigningKey(ctx context.Context, k store.SigningKey, now time.Time, cached map[string][]byte) (signingKey, bool, error) {
+	sk := signingKey{alg: k.Alg, pub: ed25519.PublicKey(k.PublicKey), created: time.UnixMilli(k.CreatedMs)}
 	if k.RetiredMs != 0 {
 		sk.retired = time.UnixMilli(k.RetiredMs)
 		if now.Sub(sk.retired) > keyOverlap {
 			return signingKey{}, false, nil
 		}
-		return sk, true, nil
+		// A retired EdDSA key verifies with its public key. An HMAC key
+		// needs the secret for that.
+		if k.Alg != algHS256 {
+			return sk, true, nil
+		}
 	}
 	if prev, ok := cached[k.KID]; ok {
 		sk.priv = prev
@@ -230,10 +240,10 @@ func (l *Local) loadSigningKey(ctx context.Context, k store.SigningKey, now time
 	if err != nil {
 		return signingKey{}, false, fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
 	}
-	if len(priv) != ed25519.PrivateKeySize {
-		return signingKey{}, false, fmt.Errorf("signing key %s: wrong private key size", k.KID)
+	sk.priv = priv
+	if !sk.tokenKey().canSign() {
+		return signingKey{}, false, fmt.Errorf("signing key %s: wrong private key size or unknown algorithm %q", k.KID, k.Alg)
 	}
-	sk.priv = ed25519.PrivateKey(priv)
 	return sk, true, nil
 }
 
@@ -269,7 +279,7 @@ func (l *Local) reloadIfStale(ctx context.Context) error {
 // lookup is the KeyLookup for verification. An unknown key ID triggers a
 // rate-limited reload (a new key from another voter, FA-AUTH-02).
 func (l *Local) lookup(ctx context.Context) KeyLookup {
-	return func(kid string) (ed25519.PublicKey, bool) {
+	return func(kid string) (TokenKey, bool) {
 		l.mu.RLock()
 		k, ok := l.keys[kid]
 		stale := l.opts.Now().Sub(l.lastReload) > reloadMinInterval
@@ -277,16 +287,16 @@ func (l *Local) lookup(ctx context.Context) KeyLookup {
 		if !ok && stale {
 			if err := l.ReloadKeys(ctx); err != nil {
 				l.opts.Logger.Warn("reloading signing keys failed", "err", err)
-				return nil, false
+				return TokenKey{}, false
 			}
 			l.mu.RLock()
 			k, ok = l.keys[kid]
 			l.mu.RUnlock()
 		}
 		if !ok || (!k.retired.IsZero() && l.opts.Now().Sub(k.retired) > keyOverlap) {
-			return nil, false
+			return TokenKey{}, false
 		}
-		return k.pub, true
+		return k.tokenKey(), true
 	}
 }
 
@@ -296,20 +306,18 @@ func (l *Local) EnsureSigningKey(ctx context.Context) error {
 	if err := l.ReloadKeys(ctx); err != nil {
 		return err
 	}
+	level, err := l.opts.State.CommandLevel(ctx)
+	if err != nil {
+		return err
+	}
+	alg := signingAlg(level)
 	now := l.opts.Now()
-	if _, k, ok := l.active(); ok && now.Sub(k.created) < KeyRotation {
+	// A change of the algorithm rotates at once (ADR 0050).
+	if _, k, ok := l.active(); ok && k.alg == alg && now.Sub(k.created) < KeyRotation {
 		return nil
 	}
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return fmt.Errorf("generate signing key: %w", err)
-	}
 	kid := uuid.NewString()
-	enc, err := l.opts.Keyring.Encrypt(priv, privateKeyAAD(kid))
-	if err != nil {
-		return fmt.Errorf("encrypt signing key: %w", err)
-	}
-	cmd, err := cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc})
+	cmd, err := newSigningKeyCommand(l.opts.Keyring, kid, alg)
 	if err != nil {
 		return err
 	}
@@ -338,20 +346,33 @@ func (l *Local) EnsureSigningKey(ctx context.Context) error {
 	return l.ReloadKeys(ctx)
 }
 
+// signingAlg is the algorithm of new signing keys at a stored command level.
+func signingAlg(level uint32) string {
+	if cluster.EffectiveCommandLevel(level) >= cluster.SymmetricTokenCommandLevel {
+		return algHS256
+	}
+	return algEdDSA
+}
+
+// newSigningKeyCommand builds the command that stores a fresh signing key.
+func newSigningKeyCommand(keyring Keyring, kid, alg string) (*pb.Command, error) {
+	key, err := newTokenKey(alg)
+	if err != nil {
+		return nil, fmt.Errorf("generate signing key: %w", err)
+	}
+	enc, err := keyring.Encrypt(key.Secret, privateKeyAAD(kid))
+	if err != nil {
+		return nil, fmt.Errorf("encrypt signing key: %w", err)
+	}
+	return cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: key.Alg, PublicKey: key.Public, PrivateKeyEnc: enc})
+}
+
 // RotateSigningKeysCommands builds the Raft commands that create a fresh
 // active signing key and retire every existing active or overlap-window key
 // with no verification overlap (RetiredMs = 1).
-func RotateSigningKeysCommands(keyring Keyring, stored []store.SigningKey, now time.Time) (kid string, cmds []*pb.Command, err error) {
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		return "", nil, fmt.Errorf("generate signing key: %w", err)
-	}
+func RotateSigningKeysCommands(keyring Keyring, stored []store.SigningKey, level uint32, now time.Time) (kid string, cmds []*pb.Command, err error) {
 	kid = uuid.NewString()
-	enc, err := keyring.Encrypt(priv, privateKeyAAD(kid))
-	if err != nil {
-		return "", nil, fmt.Errorf("encrypt signing key: %w", err)
-	}
-	createCmd, err := cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc})
+	createCmd, err := newSigningKeyCommand(keyring, kid, signingAlg(level))
 	if err != nil {
 		return "", nil, err
 	}
@@ -383,7 +404,11 @@ func (l *Local) RotateSigningKeysImmediately(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	kid, cmds, err := RotateSigningKeysCommands(l.opts.Keyring, stored, l.opts.Now())
+	level, err := l.opts.State.CommandLevel(ctx)
+	if err != nil {
+		return err
+	}
+	kid, cmds, err := RotateSigningKeysCommands(l.opts.Keyring, stored, level, l.opts.Now())
 	if err != nil {
 		return err
 	}
@@ -691,7 +716,7 @@ func (l *Local) issue(ctx context.Context, u store.User, familyID string) (strin
 	if familyID != "" {
 		jti = familyID + ":" + jti
 	}
-	token, err := SignAccessToken(kid, key.priv, Claims{
+	token, err := SignAccessToken(kid, key.tokenKey(), Claims{
 		Issuer: Issuer, Audience: Audience, Subject: u.ID, TenantID: u.TenantID, Roles: []string{u.Role},
 		IssuedAt: now.Unix(), NotBefore: now.Unix(), ExpiresAt: exp.Unix(), ID: jti,
 	})

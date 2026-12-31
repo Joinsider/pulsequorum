@@ -32,8 +32,13 @@ import (
 // (ADR 0038), version 13 the CA rotation and the record of issued certificates
 // (ADR 0039), version 14 push monitors (ADR 0045), version 15 cluster CAs with
 // ML-DSA-65 (ADR 0048), version 16 public status pages (ADR 0046), version 17
-// security audit hardening (ADR 0049).
-const CommandVersion = 17
+// security audit hardening (ADR 0049), version 18 HMAC access token keys
+// (ADR 0050).
+const CommandVersion = 18
+
+// SymmetricTokenCommandLevel is the command level from which the cluster
+// stores HS256 access token keys (ADR 0050). Older voters reject them.
+const SymmetricTokenCommandLevel = 18
 
 // HardeningCommandLevel is the command level of the ADR 0049 security audit
 // hardening rules (FSM caps, revision/org/CA checks, leaf fingerprints,

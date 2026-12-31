@@ -5,7 +5,6 @@ package auth
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/base64"
 	"errors"
 	"log/slog"
@@ -168,8 +167,8 @@ func bearerRequest(auth string) *http.Request {
 
 // mint signs an access token with a known key, bypassing the local issuer, so
 // tests can check key lifetimes independently of the token TTL.
-func mint(kid string, priv ed25519.PrivateKey, sub string, now time.Time) string {
-	tok, err := SignAccessToken(kid, priv, Claims{
+func mint(kid string, key TokenKey, sub string, now time.Time) string {
+	tok, err := SignAccessToken(kid, key, Claims{
 		Issuer: Issuer, Audience: Audience, Subject: sub, TenantID: cluster.DefaultTenantID,
 		Roles: []string{string(RoleTenantViewer)}, IssuedAt: now.Unix(), NotBefore: now.Unix(),
 		ExpiresAt: now.Add(AccessTTL).Unix(), ID: uuid.NewString(),
@@ -272,11 +271,11 @@ func TestSigningKeyRotation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			f.now = retired.Add(tt.after)
-			kid, priv := newKID, newKey.priv
+			kid, key := newKID, newKey.tokenKey()
 			if tt.useOld {
-				kid, priv = oldKID, oldKey.priv
+				kid, key = oldKID, oldKey.tokenKey()
 			}
-			_, err := f.local.Authenticate(bearerRequest("Bearer " + mint(kid, priv, u.ID, f.now)))
+			_, err := f.local.Authenticate(bearerRequest("Bearer " + mint(kid, key, u.ID, f.now)))
 			if (err == nil) != tt.wantOK {
 				t.Errorf("Authenticate = %v, want success %v", err, tt.wantOK)
 			}

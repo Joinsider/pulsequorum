@@ -487,7 +487,11 @@ func runRotateJWTKeys(ctx context.Context, cfg config.Config, args []string, env
 		_, err = fmt.Fprintln(env.Stdout, "\npreview: rerun with --yes to create a new signing key and invalidate all existing keys immediately.")
 		return err
 	}
-	kid, cmds, err := auth.RotateSigningKeysCommands(keyring, stored, now)
+	level, err := k.src.state.CommandLevel(ctx)
+	if err != nil {
+		return err
+	}
+	kid, cmds, err := auth.RotateSigningKeysCommands(keyring, stored, level, now)
 	if err != nil {
 		return err
 	}
