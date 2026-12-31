@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -212,6 +213,68 @@ func TestBlockedAnswers(t *testing.T) {
 	if res := check(t, sys, guarded, cname); res.Status != checker.StatusUp || res.Details["resolver"] != "public" {
 		t.Errorf("CNAME through the second public resolver: %+v", res)
 	}
+}
+
+// TestFailoverBudget checks that earlier hung resolvers share the check timeout
+// proportionally so a later healthy fallback is still reached in time.
+func TestFailoverBudget(t *testing.T) {
+	server := startServer(t)
+	hung1 := listenHung(t)
+	hung2 := listenHung(t)
+	c := &Checker{publicDialer: &checker.Dialer{}}
+	env := &checker.Env{
+		Dialer: &checker.Dialer{Policy: checker.BlockPrivate{}},
+		DNSPublicResolvers: []checker.DNSResolver{
+			{Transport: checker.DNSOverTCP, Address: hung1},
+			{Transport: checker.DNSOverTCP, Address: hung2},
+			{Transport: checker.DNSOverUDP, Address: server},
+		},
+	}
+	raw, err := json.Marshal(map[string]any{"hostname": "txt.test", "recordType": "TXT"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 900*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res := c.Check(ctx, env, raw)
+	if elapsed := time.Since(start); res.Status != checker.StatusUp || res.Details["resolver"] != "public" || elapsed >= 2*time.Second {
+		t.Fatalf("failover result = %+v after %v, want UP via public within budget", res, elapsed)
+	}
+}
+
+// listenHung accepts TCP connections and holds them open without replying.
+func listenHung(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var conns []net.Conn
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			conns = append(conns, conn)
+			mu.Unlock()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-done
+		mu.Lock()
+		for _, conn := range conns {
+			_ = conn.Close()
+		}
+		mu.Unlock()
+	})
+	return ln.Addr().String()
 }
 
 // listenDead returns a TCP address that refuses connections.

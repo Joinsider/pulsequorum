@@ -348,8 +348,16 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 		policy = checker.BlockPrivate{}
 	}
 	log.Info("SSRF protection", "enabled", policy != nil, "setting", cfg.SSRFProtection)
-	if policy != nil && len(cfg.DNSPublicResolvers) == 0 {
-		log.Warn("DNS_PUBLIC_RESOLVER is not set: DNS monitors for records other than A and AAAA need their own resolver, see docs/operations/ssrf.md")
+	if policy != nil {
+		if len(cfg.DNSPublicResolvers) == 0 {
+			log.Warn("DNS_PUBLIC_RESOLVER is off: DNS monitors for records other than A and AAAA need their own resolver, see docs/operations/ssrf.md")
+		} else {
+			resolvers := make([]string, len(cfg.DNSPublicResolvers))
+			for i, r := range cfg.DNSPublicResolvers {
+				resolvers[i] = r.String()
+			}
+			log.Info("DNS public resolvers", "resolvers", resolvers)
+		}
 	}
 	dialer := &checker.Dialer{Policy: policy}
 	selfTargets, err := selfcheck.ParseTargets(cfg.SelfCheckTargets)

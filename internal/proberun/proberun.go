@@ -149,6 +149,17 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// remote ProbeMonitor.ssrf_protection enables protection dynamically.
 	// ADR 0044: the local target policy narrows both.
 	policy := probe.NewPolicy(cfg.SSRFProtection == "on", isPrivate).WithTargets(cfg.ProbeAllowTargets)
+	if !isPrivate || cfg.SSRFProtection == "on" {
+		if len(cfg.DNSPublicResolvers) == 0 {
+			log.Warn("DNS_PUBLIC_RESOLVER is off: DNS monitors for records other than A and AAAA need their own resolver, see docs/operations/ssrf.md")
+		} else {
+			resolvers := make([]string, len(cfg.DNSPublicResolvers))
+			for i, r := range cfg.DNSPublicResolvers {
+				resolvers[i] = r.String()
+			}
+			log.Info("DNS public resolvers", "resolvers", resolvers)
+		}
+	}
 	checkEnv := &checker.Env{
 		Dialer:    &checker.Dialer{Policy: policy},
 		UserAgent: "Pulsequorum/" + version.Version,

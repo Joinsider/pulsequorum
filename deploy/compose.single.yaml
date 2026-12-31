@@ -26,7 +26,7 @@ services:
       LOG_FORMAT: json           # json | text
       # ICMP_MODE: auto          # auto | privileged | unprivileged | off (docs/operations/icmp.md)
       # SSRF_PROTECTION: auto    # auto | on | off; auto is off in local mode
-      # DNS_PUBLIC_RESOLVER: "9.9.9.9"  # with SSRF protection: for DNS checks other than A/AAAA (docs/operations/ssrf.md)
+      # DNS_PUBLIC_RESOLVER: "off"  # default with SSRF protection: Cloudflare & Google DoH, fallback 1.1.1.1/8.8.8.8 (docs/operations/ssrf.md)
       # RAW_COMPACTION: "true"   # compact heartbeats older than 48 h
       # RETENTION_RAW_DAYS: "30"       # minimum 3
       # RETENTION_HOURLY_DAYS: "365"   # minimum 1

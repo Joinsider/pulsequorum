@@ -211,7 +211,8 @@ type Config struct {
 	// multi-tenant (Zitadel) mode.
 	SSRFProtection string
 	// DNSPublicResolvers answer DNS checks for records other than A and AAAA
-	// while SSRF protection is on (DNS_PUBLIC_RESOLVER, ADR 0049).
+	// while SSRF protection is on (DNS_PUBLIC_RESOLVER, ADR 0049). Defaults to
+	// checker.DefaultPublicDNSResolver; set DNS_PUBLIC_RESOLVER=off to disable.
 	DNSPublicResolvers []checker.DNSResolver
 	AuthMode           AuthMode
 	// AuthModeAlias is set when AUTH_MODE=zitadel was given. The mode is then
@@ -466,7 +467,7 @@ func loadSecurity(get func(string, string) string, getenv func(string) string, c
 	default:
 		errs = append(errs, fmt.Errorf("SSRF_PROTECTION: must be auto, on or off, got %q", cfg.SSRFProtection))
 	}
-	resolvers, err := checker.ParsePublicDNSResolvers(get("DNS_PUBLIC_RESOLVER", ""))
+	resolvers, err := checker.ParsePublicDNSResolvers(get("DNS_PUBLIC_RESOLVER", checker.DefaultPublicDNSResolver))
 	if err != nil {
 		errs = append(errs, fmt.Errorf("DNS_PUBLIC_RESOLVER: %w", err))
 	}

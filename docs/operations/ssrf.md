@@ -88,7 +88,11 @@ A DNS check resolves the name via a resolver. With active protection:
 - If no resolver is specified, the system resolver is shown as `system`.
 - Other record types (TXT, MX, NS, CNAME, etc.) are never looked up through the system resolver, because their answers can describe the operator's network (ADR 0049). They need a public resolver: either the field "resolver" of the monitor or `DNS_PUBLIC_RESOLVER` on the node.
 
-`DNS_PUBLIC_RESOLVER` is a comma-separated list. The node tries the entries in order:
+`DNS_PUBLIC_RESOLVER` is a comma-separated list. By default, when unset or empty, it is:
+
+`https://cloudflare-dns.com/dns-query,https://dns.google/dns-query,1.1.1.1,8.8.8.8`
+
+The node tries the entries in order, sharing the monitor timeout across remaining servers so slow DoH endpoints do not starve the UDP/TCP fallbacks:
 
 | Example | Transport |
 |---|---|
@@ -97,9 +101,9 @@ A DNS check resolves the name via a resolver. With active protection:
 | `tls://dns.quad9.net` | DNS over TLS, port 853 |
 | `https://dns.quad9.net/dns-query` | DNS over HTTPS (RFC 8484) |
 
-Private addresses are refused at startup and when connecting. Set the variable on all voters **and** on all public probes. Without it, saving such a monitor without a resolver returns 422, and existing ones go **DOWN** with the message "SSRF protection is on: set a public resolver …".
+Private addresses are refused at startup and when connecting. Set `DNS_PUBLIC_RESOLVER=off` on voters **and** public probes if outbound queries to third-party public DNS providers are not allowed. With `off`, saving such a monitor without a resolver returns 422, and existing ones go **DOWN** with the message "SSRF protection is on: set a public resolver …".
 
-**Before updating to the version with command level 17:** if the protection is on and there are DNS monitors for other record types without a resolver, set `DNS_PUBLIC_RESOLVER` first. Otherwise these monitors report an outage after the update. Private probes with `SSRF_PROTECTION=off` keep using their local resolver.
+**Before updating to the version with command level 17:** when protection is on, existing DNS monitors for other record types without a resolver automatically use the built-in Cloudflare and Google DoH endpoints (with `1.1.1.1` and `8.8.8.8` as fallbacks). Ensure voters and public probes allow outbound HTTPS (443) or DNS (53) to those resolvers, override `DNS_PUBLIC_RESOLVER` with your preferred public resolvers, or set `DNS_PUBLIC_RESOLVER=off` to forbid third-party DNS egress. Private probes with `SSRF_PROTECTION=off` keep using their local resolver.
 
 ### DNS over TLS and DNS over HTTPS
 

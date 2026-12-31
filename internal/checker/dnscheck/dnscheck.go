@@ -199,11 +199,17 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	details := map[string]any{}
 	var resp *dns.Msg
 	for i, server := range use.servers {
+		if ctx.Err() != nil {
+			if err == nil {
+				err = ctx.Err()
+			}
+			break
+		}
 		details["resolver"] = server.Address
 		if use.label != "" {
 			details["resolver"] = use.label
 		}
-		resp, err = c.ask(ctx, use.dialer, server, msg, i < len(use.servers)-1, details)
+		resp, err = c.ask(ctx, use.dialer, server, msg, len(use.servers)-i, details)
 		if err == nil {
 			break
 		}
@@ -250,12 +256,18 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	return checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: checker.SanitizeMessage(summarize(answers)), Details: details}
 }
 
-// ask queries one server. more bounds the time, so that the next one still gets
-// a chance.
-func (c *Checker) ask(ctx context.Context, dialer *checker.Dialer, server checker.DNSResolver, msg *dns.Msg, more bool, details map[string]any) (*dns.Msg, error) {
-	if more {
+// ask queries one server. remaining bounds the time when further servers follow,
+// so earlier slow servers do not starve later fallbacks.
+func (c *Checker) ask(ctx context.Context, dialer *checker.Dialer, server checker.DNSResolver, msg *dns.Msg, remaining int, details map[string]any) (*dns.Msg, error) {
+	if remaining > 1 {
+		budget := failoverTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			if share := time.Until(deadline) / time.Duration(remaining); share > 0 && share < budget {
+				budget = share
+			}
+		}
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, failoverTimeout)
+		ctx, cancel = context.WithTimeout(ctx, budget)
 		defer cancel()
 	}
 	resp, err := c.exchange(ctx, dialer, server, msg)

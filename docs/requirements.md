@@ -681,7 +681,7 @@ Protobuf definitions in `proto/`:
 | `DEGRADED_AFTER` | `15s` | Duration without a known leader after which a voter enters degraded mode and sends unconfirmed alerts; `0` disables sending in degraded mode (FA-ALR-10, ADR 0024) |
 | `ICMP_MODE` | `auto` | `auto` \| `privileged` \| `unprivileged` \| `off` |
 | `SSRF_PROTECTION` | `auto` | `off` \| `on` \| `auto` (on in Zitadel mode) |
-| `DNS_PUBLIC_RESOLVER` | empty | Comma-separated public resolvers (IP, `udp://`, `tcp://`, `tls://`, `https://`) for DNS checks other than A/AAAA with active SSRF protection (ADR 0049) |
+| `DNS_PUBLIC_RESOLVER` | `https://cloudflare-dns.com/dns-query,https://dns.google/dns-query,1.1.1.1,8.8.8.8` | Comma-separated public resolvers (IP, `udp://`, `tcp://`, `tls://`, `https://`) for DNS checks other than A/AAAA with active SSRF protection, or `off` to disable (ADR 0049) |
 | `CORS_ORIGINS` | – | Additional allowed frontend origins; the `public_url` of all voters are automatically allowed (ADR 0036) |
 | `FRONTEND_NODES` | – | Only `pulsequorum frontend` and `pulsequorum-web`: comma-separated voter origins for `config.json` and CSP (mandatory, ADR 0036) |
 | `FRONTEND_LISTEN` | `:8080` | Only `pulsequorum frontend`: listen address |

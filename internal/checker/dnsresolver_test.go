@@ -45,12 +45,41 @@ func TestParsePublicDNSResolvers(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %+v %v", got, err)
 	}
-	if got, err := ParsePublicDNSResolvers(""); err != nil || got != nil {
-		t.Errorf("empty = %v %v", got, err)
+	gotDef, err := ParsePublicDNSResolvers(DefaultPublicDNSResolver)
+	wantDef := []DNSResolver{
+		{DNSOverHTTPS, "https://cloudflare-dns.com/dns-query"},
+		{DNSOverHTTPS, "https://dns.google/dns-query"},
+		{DNSOverUDP, "1.1.1.1:53"},
+		{DNSOverUDP, "8.8.8.8:53"},
 	}
-	for _, in := range []string{"127.0.0.11", "tls://10.0.0.1", "https://169.254.169.254/", "tcp://[::1]:53", "quic://9.9.9.9", "dns.quad9.net"} {
+	if err != nil || !slices.Equal(gotDef, wantDef) {
+		t.Errorf("default = %+v %v, want %+v", gotDef, err, wantDef)
+	}
+	for _, empty := range []string{"", "off", "OFF", " off "} {
+		if got, err := ParsePublicDNSResolvers(empty); err != nil || got != nil {
+			t.Errorf("%q = %v %v, want nil, nil", empty, got, err)
+		}
+	}
+	for _, in := range []string{"off,1.1.1.1", ",", " , ", "127.0.0.11", "tls://10.0.0.1", "https://169.254.169.254/", "tcp://[::1]:53", "quic://9.9.9.9", "dns.quad9.net"} {
 		if _, err := ParsePublicDNSResolvers(in); err == nil {
 			t.Errorf("%s was accepted", in)
+		}
+	}
+}
+
+func TestDNSResolverString(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		r    DNSResolver
+		want string
+	}{
+		{DNSResolver{DNSOverUDP, "1.1.1.1:53"}, "1.1.1.1:53"},
+		{DNSResolver{DNSOverTCP, "1.1.1.1:53"}, "tcp://1.1.1.1:53"},
+		{DNSResolver{DNSOverTLS, "dns.quad9.net:853"}, "tls://dns.quad9.net:853"},
+		{DNSResolver{DNSOverHTTPS, "https://dns.google/dns-query"}, "https://dns.google/dns-query"},
+	} {
+		if got := tt.r.String(); got != tt.want {
+			t.Errorf("%+v.String() = %q, want %q", tt.r, got, tt.want)
 		}
 	}
 }

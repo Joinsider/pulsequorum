@@ -13,6 +13,11 @@ import (
 	"strings"
 )
 
+// DefaultPublicDNSResolver is the default value of DNS_PUBLIC_RESOLVER
+// (ADR 0049): Cloudflare and Google DoH first, with 1.1.1.1 and 8.8.8.8 as
+// UDP/TCP fallbacks. Set DNS_PUBLIC_RESOLVER=off to disable.
+const DefaultPublicDNSResolver = "https://cloudflare-dns.com/dns-query,https://dns.google/dns-query,1.1.1.1,8.8.8.8"
+
 // Transports of DNS checks (ADR 0049).
 const (
 	DNSOverUDP   = "udp"
@@ -82,13 +87,31 @@ func (r DNSResolver) Host() string {
 	return host
 }
 
+// String formats the resolver in the DNS_PUBLIC_RESOLVER syntax.
+func (r DNSResolver) String() string {
+	switch r.Transport {
+	case DNSOverHTTPS:
+		return r.Address
+	case DNSOverTLS:
+		return "tls://" + r.Address
+	case DNSOverTCP:
+		return "tcp://" + r.Address
+	default:
+		return r.Address
+	}
+}
+
 // ParsePublicDNSResolvers reads DNS_PUBLIC_RESOLVER: a comma-separated list of
-// IP addresses or of udp://, tcp://, tls:// and https:// URLs. Addresses in
-// blocked ranges are refused, because the resolvers are used only while SSRF
-// protection is on.
+// IP addresses or of udp://, tcp://, tls:// and https:// URLs, or "off" to
+// disable public fallback resolvers. Addresses in blocked ranges are refused,
+// because the resolvers are used only while SSRF protection is on.
 func ParsePublicDNSResolvers(s string) ([]DNSResolver, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" || strings.EqualFold(trimmed, "off") {
+		return nil, nil
+	}
 	var out []DNSResolver
-	for part := range strings.SplitSeq(s, ",") {
+	for part := range strings.SplitSeq(trimmed, ",") {
 		if part = strings.TrimSpace(part); part == "" {
 			continue
 		}
@@ -115,6 +138,9 @@ func ParsePublicDNSResolvers(s string) ([]DNSResolver, error) {
 			return nil, fmt.Errorf("the resolver must be public: %w", err)
 		}
 		out = append(out, r)
+	}
+	if len(out) == 0 {
+		return nil, errors.New(`at least one resolver is required, or "off" to disable`)
 	}
 	return out, nil
 }

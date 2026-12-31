@@ -43,6 +43,49 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadDNSPublicResolver(t *testing.T) {
+	wantDefault := []string{
+		"https://cloudflare-dns.com/dns-query",
+		"https://dns.google/dns-query",
+		"1.1.1.1:53",
+		"8.8.8.8:53",
+	}
+	format := func(cfg Config) []string {
+		out := make([]string, len(cfg.DNSPublicResolvers))
+		for i, r := range cfg.DNSPublicResolvers {
+			out[i] = r.String()
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name string
+		val  string
+		set  bool
+		want []string
+	}{
+		{"unset", "", false, wantDefault},
+		{"empty", "", true, wantDefault},
+		{"whitespace", "   ", true, wantDefault},
+		{"off", "off", true, []string{}},
+		{"OFF", "OFF", true, []string{}},
+		{"custom", "9.9.9.10,tls://dns10.quad9.net", true, []string{"9.9.9.10:53", "tls://dns10.quad9.net:853"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := map[string]string{"NODE_NAME": "n1"}
+			if tt.set {
+				m["DNS_PUBLIC_RESOLVER"] = tt.val
+			}
+			cfg, err := Load(env(m))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := format(cfg); !slices.Equal(got, tt.want) {
+				t.Fatalf("DNSPublicResolvers = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // ADR 0031: AUDIT_RETENTION is a duration of at least 24 hours.
 func TestLoadAuditRetention(t *testing.T) {
 	cfg, err := Load(env(map[string]string{"NODE_NAME": "n1", "AUDIT_RETENTION": "720h"}))
@@ -117,6 +160,8 @@ func TestLoadInvalid(t *testing.T) {
 		{"hourly retention not a number", map[string]string{"RETENTION_HOURLY_DAYS": "1y"}, "RETENTION_HOURLY_DAYS"},
 		{"daily retention negative", map[string]string{"RETENTION_DAILY_DAYS": "-1"}, "RETENTION_DAILY_DAYS"},
 		{"private public resolver", map[string]string{"DNS_PUBLIC_RESOLVER": "9.9.9.9,10.0.0.53"}, "DNS_PUBLIC_RESOLVER"},
+		{"off mixed with resolver", map[string]string{"DNS_PUBLIC_RESOLVER": "off,1.1.1.1"}, "DNS_PUBLIC_RESOLVER"},
+		{"comma only public resolver", map[string]string{"DNS_PUBLIC_RESOLVER": ","}, "DNS_PUBLIC_RESOLVER"},
 		{"ssrf protection", map[string]string{"SSRF_PROTECTION": "maybe"}, "SSRF_PROTECTION"},
 		{"alert attempts not a number", map[string]string{"ALERT_MAX_ATTEMPTS": "many"}, "ALERT_MAX_ATTEMPTS"},
 		{"alert attempts zero", map[string]string{"ALERT_MAX_ATTEMPTS": "0"}, "ALERT_MAX_ATTEMPTS"},
