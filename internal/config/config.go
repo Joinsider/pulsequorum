@@ -24,6 +24,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
 	"github.com/joinsider/pulsequorum/internal/tenant"
+	"github.com/joinsider/pulsequorum/internal/webfront"
 )
 
 // Role is the role a node runs in.
@@ -98,8 +99,11 @@ type OIDCConfig struct {
 	ClientIDs []string
 	// RequireAZP rejects tokens without azp when true (OIDC_REQUIRE_AZP).
 	RequireAZP bool
-	// Algorithms are the accepted signature algorithms, each RS256, ES256 or EdDSA (OIDC_ALGORITHMS).
+	// Algorithms are the accepted signature algorithms, each RS256, ES256, EdDSA, ML-DSA-65 or ML-DSA-87 (OIDC_ALGORITHMS).
 	Algorithms []string
+	// Resource is the resource indicator the SPA requests (OIDC_RESOURCE,
+	// RFC 8707). If set, it equals Audience (ADR 0050).
+	Resource string
 	// MaxTokenTTL is the largest allowed exp minus iat (OIDC_MAX_TOKEN_TTL).
 	MaxTokenTTL time.Duration
 	// Scopes are requested from the identity provider (OIDC_SCOPES). They
@@ -953,6 +957,15 @@ func loadOIDCIdentity(get func(string, string) string, c *OIDCConfig) []error {
 		errs = append(errs, errors.New("OIDC_AUDIENCE: required with AUTH_MODE=oidc"))
 	}
 
+	c.Resource = get("OIDC_RESOURCE", "")
+	switch {
+	case c.Resource == "":
+	case !webfront.ValidResource(c.Resource):
+		errs = append(errs, fmt.Errorf("OIDC_RESOURCE: must be an absolute URI without fragment, got %q", c.Resource))
+	case c.Audience != c.Resource:
+		errs = append(errs, fmt.Errorf("OIDC_AUDIENCE: must equal OIDC_RESOURCE %q, got %q", c.Resource, c.Audience))
+	}
+
 	c.ClientIDs = splitList(get("OIDC_CLIENT_IDS", ""))
 	if len(c.ClientIDs) == 0 {
 		errs = append(errs, errors.New("OIDC_CLIENT_IDS: required with AUTH_MODE=oidc"))
@@ -975,7 +988,7 @@ func loadOIDCAlgorithmsAndScopes(get func(string, string) string, profile OIDCPr
 	}
 	for _, alg := range c.Algorithms {
 		if alg != "" && !isOIDCAlgorithm(alg) {
-			errs = append(errs, fmt.Errorf("OIDC_ALGORITHMS: must be RS256, ES256 or EdDSA, got %q", alg))
+			errs = append(errs, fmt.Errorf("OIDC_ALGORITHMS: must be RS256, ES256, EdDSA, ML-DSA-65 or ML-DSA-87, got %q", alg))
 		}
 	}
 
@@ -1166,7 +1179,7 @@ func checkList(key string, items []string) error {
 // isOIDCAlgorithm reports whether alg is a signature algorithm OIDC_ALGORITHMS accepts.
 func isOIDCAlgorithm(alg string) bool {
 	switch alg {
-	case "RS256", "ES256", "EdDSA":
+	case "RS256", "ES256", "EdDSA", "ML-DSA-65", "ML-DSA-87":
 		return true
 	}
 	return false

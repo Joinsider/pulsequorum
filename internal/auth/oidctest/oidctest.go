@@ -4,7 +4,7 @@
 // Package oidctest provides a fake OpenID Connect identity provider for tests.
 //
 // A Server serves OIDC discovery and a JWKS endpoint over TLS and signs
-// arbitrary claims with RSA, ECDSA P-256 and Ed25519 keys. Tests can rotate
+// arbitrary claims with RSA, ECDSA P-256, Ed25519 and ML-DSA keys (RFC 9964). Tests can rotate
 // keys, inject failures, delay responses and count requests, so the token
 // verifier can be exercised without a real IdP. The package depends on the
 // standard library only.
@@ -16,6 +16,7 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/hmac"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -41,7 +42,7 @@ const (
 )
 
 // supportedAlgs is advertised in the discovery document.
-var supportedAlgs = []string{"RS256", "ES256", "EdDSA"}
+var supportedAlgs = []string{"RS256", "ES256", "EdDSA", "ML-DSA-65", "ML-DSA-87"}
 
 // key is one signing key. priv is a *rsa.PrivateKey, *ecdsa.PrivateKey or
 // ed25519.PrivateKey; pub is the matching public key. The fields alg, kid,
@@ -170,9 +171,9 @@ func (s *Server) JWKSRequests() int {
 }
 
 // AddKey generates a new signing key and publishes it. The algorithm is RS256
-// (RSA with 2048 bits), ES256 (NIST P-256) or EdDSA (Ed25519). The new key
-// becomes the active signing key. AddKey returns the key ID. It panics on an
-// unsupported algorithm.
+// (RSA with 2048 bits), ES256 (NIST P-256), EdDSA (Ed25519), ML-DSA-44,
+// ML-DSA-65 or ML-DSA-87. The new key becomes the active signing key. AddKey
+// returns the key ID. It panics on an unsupported algorithm.
 func (s *Server) AddKey(alg string) string {
 	return s.register(newKey(alg, defaultRSABits))
 }
@@ -389,6 +390,10 @@ func newKey(alg string, rsaBits int) *key {
 		pub, priv, err := ed25519.GenerateKey(rand.Reader)
 		must(err)
 		k.priv, k.pub = priv, pub
+	case "ML-DSA-44", "ML-DSA-65", "ML-DSA-87":
+		priv, err := mldsa.GenerateKey(mldsaParams(alg))
+		must(err)
+		k.priv, k.pub = priv, priv.PublicKey()
 	default:
 		panic(fmt.Sprintf("oidctest: unsupported algorithm %q", alg))
 	}
@@ -396,13 +401,31 @@ func newKey(alg string, rsaBits int) *key {
 	return k
 }
 
-// publicJWK returns the public JWK of k (RFC 7517, RFC 7518, RFC 8037).
+// mldsaParams returns the ML-DSA parameter set of alg.
+func mldsaParams(alg string) mldsa.Parameters {
+	switch alg {
+	case "ML-DSA-44":
+		return mldsa.MLDSA44()
+	case "ML-DSA-65":
+		return mldsa.MLDSA65()
+	case "ML-DSA-87":
+		return mldsa.MLDSA87()
+	}
+	panic(fmt.Sprintf("oidctest: %q is not an ML-DSA algorithm", alg))
+}
+
+// publicJWK returns the public JWK of k (RFC 7517, RFC 7518, RFC 8037, RFC 9964).
 func publicJWK(k *key, withAlg bool) map[string]any {
 	j := map[string]any{"kid": k.kid, "use": "sig"}
 	if withAlg {
 		j["alg"] = k.alg
 	}
 	switch pub := k.pub.(type) {
+	case *mldsa.PublicKey:
+		// RFC 9964: "alg" is REQUIRED for AKP keys and identifies the parameter set.
+		j["alg"] = k.alg
+		j["kty"] = "AKP"
+		j["pub"] = b64(pub.Bytes())
 	case *rsa.PublicKey:
 		j["kty"] = "RSA"
 		j["n"] = b64(pub.N.Bytes())
@@ -441,6 +464,11 @@ func signInput(k *key, input []byte) []byte {
 		return sig
 	case ed25519.PrivateKey:
 		return ed25519.Sign(priv, input)
+	case *mldsa.PrivateKey:
+		// RFC 9964: empty context string and no pre-hashing.
+		sig, err := priv.Sign(nil, input, nil)
+		must(err)
+		return sig
 	}
 	panic("oidctest: unknown key type")
 }

@@ -27,6 +27,7 @@ Environment:
   OIDC_CLIENT_ID     oidc only, required: client ID of the SPA
   OIDC_SCOPES        oidc only, optional: comma or space separated, must contain openid
                      (default: openid profile offline_access)
+  OIDC_RESOURCE      oidc only, optional: resource indicator the SPA requests (RFC 8707)
   FRONTEND_LISTEN    listen address (default :8080)
   FRONTEND_TLS_CERT  TLS certificate file, set together with FRONTEND_TLS_KEY
   FRONTEND_TLS_KEY   TLS private key file

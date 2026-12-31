@@ -719,6 +719,10 @@ func TestOIDCAlgorithms(t *testing.T) {
 		{"duplicate", "ES256,ES256", nil, "OIDC_ALGORITHMS"},
 		{"empty entry", "RS256,,ES256", nil, "OIDC_ALGORITHMS"},
 		{"trailing comma", "RS256,", nil, "OIDC_ALGORITHMS"},
+		{"ML-DSA-65 and ML-DSA-87", "ML-DSA-65,ML-DSA-87", []string{"ML-DSA-65", "ML-DSA-87"}, ""},
+		{"ML-DSA-65 next to RS256", "RS256,ML-DSA-65", []string{"RS256", "ML-DSA-65"}, ""},
+		{"ML-DSA-44 is not offered", "ML-DSA-44", nil, "OIDC_ALGORITHMS"},
+		{"ML-DSA-44 next to ML-DSA-65", "ML-DSA-44,ML-DSA-65", nil, "OIDC_ALGORITHMS"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

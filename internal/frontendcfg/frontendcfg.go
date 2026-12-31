@@ -98,7 +98,7 @@ func loadAuth(get func(key, def string) string) (webfront.AuthConfig, []error) {
 	var errs []error
 	switch mode := strings.TrimSpace(get("AUTH_MODE", authLocal)); mode {
 	case authLocal:
-		for _, key := range []string{"OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_SCOPES"} {
+		for _, key := range []string{"OIDC_ISSUER", "OIDC_CLIENT_ID", "OIDC_SCOPES", "OIDC_RESOURCE"} {
 			if strings.TrimSpace(get(key, "")) != "" {
 				errs = append(errs, fmt.Errorf("%s: must be empty when AUTH_MODE is %s", key, authLocal))
 			}
@@ -132,6 +132,11 @@ func loadAuth(get func(key, def string) string) (webfront.AuthConfig, []error) {
 			errs = append(errs, fmt.Errorf("OIDC_SCOPES: must contain openid, got %q", scopes))
 		}
 		auth.Scopes = scopes
+
+		auth.Resource = strings.TrimSpace(get("OIDC_RESOURCE", ""))
+		if auth.Resource != "" && !webfront.ValidResource(auth.Resource) {
+			errs = append(errs, fmt.Errorf("OIDC_RESOURCE: must be an absolute URI without fragment, got %q", auth.Resource))
+		}
 		return auth, errs
 	default:
 		return webfront.AuthConfig{}, []error{fmt.Errorf("AUTH_MODE: must be %s or %s, got %q", authLocal, authOIDC, mode)}

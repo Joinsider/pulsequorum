@@ -43,5 +43,8 @@ export function toOpenIdConfiguration(auth: AuthConfig, origin: string): OpenIdC
     secureRoutes: [],
     historyCleanupOff: false,
     logLevel: LogLevel.Warn,
+    // RFC 8707 resource indicator (ADR 0050). Only set when configured; the
+    // library merges these params with the per-call customParams (prompt=none).
+    ...(auth.resource ? { customParamsAuthRequest: { resource: auth.resource } } : {}),
   };
 }
