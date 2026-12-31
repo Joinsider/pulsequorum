@@ -38,7 +38,7 @@ These points apply to every provider:
 - **Lifetime of the access token:** **15 min** is recommended. A token whose lifetime (`exp` minus `iat`) exceeds `OIDC_MAX_TOKEN_TTL` (default 1 h) is rejected. If a role revocation takes effect at the IdP, it takes effect only when the token expires.
 - **CORS:** The token endpoint of the IdP must allow the origin of the SPA (`https://<host>`).
 - **Discovery:** The value `issuer` in the document `/.well-known/openid-configuration` must match `OIDC_ISSUER` exactly. The signing keys are loaded via the `jwks_uri` named there.
-- **Signing algorithm:** The default is `RS256`. Via `OIDC_ALGORITHMS`, `ES256` and `EdDSA` are also possible. The algorithm must match the key in the JWKS.
+- **Signing algorithm:** The default is `RS256`. Via `OIDC_ALGORITHMS`, `ES256`, `EdDSA`, `ML-DSA-65` and `ML-DSA-87` are also possible (ADR 0050). The algorithm must match the key in the JWKS. ML-DSA-44 is not accepted. The ID token must stay classical, because the SPA cannot verify ML-DSA signatures. Only the access token may use ML-DSA, see [oidc-pocketid-mldsa.md](oidc-pocketid-mldsa.md) for the setup with Pocket ID.
 
 ## 3. Variables
 
@@ -49,10 +49,11 @@ All variables are read at startup. Invalid or contradictory values abort the sta
 | `AUTH_MODE` | `local` | `local` or `oidc`. `zitadel` is an alias for `oidc` with `OIDC_PROFILE=zitadel`. |
 | `OIDC_PROFILE` | `generic` | `generic` or `zitadel`. With `AUTH_MODE=zitadel`, only `zitadel` is allowed. |
 | `OIDC_ISSUER` | – (required) | Issuer URL. Must match the claim `iss` **exactly**, including a trailing `/`. Only `https`; `http` only with `OIDC_INSECURE_HTTP=true`. No query and no fragment. |
-| `OIDC_AUDIENCE` | – (required) | Value that must be contained in the claim `aud`. For Zitadel, the project ID. |
+| `OIDC_AUDIENCE` | – (required) | Value that must be contained in the claim `aud`. For Zitadel, the project ID. With `OIDC_RESOURCE` set, it must be equal to `OIDC_RESOURCE`. |
+| `OIDC_RESOURCE` | empty | Optional resource indicator (RFC 8707). The SPA sends it as `resource` with the sign-in request, so that the provider issues an access token for this API. Absolute URI without fragment, for example `https://monitor.example.com/api`. The voters require `OIDC_AUDIENCE` to be the same value. Also read by `pulsequorum frontend` and the nginx image, see [frontend.md](frontend.md#41-environment-variables). Only with `oidc`; forbidden with `local`. |
 | `OIDC_CLIENT_IDS` | – (required) | Comma-separated list of the allowed client identifiers (`azp` or `client_id`). The first entry is the client ID of the SPA. Empty and duplicate entries are errors. |
 | `OIDC_REQUIRE_AZP` | `true` | `true`: The token needs the claim `azp` or `client_id`. `false`: Tokens without either claim are accepted. If one of the claims is present, its value must still be in `OIDC_CLIENT_IDS`. |
-| `OIDC_ALGORITHMS` | `RS256` | Permitted signing algorithms, comma-separated from `RS256`, `ES256` and `EdDSA`. |
+| `OIDC_ALGORITHMS` | `RS256` | Permitted signing algorithms, comma-separated from `RS256`, `ES256`, `EdDSA`, `ML-DSA-65` and `ML-DSA-87`. |
 | `OIDC_MAX_TOKEN_TTL` | `1h` | Maximum lifetime of an access token (`exp` minus `iat`). Greater than `0`, at most `12h`. |
 | `OIDC_SCOPES` | depends on the profile, see below | Requested scopes, separated by comma or space. Must contain `openid`. |
 | `OIDC_INSECURE_HTTP` | `false` | Allows an `http` issuer. Only for development; startup logs a warning. |
@@ -255,6 +256,7 @@ OIDC_ROLE_MAP=pulsequorum_admins=tenant-admin,pulsequorum_editors=tenant-editor,
    - Note the client ID. It goes into `OIDC_AUDIENCE` and `OIDC_CLIENT_IDS`.
 3. **Do not set `INTERNAL_APP_URL`**, or set it to an address that both the voters and the browser can reach. PocketID writes this value into the discovery data, into `jwks_uri` and `token_endpoint`. If it points to an address that is only internal, the browser cannot reach the token endpoint, and the voters fail when retrieving the keys.
 4. **Check reachability:** The voters must reach `jwks_uri` and `userinfo_endpoint` from the discovery. The `userinfo_endpoint` is needed for `OIDC_ROLES_SOURCE=userinfo`. The browser needs the `token_endpoint`.
+5. **Optional: ML-DSA access tokens.** Pocket ID 3.6.0 or newer can sign the access token with ML-DSA-65 for one API only. The step-by-step guide is [oidc-pocketid-mldsa.md](oidc-pocketid-mldsa.md). It is based on the source code and not yet checked against a running instance.
 
 ### Further notes on PocketID
 
@@ -467,7 +469,10 @@ For the manual end-to-end check against local instances, there are environments 
 ## Related documents
 
 - [compose.md](compose.md): basic configuration and environment variables
+- [frontend.md](frontend.md): external frontend (`pulsequorum frontend`, nginx image)
+- [oidc-pocketid-mldsa.md](oidc-pocketid-mldsa.md): tutorial, ML-DSA-65 access tokens in Pocket ID
 - [recovery.md](recovery.md): emergency access and recovery CLI
 - [cluster.md](cluster.md): adding and removing voters
 - ADR 0027: decision and rationale
 - ADR 0028: roles from `/userinfo` and `client_id` as a replacement for `azp`
+- ADR 0050: quantum-safe access tokens (ML-DSA with OIDC, HS256 in local mode)

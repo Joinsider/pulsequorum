@@ -143,13 +143,14 @@ These variables apply to `pulsequorum frontend`, `pulsequorum frontend headers` 
 | `AUTH_MODE` | `local` | `local` or `oidc`. `zitadel` is not available here. |
 | `OIDC_ISSUER` | – | Only with `oidc`, required. Absolute `http(s)` URL with a host. Must match the claim `iss` exactly. |
 | `OIDC_CLIENT_ID` | – | Only with `oidc`, required. Client ID of the SPA. Must be in `OIDC_CLIENT_IDS` of every voter (section 6). |
-| `OIDC_SCOPES` | `openid profile offline_access` | Only with `oidc`. Comma or space as separator. Must contain `openid`. `offline_access` is required for the refresh. |
+| `OIDC_SCOPES` | `openid profile offline_access` | Only with `oidc`. Comma or space as separator. Must contain `openid`. `offline_access` is required for the refresh. For an ML-DSA access token, add the scope of the API (for example `access` in Pocket ID, see [oidc-pocketid-mldsa.md](oidc-pocketid-mldsa.md)). |
+| `OIDC_RESOURCE` | empty | Only with `oidc`, optional. Resource indicator (RFC 8707) sent as `resource` with the sign-in request. Absolute URI without fragment, otherwise startup fails. Same value as `OIDC_AUDIENCE` on the voters; see [oidc.md](oidc.md#3-variables). |
 | `FRONTEND_LISTEN` | `:8080` | Listen address of the frontend host. |
 | `FRONTEND_TLS_CERT` | empty | Certificate file. Only together with `FRONTEND_TLS_KEY`. |
 | `FRONTEND_TLS_KEY` | empty | Key file. Only together with `FRONTEND_TLS_CERT`. |
 | `FRONTEND_HSTS` | `auto` | `auto` (only with TLS), `on` or `off`. HSTS sets `max-age=31536000`. |
 
-With `AUTH_MODE=local`, `OIDC_ISSUER`, `OIDC_CLIENT_ID` and `OIDC_SCOPES` are forbidden if they are set. The message then reads, for example, `OIDC_ISSUER: must be empty when AUTH_MODE is local`.
+With `AUTH_MODE=local`, `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_SCOPES` and `OIDC_RESOURCE` are forbidden if they are set. The message then reads, for example, `OIDC_ISSUER: must be empty when AUTH_MODE is local`.
 
 The nginx image receives the values via the same variables. The helper `pulsequorum-webconfig` terminates with code 1 on an invalid configuration; the container then does not start.
 
@@ -218,6 +219,7 @@ An access token is bound to issuer and audience. All voters with the same OIDC c
 - **Issuer in the CSP.** The `connect-src` policy automatically receives the origin of `OIDC_ISSUER` (`webfront.SPACSP`). Manual maintenance is not required.
 - **Client ID on the voters.** The `OIDC_CLIENT_ID` of the frontend must appear in `OIDC_CLIENT_IDS` on every voter; otherwise the voter rejects the token (see [oidc.md](oidc.md)).
 - **Scopes.** `offline_access` is required for the refresh. Without this scope, the session expires when the access token expires.
+- **Resource indicator.** `OIDC_RESOURCE` is optional. Set it only if the provider issues the access token for a specific API (for example ML-DSA in Pocket ID). The same value must be `OIDC_AUDIENCE` on every voter. Tutorial: [oidc-pocketid-mldsa.md](oidc-pocketid-mldsa.md).
 
 ## 7. Security
 
