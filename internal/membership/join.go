@@ -46,6 +46,9 @@ type JoinOptions struct {
 	Log               *slog.Logger
 	// Clock is the wall clock of the joining node; nil means time.Now (ADR 0020).
 	Clock func() time.Time
+	// ExpectPrivate, when non-nil, requires the issued probe certificate to
+	// match the local PROBE_MODE tenant binding before installation (ADR 0049).
+	ExpectPrivate *bool
 }
 
 // Joined is the result of a successful join.
@@ -212,6 +215,10 @@ func install(opts JoinOptions, wantRole pki.Role, key crypto.Signer, resp *pb.Jo
 	}
 	if id.NodeID != opts.NodeID || id.Role != wantRole {
 		return fmt.Errorf("join: certificate is for %s/%s, not this %s", id.Role, id.NodeID, wantRole)
+	}
+	if opts.ExpectPrivate != nil && (id.TenantID != "") != *opts.ExpectPrivate {
+		return fmt.Errorf("%w: certificate tenant binding (private=%t) does not match local PROBE_MODE (private=%t)",
+			ErrJoinRejected, id.TenantID != "", *opts.ExpectPrivate)
 	}
 	// Install also checks that the certificate belongs to this node's key.
 	return opts.Cert.Install(key, clusterpki.Issued{

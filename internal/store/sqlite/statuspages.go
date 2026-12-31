@@ -72,6 +72,26 @@ func (t *stateTx) GetStatusPageBySlug(ctx context.Context, slug string) (store.S
 	return getStatusPageBySlug(ctx, t.q, slug)
 }
 
+// ListStatusPages returns the tenant's pages ordered by title and ID within the transaction.
+func (t *stateTx) ListStatusPages(ctx context.Context, tenantID string) ([]store.StatusPage, error) {
+	rows, err := t.q.ListStatusPages(ctx, tenantID)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	out := make([]store.StatusPage, 0, len(rows))
+	for _, r := range rows {
+		p, err := statusPageFromRow(r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	slices.SortFunc(out, func(a, b store.StatusPage) int {
+		return cmp.Or(cmp.Compare(a.Title, b.Title), cmp.Compare(a.ID, b.ID))
+	})
+	return out, nil
+}
+
 // PutStatusPage creates the page (expectedRevision 0) or replaces its document
 // at expectedRevision. The published flag is never written here.
 func (t *stateTx) PutStatusPage(ctx context.Context, p store.StatusPage, expectedRevision uint64) error {
@@ -148,6 +168,39 @@ func (t *stateTx) DeleteStatusPage(ctx context.Context, tenantID, id string) err
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+func (t *stateTx) GetStatusPageSlugTombstone(ctx context.Context, slug string) (store.StatusPageSlugTombstone, error) {
+	r, err := t.q.GetStatusPageSlugTombstone(ctx, slug)
+	if err != nil {
+		return store.StatusPageSlugTombstone{}, mapErr(err)
+	}
+	return store.StatusPageSlugTombstone{
+		Slug: r.Slug, OwnerTenantID: r.OwnerTenantID, DeletedMs: r.DeletedMs, ExpiresMs: r.ExpiresMs,
+	}, nil
+}
+
+func (t *stateTx) PutStatusPageSlugTombstone(ctx context.Context, tb store.StatusPageSlugTombstone) error {
+	if tb.Slug == "" || tb.OwnerTenantID == "" {
+		return errors.New("put status page slug tombstone: slug and owner tenant ID are required")
+	}
+	return mapErr(t.q.PutStatusPageSlugTombstone(ctx, statedb.PutStatusPageSlugTombstoneParams{
+		Slug: tb.Slug, OwnerTenantID: tb.OwnerTenantID, DeletedMs: tb.DeletedMs, ExpiresMs: tb.ExpiresMs,
+	}))
+}
+
+func (t *stateTx) DeleteStatusPageSlugTombstone(ctx context.Context, slug string) error {
+	return mapErr(t.q.DeleteStatusPageSlugTombstone(ctx, slug))
+}
+
+func (t *stateTx) TrimStatusPageSlugTombstones(ctx context.Context, ownerTenantID string, keep int) error {
+	return mapErr(t.q.TrimStatusPageSlugTombstones(ctx, statedb.TrimStatusPageSlugTombstonesParams{
+		OwnerTenantID: ownerTenantID, Keep: int64(keep),
+	}))
+}
+
+func (t *stateTx) PruneStatusPageSlugTombstones(ctx context.Context, nowMs int64) error {
+	return mapErr(t.q.PruneStatusPageSlugTombstones(ctx, nowMs))
 }
 
 func getStatusPage(ctx context.Context, q *statedb.Queries, tenantID, id string) (store.StatusPage, error) {

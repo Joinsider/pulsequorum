@@ -264,7 +264,15 @@ func (s *StateStore) StatusHistoryBatch(ctx context.Context, tenantID string, mo
 func (s *StateStore) ListSecretKeys(ctx context.Context) ([]store.SecretKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.q.ListSecretKeys(ctx)
+	return listSecretKeys(ctx, s.q)
+}
+
+func (t *stateTx) ListSecretKeys(ctx context.Context) ([]store.SecretKey, error) {
+	return listSecretKeys(ctx, t.q)
+}
+
+func listSecretKeys(ctx context.Context, q *statedb.Queries) ([]store.SecretKey, error) {
+	rows, err := q.ListSecretKeys(ctx)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -637,6 +645,18 @@ func (t *stateTx) OpenIncident(ctx context.Context, inc store.Incident) error {
 func (t *stateTx) ResolveIncident(ctx context.Context, tenantID, monitorID string, resolvedMs int64) error {
 	_, err := t.q.ResolveIncident(ctx, statedb.ResolveIncidentParams{ResolvedMs: resolvedMs, TenantID: tenantID, MonitorID: monitorID})
 	return mapErr(err)
+}
+
+func (t *stateTx) PruneIncidents(ctx context.Context, beforeMs int64) error {
+	return mapErr(t.q.PruneIncidents(ctx, beforeMs))
+}
+
+func (t *stateTx) TrimMonitorIncidents(ctx context.Context, tenantID, monitorID string, keep int) error {
+	return mapErr(t.q.TrimMonitorIncidents(ctx, statedb.TrimMonitorIncidentsParams{
+		TenantID:  tenantID,
+		MonitorID: monitorID,
+		Keep:      int64(keep),
+	}))
 }
 
 func monitorState(status string, confirmed, sinceMs, flapping, flappingSinceMs int64) store.MonitorState {

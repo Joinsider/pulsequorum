@@ -57,7 +57,16 @@ func (s *StateStore) CountUsers(ctx context.Context) (int, error) {
 func (s *StateStore) ListSigningKeys(ctx context.Context) ([]store.SigningKey, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	rows, err := s.q.ListSigningKeys(ctx)
+	return listSigningKeys(ctx, s.q)
+}
+
+// ListSigningKeys returns all signing keys ordered by creation time and KID.
+func (t *stateTx) ListSigningKeys(ctx context.Context) ([]store.SigningKey, error) {
+	return listSigningKeys(ctx, t.q)
+}
+
+func listSigningKeys(ctx context.Context, q *statedb.Queries) ([]store.SigningKey, error) {
+	rows, err := q.ListSigningKeys(ctx)
 	if err != nil {
 		return nil, mapErr(err)
 	}
@@ -76,6 +85,17 @@ func (s *StateStore) GetSession(ctx context.Context, tokenHash string) (store.Se
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return getSession(ctx, s.q, tokenHash)
+}
+
+// IsSessionFamilyRevoked reports whether any row of familyID has been revoked.
+func (s *StateStore) IsSessionFamilyRevoked(ctx context.Context, familyID string) (bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	n, err := s.q.IsSessionFamilyRevoked(ctx, familyID)
+	if err != nil {
+		return false, mapErr(err)
+	}
+	return n > 0, nil
 }
 
 // ListUnrevokedSessionUsers returns the users with a refresh token that is
@@ -159,6 +179,26 @@ func (t *stateTx) DeleteUser(ctx context.Context, tenantID, id string) error {
 	return nil
 }
 
+func (t *stateTx) DeleteUserAtRevision(ctx context.Context, tenantID, id string, expectedRevision uint64) error {
+	expected, err := toInt64(expectedRevision)
+	if err != nil {
+		return err
+	}
+	n, err := t.q.DeleteUserAtRevision(ctx, statedb.DeleteUserAtRevisionParams{
+		TenantID: tenantID, ID: id, Revision: expected,
+	})
+	if err != nil {
+		return mapErr(err)
+	}
+	if n == 0 {
+		if _, err := t.q.UserRevision(ctx, statedb.UserRevisionParams{TenantID: tenantID, ID: id}); err != nil {
+			return mapErr(err)
+		}
+		return fmt.Errorf("user %s: revision is not %d: %w", id, expectedRevision, store.ErrConflict)
+	}
+	return nil
+}
+
 func (t *stateTx) SetLastLogin(ctx context.Context, tenantID, userID string, ms int64) error {
 	n, err := t.q.SetUserLastLogin(ctx, statedb.SetUserLastLoginParams{LastLoginMs: ms, TenantID: tenantID, ID: userID})
 	if err != nil {
@@ -178,6 +218,10 @@ func (t *stateTx) PutSigningKey(ctx context.Context, k store.SigningKey) error {
 		Kid: k.KID, Alg: k.Alg, PublicKey: k.PublicKey, PrivateKeyEnc: k.PrivateKeyEnc,
 		CreatedMs: k.CreatedMs, RetiredMs: k.RetiredMs,
 	}))
+}
+
+func (t *stateTx) RevokeAllSigningKeys(ctx context.Context) error {
+	return mapErr(t.q.RevokeAllSigningKeys(ctx))
 }
 
 func (t *stateTx) GetSession(ctx context.Context, tokenHash string) (store.Session, error) {

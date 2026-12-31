@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 )
@@ -38,14 +39,61 @@ type probeSession struct {
 	upCancel  context.CancelFunc
 }
 
+const removedGraceWindow = time.Minute
+
 type sessionRegistry struct {
-	mu       sync.Mutex
-	nextTok  uint64
-	sessions map[string]*probeSession
+	mu            sync.Mutex
+	nextTok       uint64
+	sessions      map[string]*probeSession
+	recentRemoved map[string]map[string]time.Time
 }
 
 func newSessionRegistry() *sessionRegistry {
-	return &sessionRegistry{sessions: make(map[string]*probeSession)}
+	return &sessionRegistry{
+		sessions:      make(map[string]*probeSession),
+		recentRemoved: make(map[string]map[string]time.Time),
+	}
+}
+
+func (r *sessionRegistry) recordRemoved(nodeID string, ids []string, now time.Time) {
+	if len(ids) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.recentRemoved[nodeID]
+	if m == nil {
+		m = make(map[string]time.Time, len(ids))
+		r.recentRemoved[nodeID] = m
+	}
+	for id, ts := range m {
+		if now.Sub(ts) > removedGraceWindow {
+			delete(m, id)
+		}
+	}
+	for _, id := range ids {
+		m[id] = now
+	}
+}
+
+func (r *sessionRegistry) wasRecentlyRemoved(nodeID, monitorID string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.recentRemoved[nodeID]
+	if len(m) == 0 {
+		return false
+	}
+	for id, ts := range m {
+		if now.Sub(ts) > removedGraceWindow {
+			delete(m, id)
+		}
+	}
+	if len(m) == 0 {
+		delete(r.recentRemoved, nodeID)
+		return false
+	}
+	_, ok := m[monitorID]
+	return ok
 }
 
 func (r *sessionRegistry) getOrCreateLocked(nodeID string, nowMs int64) *probeSession {
@@ -189,6 +237,7 @@ func (r *sessionRegistry) cancelNode(nodeID string) {
 	if ok {
 		delete(r.sessions, nodeID)
 	}
+	delete(r.recentRemoved, nodeID)
 	r.mu.Unlock()
 	if !ok {
 		return

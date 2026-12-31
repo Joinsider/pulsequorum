@@ -12,11 +12,10 @@ import (
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
-// hbKey identifies a heartbeat (FA-REP-01).
-type hbKey struct {
-	nodeID      string
-	incarnation string
-	seq         uint64
+// slotKey keeps at most one countable heartbeat per node and check slot.
+type slotKey struct {
+	nodeID string
+	slot   int64
 }
 
 // watch is the leader's evaluation state of one monitor (ADR 0021). All times
@@ -37,9 +36,9 @@ type watch struct {
 	t     *tracker
 	// next is the first slot not yet evaluated.
 	next int64
-	// hbs holds the heartbeats of this monitor needed for the open slots,
-	// all nodes; the reporters of a slot are selected per evaluation.
-	hbs map[hbKey]store.Heartbeat
+	// hbs holds at most one (newest countable, detail-free) heartbeat per
+	// (node, slot) for the open slots of this monitor.
+	hbs map[slotKey]store.Heartbeat
 }
 
 // configure applies the monitor configuration. A changed revision or interval
@@ -105,15 +104,8 @@ func (w *watch) allReported(k int64, responsible []string) bool {
 	if len(responsible) == 0 {
 		return false
 	}
-	lo, hi := w.start(k), w.start(k+1)
-	seen := make(map[string]bool, len(responsible))
-	for _, hb := range w.hbs {
-		if hb.TsMs >= lo && hb.TsMs < hi && countable(hb.Status) {
-			seen[hb.NodeID] = true
-		}
-	}
 	for _, id := range responsible {
-		if !seen[id] {
+		if _, ok := w.hbs[slotKey{nodeID: id, slot: k}]; !ok {
 			return false
 		}
 	}
@@ -125,20 +117,20 @@ func (w *watch) allReported(k int64, responsible []string) bool {
 // deadline of slot k a heartbeat of slot k-2 is older than two intervals and
 // counts as missing (FA-CON-05, ADR 0021). The result is sorted by node ID.
 func (w *watch) reporters(k int64, responsible []string) []store.Heartbeat {
-	lo, hi := w.start(k-1), w.start(k+1)
-	newest := make(map[string]store.Heartbeat, len(responsible))
-	for _, hb := range w.hbs {
-		if hb.TsMs < lo || hb.TsMs >= hi || !countable(hb.Status) || !slices.Contains(responsible, hb.NodeID) {
-			continue
-		}
-		if cur, ok := newest[hb.NodeID]; !ok || newerThan(hb, cur) {
-			newest[hb.NodeID] = hb
-		}
-	}
-	out := make([]store.Heartbeat, 0, len(newest))
+	out := make([]store.Heartbeat, 0, len(responsible))
 	for _, id := range responsible {
-		if hb, ok := newest[id]; ok {
-			out = append(out, hb)
+		cur, okCur := w.hbs[slotKey{nodeID: id, slot: k}]
+		prev, okPrev := w.hbs[slotKey{nodeID: id, slot: k - 1}]
+		switch {
+		case okCur && okPrev:
+			if newerThan(prev, cur) {
+				cur = prev
+			}
+			out = append(out, cur)
+		case okCur:
+			out = append(out, cur)
+		case okPrev:
+			out = append(out, prev)
 		}
 	}
 	return out
@@ -148,14 +140,13 @@ func (w *watch) reporters(k int64, responsible []string) []store.Heartbeat {
 // of every node that reported, responsible or not, sorted by node ID. It feeds
 // the deviation statistics (ADR 0022).
 func (w *watch) allReporters(k int64) []store.Heartbeat {
-	lo, hi := w.start(k-1), w.start(k+1)
 	newest := map[string]store.Heartbeat{}
-	for _, hb := range w.hbs {
-		if hb.TsMs < lo || hb.TsMs >= hi || !countable(hb.Status) {
+	for key, hb := range w.hbs {
+		if key.slot != k && key.slot != k-1 {
 			continue
 		}
-		if cur, ok := newest[hb.NodeID]; !ok || newerThan(hb, cur) {
-			newest[hb.NodeID] = hb
+		if cur, ok := newest[key.nodeID]; !ok || newerThan(hb, cur) {
+			newest[key.nodeID] = hb
 		}
 	}
 	out := make([]store.Heartbeat, 0, len(newest))
@@ -166,19 +157,31 @@ func (w *watch) allReporters(k int64) []store.Heartbeat {
 	return out
 }
 
-// add buffers a heartbeat unless it is too old for any open slot.
+// add buffers the newest countable heartbeat per (node, slot), dropping
+// details so one probe cannot exhaust leader memory.
 func (w *watch) add(hb store.Heartbeat) {
-	if hb.TsMs <= w.start(w.next)-2*w.intervalMs {
+	if w.hbs == nil || w.intervalMs <= 0 || !countable(hb.Status) {
 		return
 	}
-	w.hbs[hbKey{hb.NodeID, hb.Incarnation, hb.Seq}] = hb
+	slot := w.slotOf(hb.TsMs)
+	if slot < w.next-2 {
+		return
+	}
+	if w.ready && slot > w.next+w.lookback()+4 {
+		return
+	}
+	hb.Details = nil
+	key := slotKey{nodeID: hb.NodeID, slot: slot}
+	if cur, ok := w.hbs[key]; !ok || newerThan(hb, cur) {
+		w.hbs[key] = hb
+	}
 }
 
 // prune drops heartbeats that no open slot can use any more.
 func (w *watch) prune() {
-	limit := w.start(w.next) - 2*w.intervalMs
-	for key, hb := range w.hbs {
-		if hb.TsMs <= limit {
+	floor := w.next - 2
+	for key := range w.hbs {
+		if key.slot < floor {
 			delete(w.hbs, key)
 		}
 	}

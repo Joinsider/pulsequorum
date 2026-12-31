@@ -524,3 +524,46 @@ func TestApplyErrorsMapToProblems(t *testing.T) {
 		})
 	}
 }
+
+func TestMonitorInputListLimitsAndDuplicateNodes(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+
+	// Duplicate assignment.nodes rejected even with empty node registry.
+	res := e.do("POST", "/api/v1/monitors", editor, map[string]any{
+		"name": "dup", "type": "http", "intervalSeconds": 60,
+		"config":     map[string]any{"url": "https://example.com"},
+		"assignment": map[string]any{"mode": "nodes", "nodes": []string{"n1", "n1"}},
+	})
+	if res.code != http.StatusUnprocessableEntity || !strings.Contains(string(res.body), "duplicate node") {
+		t.Fatalf("duplicate nodes = %d %s, want 422 duplicate node", res.code, res.body)
+	}
+
+	// More than maxAssignedNodes rejected.
+	manyNodes := make([]string, maxAssignedNodes+1)
+	for i := range manyNodes {
+		manyNodes[i] = fmt.Sprintf("node-%d", i)
+	}
+	res = e.do("POST", "/api/v1/monitors", editor, map[string]any{
+		"name": "many-nodes", "type": "http", "intervalSeconds": 60,
+		"config":     map[string]any{"url": "https://example.com"},
+		"assignment": map[string]any{"mode": "nodes", "nodes": manyNodes},
+	})
+	if res.code != http.StatusUnprocessableEntity || !strings.Contains(string(res.body), "/assignment/nodes") {
+		t.Fatalf("too many nodes = %d %s, want 422", res.code, res.body)
+	}
+
+	// More than maxMonitorChannels rejected before DB lookups.
+	manyChannels := make([]string, maxMonitorChannels+1)
+	for i := range manyChannels {
+		manyChannels[i] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+	}
+	res = e.do("POST", "/api/v1/monitors", editor, map[string]any{
+		"name": "many-ch", "type": "http", "intervalSeconds": 60,
+		"config":                 map[string]any{"url": "https://example.com"},
+		"notificationChannelIds": manyChannels,
+	})
+	if res.code != http.StatusUnprocessableEntity || !strings.Contains(string(res.body), "/notificationChannelIds") {
+		t.Fatalf("too many channels = %d %s, want 422", res.code, res.body)
+	}
+}

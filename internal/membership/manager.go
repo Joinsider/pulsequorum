@@ -88,6 +88,9 @@ type Manager struct {
 	// non-voter has caught up and promotes it; zero means promotePoll. Tests
 	// shorten it.
 	PromotePoll time.Duration
+	// OnVoterRemoved runs on the leader right after a voter is removed and
+	// revoked (never for probes; used to rotate JWT signing keys, audit #10).
+	OnVoterRemoved func(ctx context.Context, nodeID string)
 
 	mu        sync.Mutex
 	promoting map[string]bool
@@ -296,19 +299,31 @@ type Removal struct {
 // Remove takes a node out of the cluster and revokes its certificates.
 // Nodes are never removed automatically (FA-CLU-08); the caller is a
 // platform admin. Any voter accepts the request: a follower forwards it to
-// the leader, which does the work (RemoveNode). requestedBy is the admin's
-// user ID, for the log only.
+// the leader, which does the work (RemoveNode).
 func (m *Manager) Remove(ctx context.Context, nodeID, requestedBy string) (Removal, error) {
+	return m.RemoveWithActor(ctx, nodeID, userActor(requestedBy))
+}
+
+// RemoveWithActor is Remove with the full audit actor propagated to the leader
+// and recorded on the RevokeNode command (audit #122, #123).
+func (m *Manager) RemoveWithActor(ctx context.Context, nodeID string, actor *pb.Actor) (Removal, error) {
 	if m.Raft.IsLeader() {
-		return m.removeLocal(ctx, nodeID)
+		return m.removeLocal(ctx, nodeID, actor)
 	}
-	return m.forwardRemove(ctx, nodeID, requestedBy)
+	return m.forwardRemove(ctx, nodeID, actor)
+}
+
+func userActor(userID string) *pb.Actor {
+	if userID == "" {
+		return nil
+	}
+	return &pb.Actor{Kind: pb.Actor_KIND_USER, Id: userID}
 }
 
 // forwardRemove sends the removal to the leader. Without a known leader, a
 // leader that moved meanwhile, or an older leader binary without RemoveNode,
 // it returns ErrNotLeader so that the caller retries.
-func (m *Manager) forwardRemove(ctx context.Context, nodeID, requestedBy string) (Removal, error) {
+func (m *Manager) forwardRemove(ctx context.Context, nodeID string, actor *pb.Actor) (Removal, error) {
 	addr, _ := m.Raft.Leader()
 	if addr == "" {
 		return Removal{}, ErrNotLeader
@@ -323,7 +338,11 @@ func (m *Manager) forwardRemove(ctx context.Context, nodeID, requestedBy string)
 	defer done()
 	callCtx, cancel := context.WithTimeout(ctx, removeForwardTimeout)
 	defer cancel()
-	resp, err := client.RemoveNode(callCtx, &pb.RemoveNodeRequest{NodeId: nodeID, RequestedBy: requestedBy})
+	resp, err := client.RemoveNode(callCtx, &pb.RemoveNodeRequest{
+		NodeId:      nodeID,
+		RequestedBy: actor.GetId(),
+		Actor:       actor,
+	})
 	if err != nil {
 		switch status.Code(err) {
 		case codes.FailedPrecondition, codes.Unimplemented:
@@ -357,7 +376,7 @@ func removeErrorByCode(code string) error {
 
 // removeLocal removes the node on this leader. It is called by Remove on the
 // leader and by RemoveNode, which never forwards again.
-func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, error) {
+func (m *Manager) removeLocal(ctx context.Context, nodeID string, actor *pb.Actor) (Removal, error) {
 	if !m.Raft.IsLeader() {
 		return Removal{}, ErrNotLeader
 	}
@@ -372,7 +391,7 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 	}
 	target, voters := findMemberAndCountVoters(members, nodeID)
 	if target == nil {
-		return m.removeRegisteredProbeIfAny(ctx, nodeID, voters)
+		return m.removeRegisteredNodeIfAny(ctx, nodeID, voters, actor)
 	}
 	left := voters
 	if target.Voter {
@@ -386,10 +405,17 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 	}
 	// Revoke after the removal: a removed node must not reconnect with its
 	// old certificate (FA-PKI-04).
-	if err := m.applyRevokeNode(ctx, nodeID); err != nil {
+	if err := m.applyRevokeNode(ctx, nodeID, actor); err != nil {
 		return Removal{}, fmt.Errorf("node %s removed, but revoking its certificates failed: %w", nodeID, err)
 	}
+	if m.OnVoterRemoved != nil {
+		m.OnVoterRemoved(ctx, nodeID)
+	}
 	m.Log.Warn("node removed from the cluster", "node_id", nodeID, "address", target.Address, "voters_left", left)
+	return removalSummary(left), nil
+}
+
+func removalSummary(left int) Removal {
 	out := Removal{VotersLeft: left}
 	switch {
 	case left < 3:
@@ -397,7 +423,7 @@ func (m *Manager) removeLocal(ctx context.Context, nodeID string) (Removal, erro
 	case left%2 == 0:
 		out.Warning = fmt.Sprintf("%d voters: an even number tolerates no more failures than %d", left, left-1)
 	}
-	return out, nil
+	return out
 }
 
 func findMemberAndCountVoters(members []cluster.Member, nodeID string) (*cluster.Member, int) {
@@ -414,41 +440,55 @@ func findMemberAndCountVoters(members []cluster.Member, nodeID string) (*cluster
 	return target, voters
 }
 
-func (m *Manager) removeRegisteredProbeIfAny(ctx context.Context, nodeID string, voters int) (Removal, error) {
+func (m *Manager) removeRegisteredNodeIfAny(ctx context.Context, nodeID string, voters int, actor *pb.Actor) (Removal, error) {
 	if m.State == nil {
 		return Removal{}, ErrUnknownNode
 	}
-	isProbe, err := m.isRegisteredProbe(ctx, nodeID)
+	node, found, err := m.findRegisteredNode(ctx, nodeID)
 	if err != nil {
 		return Removal{}, err
 	}
-	if !isProbe {
+	if !found {
 		return Removal{}, ErrUnknownNode
 	}
-	if err := m.applyRevokeNode(ctx, nodeID); err != nil {
+	if node.Role == store.NodeRoleVoter {
+		if err := m.applyRevokeNode(ctx, nodeID, actor); err != nil {
+			return Removal{}, fmt.Errorf("revoking voter %s failed: %w", nodeID, err)
+		}
+		if m.OnVoterRemoved != nil {
+			m.OnVoterRemoved(ctx, nodeID)
+		}
+		m.Log.Warn("voter revocation completed on retry", "node_id", nodeID, "voters_left", voters)
+		return removalSummary(voters), nil
+	}
+	if err := m.applyRevokeNode(ctx, nodeID, actor); err != nil {
 		return Removal{}, fmt.Errorf("revoking probe %s failed: %w", nodeID, err)
 	}
 	m.Log.Warn("probe removed from the cluster", "node_id", nodeID)
 	return Removal{VotersLeft: voters}, nil
 }
 
-func (m *Manager) applyRevokeNode(ctx context.Context, nodeID string) error {
-	res, err := m.Raft.Apply(ctx, cluster.NewRevokeNode(uuid.NewString(), nodeID))
+func (m *Manager) applyRevokeNode(ctx context.Context, nodeID string, actor *pb.Actor) error {
+	cmd := cluster.NewRevokeNode(uuid.NewString(), nodeID)
+	if actor != nil {
+		cmd.Actor = actor
+	}
+	res, err := m.Raft.Apply(ctx, cmd)
 	if err == nil {
 		err = res.Err
 	}
 	return err
 }
 
-func (m *Manager) isRegisteredProbe(ctx context.Context, nodeID string) (bool, error) {
+func (m *Manager) findRegisteredNode(ctx context.Context, nodeID string) (store.Node, bool, error) {
 	nodes, err := m.State.ListNodes(ctx)
 	if err != nil {
-		return false, err
+		return store.Node{}, false, err
 	}
 	for _, n := range nodes {
-		if n.ID == nodeID && n.Role == store.NodeRoleProbe {
-			return true, nil
+		if n.ID == nodeID && (n.Role == store.NodeRoleProbe || n.Role == store.NodeRoleVoter) {
+			return n, true, nil
 		}
 	}
-	return false, nil
+	return store.Node{}, false, nil
 }

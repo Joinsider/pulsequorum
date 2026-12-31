@@ -2,6 +2,7 @@
 // Copyright (C) 2026 The Pulsequorum Authors
 
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { FormGroup } from '@angular/forms';
 import { TranslocoService, TranslocoTestingModule } from '@jsverse/transloco';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { SchemaField } from './schema-field';
@@ -434,5 +435,82 @@ describe('SchemaField controls', () => {
 
     expect(root().querySelector('input[type="password"]')).not.toBeNull();
     expect(root().textContent).not.toContain('monitorEditor.secret.stored');
+  });
+});
+
+describe('SchemaField placeholder secrets (ADR 0049)', () => {
+  const BODY_SCHEMA: JsonSchema = {
+    type: 'object',
+    required: ['body'],
+    properties: {
+      body: { type: 'string', maxLength: 65536 },
+      bodySecrets: {
+        type: 'object',
+        additionalProperties: { type: 'string', writeOnly: true, minLength: 1, maxLength: 4096 },
+      },
+    },
+  };
+
+  let fixture: ComponentFixture<SchemaField>;
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      imports: [
+        TranslocoTestingModule.forRoot({
+          langs: { en: {} },
+          translocoConfig: { availableLangs: ['en'], defaultLang: 'en' },
+        }),
+      ],
+    });
+  });
+
+  function create(value: unknown) {
+    const control = buildControl(BODY_SCHEMA, value, true);
+    fixture = TestBed.createComponent(SchemaField);
+    fixture.componentRef.setInput('schema', BODY_SCHEMA);
+    fixture.componentRef.setInput('control', control);
+    fixture.componentRef.setInput('required', true);
+    fixture.componentRef.setInput('i18nPrefix', PREFIX);
+    fixture.componentRef.setInput('path', '');
+    fixture.detectChanges();
+    return control as FormGroup;
+  }
+
+  it('replaces the key/value list of bodySecrets by the inputs of the body placeholders', () => {
+    const group = create({ body: 'x' });
+    const text = fixture.nativeElement as HTMLElement;
+    expect(text.textContent).not.toContain('monitorEditor.fields.addEntry');
+    expect(text.querySelector('app-secret-placeholders')).not.toBeNull();
+    expect(text.querySelectorAll('input[type="password"]').length).toBe(0);
+
+    group.get('body')?.setValue('a ${{Token}}');
+    fixture.detectChanges();
+    expect(text.querySelectorAll('input[type="password"]').length).toBe(1);
+  });
+
+  it('shows the placeholder inputs directly below the body field', () => {
+    create({ body: '${{Token}}' });
+    const host = fixture.nativeElement as HTMLElement;
+    const body = host.querySelector('app-secret-placeholders');
+    expect(body?.previousElementSibling?.tagName.toLowerCase()).toBe('app-schema-field');
+  });
+
+  it('keeps the generic map for a schema without a body', () => {
+    const schema: JsonSchema = {
+      type: 'object',
+      properties: {
+        bodySecrets: { type: 'object', additionalProperties: { type: 'string', writeOnly: true } },
+      },
+    };
+    fixture = TestBed.createComponent(SchemaField);
+    fixture.componentRef.setInput('schema', schema);
+    fixture.componentRef.setInput('control', buildControl(schema, undefined, true));
+    fixture.componentRef.setInput('required', true);
+    fixture.componentRef.setInput('i18nPrefix', PREFIX);
+    fixture.componentRef.setInput('path', '');
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain(
+      'monitorEditor.fields.addEntry',
+    );
   });
 });

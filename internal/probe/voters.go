@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,10 +18,15 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/probepolicy"
 )
 
-const votersFileName = "voters.json"
+const (
+	votersFileName   = "voters.json"
+	maxLearnedVoters = 32
+)
 
 type votersFile struct {
 	Voters []string `json:"voters"`
@@ -85,11 +91,142 @@ func ParseSeed(raw string) (string, error) {
 // VoterList manages the deduplicated union of configured seeds and learned voter
 // addresses, persisted to DATA_DIR/probe/voters.json.
 type VoterList struct {
-	mu         sync.RWMutex
-	path       string
-	seeds      []string
-	learned    []string
-	candidates []string
+	mu            sync.RWMutex
+	path          string
+	seeds         []string
+	learned       []string
+	candidates    []string
+	learnedFilter func(string) bool
+}
+
+// AllSeedsPublic reports whether seeds is non-empty and every entry parses as
+// a public address (not localhost/loopback/private).
+func AllSeedsPublic(seeds []string) bool {
+	if len(seeds) == 0 {
+		return false
+	}
+	var block checker.BlockPrivate
+	for _, raw := range seeds {
+		addr, err := ParseSeed(raw)
+		if err != nil {
+			return false
+		}
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil || isLocalhostName(host) {
+			return false
+		}
+		if ip, err := netip.ParseAddr(host); err == nil && block.Check(ip) != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// DenyAllLearnedFilter rejects every learned voter address so only configured
+// CLUSTER_SEEDS are used.
+func DenyAllLearnedFilter() func(string) bool {
+	return func(string) bool { return false }
+}
+
+// TargetsLearnedFilter restricts learned voter IP literals (and localhost)
+// against t. Hostnames pass so the dial-time policy enforces post-DNS IPs.
+func TargetsLearnedFilter(t *probepolicy.Targets) func(string) bool {
+	loopback4 := netip.MustParseAddr("127.0.0.1")
+	loopback6 := netip.MustParseAddr("::1")
+	return func(addr string) bool {
+		parsed, err := ParseSeed(addr)
+		if err != nil {
+			return false
+		}
+		host, portStr, err := net.SplitHostPort(parsed)
+		if err != nil {
+			return false
+		}
+		port, err := strconv.Atoi(portStr)
+		if err != nil || port < 1 || port > 65535 {
+			return false
+		}
+		if isLocalhostName(host) {
+			return t.AllowAddrPort(netip.AddrPortFrom(loopback4, uint16(port))) ||
+				t.AllowAddrPort(netip.AddrPortFrom(loopback6, uint16(port)))
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			return t.AllowAddrPort(netip.AddrPortFrom(ip.Unmap().WithZone(""), uint16(port)))
+		}
+		return true
+	}
+}
+
+// PublicSeedLearnedFilter returns a filter that rejects private/loopback
+// learned voter IP literals and localhost when all configured seeds are public
+// addresses (audit #126). If any configured seed is private or loopback, it
+// returns nil so on-premise clusters and local tests keep working.
+func PublicSeedLearnedFilter(seeds []string) func(string) bool {
+	if !AllSeedsPublic(seeds) {
+		return nil
+	}
+	var block checker.BlockPrivate
+	return func(addr string) bool {
+		parsed, err := ParseSeed(addr)
+		if err != nil {
+			return false
+		}
+		host, _, err := net.SplitHostPort(parsed)
+		if err != nil {
+			return false
+		}
+		if isLocalhostName(host) {
+			return false
+		}
+		if ip, err := netip.ParseAddr(host); err == nil && block.Check(ip) != nil {
+			return false
+		}
+		return true
+	}
+}
+
+// IsSeed reports whether addr matches one of the configured CLUSTER_SEEDS.
+func (v *VoterList) IsSeed(addr string) bool {
+	parsed, err := ParseSeed(addr)
+	if err != nil {
+		return false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return slices.Contains(v.seeds, parsed)
+}
+
+func isLocalhostName(host string) bool {
+	h := strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
+	return h == "localhost" || strings.HasSuffix(h, ".localhost")
+}
+
+// SetLearnedFilter installs a predicate restricting learned voter addresses and
+// immediately filters existing learned entries and candidates.
+func (v *VoterList) SetLearnedFilter(fn func(string) bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.learnedFilter = fn
+	filtered := filterAddrs(v.learned, fn)
+	changed := len(filtered) != len(v.learned)
+	v.learned = filtered
+	v.candidates = mergeCandidateAddrs(v.candidates, v.seeds, v.learned)
+	if changed && v.path != "" {
+		_ = writeVotersFile(v.path, v.learned)
+	}
+}
+
+func filterAddrs(addrs []string, fn func(string) bool) []string {
+	if fn == nil {
+		return addrs
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		if fn(a) {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 // NewVoterList creates a VoterList by parsing seeds, loading any persisted
@@ -164,6 +301,7 @@ func (v *VoterList) Update(voters []*pb.NodeInfo) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
+	newLearned = filterAddrs(newLearned, v.learnedFilter)
 	if !slices.Equal(v.learned, newLearned) {
 		if v.path != "" {
 			if err := writeVotersFile(v.path, newLearned); err != nil {
@@ -215,8 +353,8 @@ func extractSortedAddrs(voters []*pb.NodeInfo) []string {
 		if node == nil {
 			continue
 		}
-		addr := strings.TrimSpace(node.GetAdvertiseAddr())
-		if addr == "" {
+		addr, err := ParseSeed(node.GetAdvertiseAddr())
+		if err != nil {
 			continue
 		}
 		if _, ok := seen[addr]; ok {
@@ -226,6 +364,9 @@ func extractSortedAddrs(voters []*pb.NodeInfo) []string {
 		addrs = append(addrs, addr)
 	}
 	slices.Sort(addrs)
+	if len(addrs) > maxLearnedVoters {
+		addrs = addrs[:maxLearnedVoters]
+	}
 	return addrs
 }
 
@@ -244,8 +385,8 @@ func loadVotersFile(path string) ([]string, error) {
 	seen := make(map[string]struct{}, len(vf.Voters))
 	addrs := make([]string, 0, len(vf.Voters))
 	for _, raw := range vf.Voters {
-		addr := strings.TrimSpace(raw)
-		if addr == "" {
+		addr, err := ParseSeed(raw)
+		if err != nil {
 			continue
 		}
 		if _, ok := seen[addr]; ok {
@@ -255,18 +396,26 @@ func loadVotersFile(path string) ([]string, error) {
 		addrs = append(addrs, addr)
 	}
 	slices.Sort(addrs)
+	if len(addrs) > maxLearnedVoters {
+		addrs = addrs[:maxLearnedVoters]
+	}
 	return addrs, nil
 }
 
 func writeVotersFile(path string, voters []string) error {
+	if voters == nil {
+		voters = []string{}
+	}
+	return writeJSONFile(path, votersFile{Voters: voters})
+}
+
+// writeJSONFile replaces the file at path atomically.
+func writeJSONFile(path string, v any) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create voter dir %s: %w", dir, err)
 	}
-	if voters == nil {
-		voters = []string{}
-	}
-	data, err := json.MarshalIndent(votersFile{Voters: voters}, "", "  ")
+	data, err := json.MarshalIndent(v, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal voters: %w", err)
 	}

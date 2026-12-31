@@ -5,6 +5,8 @@
     "title": "Anmelden",
     "submit": "Anmelden",
     "expired": "Deine Sitzung ist abgelaufen. Bitte melde dich erneut an.",
+    "logoutIncomplete": "Du wurdest lokal abgemeldet, der Server konnte die Sitzung aber noch nicht widerrufen. Beim nächsten Laden wird dies automatisch erneut versucht.",
+    "idpSessionActive": "Du wurdest bei Pulsequorum abgemeldet, dein Identitätsanbieter bietet jedoch keine automatische Abmeldung. Melde dich bei gemeinsam genutzten Browsern auch dort ab.",
     "toSetup": "Erster Start? Administrator anlegen"
   },
   "callback": {

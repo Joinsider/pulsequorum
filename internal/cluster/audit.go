@@ -76,6 +76,8 @@ var auditPolicies = map[reflect.Type]auditPolicy{
 	reflect.TypeFor[*pb.Command_PutStatusPage]():          auditAlways,
 	reflect.TypeFor[*pb.Command_SetStatusPagePublished](): auditAlways,
 	reflect.TypeFor[*pb.Command_DeleteStatusPage]():       auditAlways,
+	reflect.TypeFor[*pb.Command_RotateSecretKeys]():       auditAlways,
+	reflect.TypeFor[*pb.Command_ReencryptSecrets]():       auditAlways,
 
 	// Operational commands: state, alert delivery, sessions, health, history,
 	// system alerts, checkpoints and the pruning itself.
@@ -322,8 +324,19 @@ func auditRecords(cmd *pb.Command) []auditRecord {
 		return []auditRecord{{tenantID: tenantID, action: action, objectKind: "status_page", objectID: p.SetStatusPagePublished.GetId()}}
 	case *pb.Command_DeleteStatusPage:
 		return []auditRecord{{tenantID: tenantID, action: "status_page.delete", objectKind: "status_page", objectID: p.DeleteStatusPage.GetId()}}
+	case *pb.Command_RotateSecretKeys:
+		return []auditRecord{systemRecord("secret_keys.rotate", "secret_keys", "all")}
+	case *pb.Command_ReencryptSecrets:
+		return []auditRecord{{tenantID: tenantID, action: "secrets.reencrypt", objectKind: reencryptKinds[p.ReencryptSecrets.GetKind()], objectID: p.ReencryptSecrets.GetId()}}
 	}
 	return nil
+}
+
+// reencryptKinds names the objects of ReencryptSecrets in the audit log.
+var reencryptKinds = map[pb.ReencryptSecrets_Kind]string{
+	pb.ReencryptSecrets_KIND_MONITOR:     "monitor",
+	pb.ReencryptSecrets_KIND_CHANNEL:     "notification_channel",
+	pb.ReencryptSecrets_KIND_SIGNING_KEY: "signing_key",
 }
 
 func auditPutRecords(tenantID, auditAction string, put *pb.PutEntity) []auditRecord {
@@ -409,10 +422,12 @@ func auditActorKind(kind pb.Actor_Kind) string {
 }
 
 // RunAuditPrune proposes PruneAudit once per hour on the leader, from command
-// level AuditCommandLevel on (ADR 0031, section 2). The cut-offs are computed
+// level AuditCommandLevel on (ADR 0031, section 2). When incidentRetention is
+// positive and the cluster reached HardeningCommandLevel, resolved incidents
+// older than that window are pruned too (ADR 0049). The cut-offs are computed
 // from the leader clock; the FSM checks them against the command time. It runs
 // until ctx ends.
-func RunAuditPrune(ctx context.Context, n *Node, state store.State, retention time.Duration, log *slog.Logger) {
+func RunAuditPrune(ctx context.Context, n *Node, state store.State, retention, incidentRetention time.Duration, log *slog.Logger) {
 	ticker := time.NewTicker(auditPruneInterval)
 	defer ticker.Stop()
 	for {
@@ -429,11 +444,16 @@ func RunAuditPrune(ctx context.Context, n *Node, state store.State, retention ti
 			log.Warn("read command level for audit pruning", "err", err)
 			continue
 		}
-		if EffectiveCommandLevel(level) < AuditCommandLevel {
+		eff := EffectiveCommandLevel(level)
+		if eff < AuditCommandLevel {
 			continue
 		}
 		now := n.now().UnixMilli()
-		cmd := NewPruneAudit(now-retention.Milliseconds(), now-APITokenRetentionAfterExpiry.Milliseconds())
+		var incidentsBefore int64
+		if incidentRetention > 0 && eff >= HardeningCommandLevel {
+			incidentsBefore = now - incidentRetention.Milliseconds()
+		}
+		cmd := NewPruneAuditWithIncidents(now-retention.Milliseconds(), now-APITokenRetentionAfterExpiry.Milliseconds(), incidentsBefore)
 		if _, err := n.Apply(ctx, cmd); err != nil {
 			log.Warn("audit pruning failed", "err", err)
 		}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/scheduler"
@@ -30,12 +31,16 @@ import (
 )
 
 const (
-	observeQueueSize   = 1024
-	applyTimeout       = 5 * time.Second
-	tickInterval       = time.Second
-	registryTTL        = time.Second
-	defaultLeaderGrace = 10 * time.Second // as the health grace (ADR 0017)
-	defaultReportDelay = 5 * time.Second  // FA-CON-05 deadline
+	observeQueueSize             = 1024
+	observeDrainMax              = 64
+	maxDroppedMonitors           = 10_000
+	maxProposalsPerTenantPerStep = 20
+	maxProposalsPerStep          = 200
+	applyTimeout                 = 5 * time.Second
+	tickInterval                 = time.Second
+	registryTTL                  = time.Second
+	defaultLeaderGrace           = 10 * time.Second // as the health grace (ADR 0017)
+	defaultReportDelay           = 5 * time.Second  // FA-CON-05 deadline
 )
 
 // Applier proposes Raft commands.
@@ -84,28 +89,40 @@ type monitorKey struct {
 	tenantID, monitorID string
 }
 
+type pendingProposal struct {
+	key  monitorKey
+	rev  uint64
+	k    int64
+	from store.MonitorStatus
+	to   store.MonitorStatus
+	cmd  *pb.Command
+	reps int
+}
+
 // Aggregator evaluates the rounds of all monitors while it is the leader.
 type Aggregator struct {
 	opts     Options
 	observed chan []store.Heartbeat
+
+	dropMu          sync.Mutex
+	droppedMonitors map[monitorKey]bool
+	dropAllFlag     bool
 
 	mu          sync.Mutex
 	watches     map[monitorKey]*watch
 	leaderSince time.Time // zero while not leader
 	registry    []store.Node
 	registryAt  time.Time
-	// deviations and deviationSeen hold the slots counted for Deviation (ADR 0022).
-	deviations    []deviationEvent
-	deviationSeen map[deviationKey]int64
+	// deviations, deviationSeen, and deviationTenantCounts hold the slots counted for Deviation (ADR 0022).
+	deviations            []deviationEvent
+	deviationSeen         map[deviationKey]int64
+	deviationTenantCounts map[string]int
+	lastDeviationPruneMs  int64
 	// handover holds, per monitor, the end of the window the gap job
 	// re-evaluated (ADR 0033). The next rebuild of that monitor replays from
 	// there. The gap job clears them when its leadership starts.
 	handover map[monitorKey]int64
 }
-
-// errSuperseded means the status changed meanwhile (conflict, deletion, or no
-// longer leader); the monitor is reloaded before its next round.
-var errSuperseded = errors.New("status change superseded")
 
 // New creates an Aggregator; call Run to start it.
 func New(opts Options) *Aggregator {
@@ -125,8 +142,10 @@ func New(opts Options) *Aggregator {
 		opts.Unit = time.Second
 	}
 	return &Aggregator{opts: opts, observed: make(chan []store.Heartbeat, observeQueueSize),
-		watches: map[monitorKey]*watch{}, deviationSeen: map[deviationKey]int64{},
-		handover: map[monitorKey]int64{}}
+		droppedMonitors: map[monitorKey]bool{},
+		watches:         map[monitorKey]*watch{}, deviationSeen: map[deviationKey]int64{},
+		deviationTenantCounts: map[string]int{},
+		handover:              map[monitorKey]int64{}}
 }
 
 // HandOver records toMs as the end of the window the gap job re-evaluated
@@ -160,7 +179,19 @@ func (a *Aggregator) Observe(hbs []store.Heartbeat) {
 	select {
 	case a.observed <- batch:
 	default:
-		a.opts.Logger.Debug("heartbeats not queued for evaluation, the round deadline covers them", "count", len(batch))
+		a.dropMu.Lock()
+		if !a.dropAllFlag {
+			for _, hb := range batch {
+				if len(a.droppedMonitors) >= maxDroppedMonitors {
+					a.dropAllFlag = true
+					clear(a.droppedMonitors)
+					break
+				}
+				a.droppedMonitors[monitorKey{hb.TenantID, hb.MonitorID}] = true
+			}
+		}
+		a.dropMu.Unlock()
+		a.opts.Logger.Debug("heartbeats not queued for evaluation, marking monitors for rebuild", "count", len(batch))
 	}
 }
 
@@ -199,6 +230,15 @@ func (a *Aggregator) Run(ctx context.Context) {
 			return
 		case batch := <-a.observed:
 			a.absorb(batch)
+		drain:
+			for range observeDrainMax {
+				select {
+				case next := <-a.observed:
+					a.absorb(next)
+				default:
+					break drain
+				}
+			}
 			a.step(ctx)
 		case <-ticker.C:
 			a.step(ctx)
@@ -221,40 +261,209 @@ func (a *Aggregator) absorb(hbs []store.Heartbeat) {
 	}
 }
 
-// step tracks leadership and evaluates all monitors if this node may propose.
+type propOutcome struct {
+	prop pendingProposal
+	err  error
+}
+
+// step tracks leadership, evaluates watches fairly across tenants, and runs
+// Raft proposals outside a.mu so slow consensus calls never block Observe/Sync.
 func (a *Aggregator) step(ctx context.Context) {
 	now := a.opts.Now()
+	nowMs := now.UnixMilli()
+	dropAll, dropped := a.takeDropped()
+
+	a.mu.Lock()
+	if !a.prepareLeaderLocked(now, dropAll, dropped) {
+		a.mu.Unlock()
+		return
+	}
+	registry, err := a.loadRegistry(ctx, now)
+	if err != nil {
+		a.mu.Unlock()
+		a.opts.Logger.Error("reading the node registry failed, evaluation waits", "err", err)
+		return
+	}
+	if nowMs-a.lastDeviationPruneMs >= time.Second.Milliseconds() {
+		a.pruneDeviation(nowMs - deviationWindow.Milliseconds())
+		a.lastDeviationPruneMs = nowMs
+	}
+	proposals := a.collectProposalsLocked(ctx, nowMs, registry)
+	a.mu.Unlock()
+
+	if len(proposals) == 0 {
+		return
+	}
+	outcomes := a.applyProposals(ctx, proposals)
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.applyOutcomesLocked(ctx, outcomes)
+}
 
+func (a *Aggregator) takeDropped() (bool, map[monitorKey]bool) {
+	a.dropMu.Lock()
+	defer a.dropMu.Unlock()
+	dropAll := a.dropAllFlag
+	dropped := a.droppedMonitors
+	if dropAll || len(dropped) > 0 {
+		a.dropAllFlag = false
+		a.droppedMonitors = map[monitorKey]bool{}
+	}
+	return dropAll, dropped
+}
+
+func (a *Aggregator) prepareLeaderLocked(now time.Time, dropAll bool, dropped map[monitorKey]bool) bool {
 	if a.opts.IsLeader == nil || !a.opts.IsLeader() {
 		if !a.leaderSince.IsZero() {
 			a.leaderSince = time.Time{}
 			a.dropAll()
-			// The handover points stay: the gap job of the next leadership
-			// may already have recorded them, and it clears stale ones itself
-			// when its leadership starts (ADR 0033).
 			a.opts.Logger.Info("no longer leader, monitor evaluation stopped")
 		}
-		return
+		return false
 	}
 	if a.leaderSince.IsZero() {
 		a.leaderSince = now
 		a.opts.Logger.Info("leader, monitor evaluation starts after the grace period", "grace", a.opts.LeaderGrace)
 	}
 	if now.Sub(a.leaderSince) < a.opts.LeaderGrace {
-		return
+		return false
 	}
+	if dropAll {
+		a.dropAll()
+		return true
+	}
+	for key := range dropped {
+		if w := a.watches[key]; w != nil {
+			w.drop()
+		}
+	}
+	return true
+}
 
-	registry, err := a.loadRegistry(ctx, now)
-	if err != nil {
-		a.opts.Logger.Error("reading the node registry failed, evaluation waits", "err", err)
-		return
+type proposalCollector struct {
+	nowMs     int64
+	registry  []store.Node
+	byTenant  map[string][]monitorKey
+	tenantIDs []string
+	perTenant map[string]int
+	proposals []pendingProposal
+}
+
+func (a *Aggregator) collectProposalsLocked(ctx context.Context, nowMs int64, registry []store.Node) []pendingProposal {
+	byTenant, tenantIDs := a.watchesByTenantLocked()
+	pc := &proposalCollector{
+		nowMs:     nowMs,
+		registry:  registry,
+		byTenant:  byTenant,
+		tenantIDs: tenantIDs,
+		perTenant: make(map[string]int, len(tenantIDs)),
 	}
-	nowMs := now.UnixMilli()
-	for _, w := range a.watches {
-		a.process(ctx, w, nowMs, registry)
+	for idx := 0; ctx.Err() == nil; idx++ {
+		if !a.collectRoundLocked(ctx, pc, idx) {
+			break
+		}
 	}
+	return pc.proposals
+}
+
+func (a *Aggregator) watchesByTenantLocked() (map[string][]monitorKey, []string) {
+	byTenant := make(map[string][]monitorKey)
+	for key := range a.watches {
+		byTenant[key.tenantID] = append(byTenant[key.tenantID], key)
+	}
+	tenantIDs := make([]string, 0, len(byTenant))
+	for tid, keys := range byTenant {
+		tenantIDs = append(tenantIDs, tid)
+		slices.SortFunc(keys, func(x, y monitorKey) int {
+			if x.monitorID < y.monitorID {
+				return -1
+			}
+			if x.monitorID > y.monitorID {
+				return 1
+			}
+			return 0
+		})
+	}
+	sort.Strings(tenantIDs)
+	return byTenant, tenantIDs
+}
+
+func (a *Aggregator) collectRoundLocked(ctx context.Context, pc *proposalCollector, idx int) bool {
+	progressed := false
+	for _, tid := range pc.tenantIDs {
+		if ctx.Err() != nil {
+			break
+		}
+		keys := pc.byTenant[tid]
+		if idx >= len(keys) {
+			continue
+		}
+		progressed = true
+		if len(pc.proposals) >= maxProposalsPerStep || pc.perTenant[tid] >= maxProposalsPerTenantPerStep {
+			continue
+		}
+		w := a.watches[keys[idx]]
+		if w == nil {
+			continue
+		}
+		if prop := a.processLocked(ctx, keys[idx], w, pc.nowMs, pc.registry); prop != nil {
+			pc.proposals = append(pc.proposals, *prop)
+			pc.perTenant[tid]++
+		}
+	}
+	return progressed
+}
+
+func (a *Aggregator) applyProposals(ctx context.Context, proposals []pendingProposal) []propOutcome {
+	outcomes := make([]propOutcome, 0, len(proposals))
+	for _, prop := range proposals {
+		if ctx.Err() != nil {
+			break
+		}
+		applyCtx, cancel := context.WithTimeout(ctx, applyTimeout)
+		_, err := a.opts.Cluster.Apply(applyCtx, prop.cmd)
+		cancel()
+		outcomes = append(outcomes, propOutcome{prop: prop, err: err})
+	}
+	return outcomes
+}
+
+func (a *Aggregator) applyOutcomesLocked(ctx context.Context, outcomes []propOutcome) {
+	for _, out := range outcomes {
+		if !a.applyOneOutcomeLocked(ctx, out) {
+			return
+		}
+	}
+}
+
+func (a *Aggregator) applyOneOutcomeLocked(ctx context.Context, out propOutcome) bool {
+	prop := out.prop
+	w := a.watches[prop.key]
+	if w == nil || !w.ready || w.m.Revision != prop.rev || w.next != prop.k {
+		return true
+	}
+	log := a.opts.Logger.With("tenant", prop.key.tenantID, "monitor", prop.key.monitorID, "from", prop.from, "to", prop.to, "round", prop.k)
+	switch {
+	case out.err == nil:
+		w.t.status = prop.to
+		w.next = prop.k + 1
+		w.prune()
+		log.Info("monitor status changed", "reports", prop.reps)
+	case errors.Is(out.err, cluster.ErrEncodeCommand):
+		log.Error("encoding status change failed; skipping round", "err", out.err)
+		w.next = prop.k + 1
+		w.prune()
+	case errors.Is(out.err, store.ErrConflict), errors.Is(out.err, store.ErrNotFound), errors.Is(out.err, cluster.ErrNotApplied):
+		log.Debug("status change superseded", "err", out.err)
+		w.drop()
+	case ctx.Err() != nil:
+		return false
+	default:
+		log.Warn("recording status change failed; the next round retries", "err", out.err)
+		w.next = prop.k + 1
+		w.prune()
+	}
+	return true
 }
 
 // dropAll forgets the evaluation state of all monitors (leadership lost).
@@ -298,35 +507,51 @@ func (a *Aggregator) responsible(m store.Monitor, registry []store.Node) []strin
 	return out
 }
 
-// process evaluates the due slots of w in order. Slots that are not due yet
-// stop the loop. The loop rebuilds the state when it is missing, so the first
-// due slot after a leader change starts with the replay of the older slots.
-func (a *Aggregator) process(ctx context.Context, w *watch, nowMs int64, registry []store.Node) {
+// processLocked evaluates due slots of w until it stops or produces a status
+// change proposal to apply outside a.mu.
+func (a *Aggregator) processLocked(ctx context.Context, key monitorKey, w *watch, nowMs int64, registry []store.Node) *pendingProposal {
 	if !w.enabled() {
-		return
+		return nil
 	}
 	responsible := a.responsible(w.m, registry)
 	rebuilt := false
-	for {
-		skipStalledRounds(w, nowMs, rebuilt)
-		k := w.next
-		if !w.due(k, nowMs, responsible) {
-			return
-		}
-		if a.skipMaintenanceSlot(w, k, rebuilt) {
-			continue
-		}
-		if !w.ready {
-			if !a.tryRebuild(ctx, w, nowMs) {
-				return
-			}
+	for ctx.Err() == nil {
+		prop, done, didRebuild := a.stepWatchLocked(ctx, key, w, nowMs, responsible, rebuilt)
+		if didRebuild {
 			rebuilt = true
-			continue
 		}
-		if !a.advanceReadyWatch(ctx, w, k, responsible) {
-			return
+		if done {
+			return prop
 		}
 	}
+	return nil
+}
+
+func (a *Aggregator) stepWatchLocked(ctx context.Context, key monitorKey, w *watch, nowMs int64, responsible []string, rebuilt bool) (prop *pendingProposal, done, didRebuild bool) {
+	skipStalledRounds(w, nowMs, rebuilt)
+	k := w.next
+	if !w.due(k, nowMs, responsible) {
+		return nil, true, false
+	}
+	if a.skipMaintenanceSlot(w, k, rebuilt) {
+		return nil, false, false
+	}
+	if !w.ready {
+		if !a.tryRebuild(ctx, w, nowMs) {
+			return nil, true, false
+		}
+		return nil, false, true
+	}
+	if w.t.status == store.StatusMaintenance || w.t.status == store.StatusPaused {
+		w.drop()
+		return nil, true, false
+	}
+	if prop := a.prepareProposal(key, w, k, responsible); prop != nil {
+		return prop, true, false
+	}
+	w.next = k + 1
+	w.prune()
+	return nil, false, false
 }
 
 // skipStalledRounds moves the next round of a ready watch up to the lookback
@@ -336,7 +561,7 @@ func (a *Aggregator) process(ctx context.Context, w *watch, nowMs int64, registr
 // (ADR 0033), so the clamp skips it then.
 func skipStalledRounds(w *watch, nowMs int64, rebuilt bool) {
 	floor := w.slotOf(nowMs) - w.lookback()
-	if !rebuilt && w.ready && w.next < floor {
+	if !rebuilt && w.next < floor {
 		w.next = floor
 	}
 }
@@ -371,26 +596,6 @@ func (a *Aggregator) tryRebuild(ctx context.Context, w *watch, nowMs int64) bool
 	return true
 }
 
-func (a *Aggregator) advanceReadyWatch(ctx context.Context, w *watch, k int64, responsible []string) bool {
-	// The status is set elsewhere while the monitor is paused or in a
-	// maintenance window; reload it before the next round (see rebuild).
-	if w.t.status == store.StatusMaintenance || w.t.status == store.StatusPaused {
-		w.drop()
-		return false
-	}
-	if err := a.evaluate(ctx, w, k, responsible); err != nil {
-		w.drop()
-		return false
-	}
-	w.next = k + 1
-	w.prune()
-	return true
-}
-
-// rebuild loads the status and the heartbeats of the open rounds of w: the
-// streaks start at the current status (FA-CON-03, NFA-REL-03). Rounds from
-// the status change on are then replayed by process with the same rules, so
-// that a new leader reaches the decision of the previous one.
 func (a *Aggregator) rebuild(ctx context.Context, w *watch, nowMs int64) error {
 	m := w.m
 	cur, err := a.opts.State.GetMonitor(ctx, m.TenantID, m.ID)
@@ -409,42 +614,52 @@ func (a *Aggregator) rebuild(ctx context.Context, w *watch, nowMs int64) error {
 	if w.start(first) < from {
 		first++
 	}
-	hbs, err := a.loadHeartbeats(ctx, m.TenantID, m.ID, w.start(first)-2*w.intervalMs+1, 0)
-	if err != nil {
+	w.hbs = make(map[slotKey]store.Heartbeat)
+	w.next = first
+	w.ready = false
+	if err := a.streamHeartbeats(ctx, m.TenantID, m.ID, w.start(first)-2*w.intervalMs+1, 0, func(hb store.Heartbeat) {
+		w.add(hb)
+	}); err != nil {
+		w.hbs = nil
 		return fmt.Errorf("load heartbeats: %w", err)
 	}
-	w.hbs = make(map[hbKey]store.Heartbeat, len(hbs))
-	for _, hb := range hbs {
-		w.hbs[hbKey{hb.NodeID, hb.Incarnation, hb.Seq}] = hb
-	}
 	w.t = &tracker{status: cur.State.Status}
-	w.next = first
 	w.ready = true
 	return nil
 }
 
-// loadHeartbeats reads the heartbeats of all nodes of a monitor from fromMs on,
-// up to toMs if it is not zero (the store reads without bound for zero).
-func (a *Aggregator) loadHeartbeats(ctx context.Context, tenantID, monitorID string, fromMs, toMs int64) ([]store.Heartbeat, error) {
-	var out []store.Heartbeat
+func (a *Aggregator) streamHeartbeats(ctx context.Context, tenantID, monitorID string, fromMs, toMs int64, fn func(store.Heartbeat)) error {
 	q := store.HeartbeatQuery{MonitorID: monitorID, FromMs: fromMs, ToMs: toMs}
 	for {
 		page, err := a.opts.Metrics.ListHeartbeats(ctx, tenantID, q)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out = append(out, page.Items...)
+		for _, hb := range page.Items {
+			fn(hb)
+		}
 		if page.Next == nil {
-			return out, nil
+			return nil
 		}
 		q.After = page.Next
 	}
 }
 
-// evaluate decides round k of w and proposes the status change it causes.
-// It returns errSuperseded if the change was refused because the state moved
-// on; the monitor is then reloaded.
-func (a *Aggregator) evaluate(ctx context.Context, w *watch, k int64, responsible []string) error {
+// loadHeartbeats reads the heartbeats of all nodes of a monitor from fromMs on,
+// up to toMs if it is not zero (the store reads without bound for zero), with
+// Details stripped so callers never hold full check detail payloads in memory.
+func (a *Aggregator) loadHeartbeats(ctx context.Context, tenantID, monitorID string, fromMs, toMs int64) ([]store.Heartbeat, error) {
+	var out []store.Heartbeat
+	if err := a.streamHeartbeats(ctx, tenantID, monitorID, fromMs, toMs, func(hb store.Heartbeat) {
+		hb.Details = nil
+		out = append(out, hb)
+	}); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (a *Aggregator) prepareProposal(key monitorKey, w *watch, k int64, responsible []string) *pendingProposal {
 	reports := w.reporters(k, responsible)
 	startMs := w.start(k)
 	a.recordDeviation(w, k, w.allReporters(k), startMs)
@@ -452,32 +667,21 @@ func (a *Aggregator) evaluate(ctx context.Context, w *watch, k int64, responsibl
 	if !change {
 		return nil
 	}
-
 	m := w.m
 	c := cluster.StateChange{TenantID: m.TenantID, MonitorID: m.ID, From: w.t.status, To: to, SinceMs: since,
 		Reporters: nodeIDs(reports), SenderNodeID: a.opts.NodeID}
 	if to == store.StatusDown {
 		c.Incident = incidentOf(uuid.NewString(), reports)
 	}
-	applyCtx, cancel := context.WithTimeout(ctx, applyTimeout)
-	_, err := a.opts.Cluster.Apply(applyCtx, cluster.NewSetMonitorState(c))
-	cancel()
-
-	log := a.opts.Logger.With("tenant", m.TenantID, "monitor", m.ID, "from", c.From, "to", to, "round", k)
-	switch {
-	case err == nil:
-		w.t.status = to
-		log.Info("monitor status changed", "reports", len(reports))
-	case errors.Is(err, store.ErrConflict), errors.Is(err, store.ErrNotFound), errors.Is(err, cluster.ErrNotApplied):
-		log.Debug("status change superseded", "err", err)
-		return errSuperseded
-	case ctx.Err() != nil:
-		return nil
-	default:
-		// The streak has counted this round; the next round proposes again.
-		log.Warn("recording status change failed; the next round retries", "err", err)
+	return &pendingProposal{
+		key:  key,
+		rev:  m.Revision,
+		k:    k,
+		from: c.From,
+		to:   to,
+		cmd:  cluster.NewSetMonitorState(c),
+		reps: len(reports),
 	}
-	return nil
 }
 
 // incidentOf opens the incident with the given ID for a change to DOWN
@@ -490,7 +694,7 @@ func incidentOf(id string, reports []store.Heartbeat) *store.Incident {
 			continue
 		}
 		if len(inc.AffectedNodes) == 0 {
-			inc.Cause = r.Message
+			inc.Cause = checker.SanitizeMessage(r.Message)
 			inc.ErrorClass = r.ErrorClass
 		}
 		inc.AffectedNodes = append(inc.AffectedNodes, r.NodeID)

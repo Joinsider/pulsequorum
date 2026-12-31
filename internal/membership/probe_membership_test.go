@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,6 +225,14 @@ func TestProbeJoinRenewAndRemove(t *testing.T) {
 		t.Fatalf("wrong-tenant renewal code = %v, want PermissionDenied", status.Code(err))
 	}
 
+	// Looping RenewCertificate hits the per-node rate limit (audit #58).
+	if _, err := e.svc.RenewCertificate(peerCtxWithCert(e.ctx, leaf), &pb.RenewCertificateRequest{CsrDer: newCSR}); err != nil {
+		t.Fatalf("third renew within burst failed: %v", err)
+	}
+	if _, err := e.svc.RenewCertificate(peerCtxWithCert(e.ctx, leaf), &pb.RenewCertificateRequest{CsrDer: newCSR}); status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("fourth renew code = %v, want ResourceExhausted", status.Code(err))
+	}
+
 	// Removing the probe revokes it without altering Raft voter count.
 	rem, err := e.mgr.Remove(e.ctx, probeID, "admin")
 	if err != nil {
@@ -296,5 +305,94 @@ func TestProbeRenewForwardedByFollower(t *testing.T) {
 	_, err = svc.RenewCertificate(peerCtxWithCert(context.Background(), voterLeaf), &pb.RenewCertificateRequest{CsrDer: csr})
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("voter on follower code = %v, want FailedPrecondition", status.Code(err))
+	}
+}
+
+func TestRenewRateLimitScopedToCABundleState(t *testing.T) {
+	e := newProbeJoinEnv(t)
+	if _, err := e.node.Apply(e.ctx, cluster.NewSetFeatureLevel("lvl-ca", cluster.CARotationCommandLevel)); err != nil {
+		t.Fatal(err)
+	}
+	voterKey, err := pki.NewKey(pki.DefaultAlgorithm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voterCSR, err := pki.NewCSR(voterKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voterIssued, err := e.auth.IssueSelf(e.ctx, e.node.ID(), voterCSR)
+	if err != nil {
+		t.Fatal(err)
+	}
+	voterLeaf, err := x509.ParseCertificate(voterIssued.ChainDER[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := peerCtxWithCert(e.ctx, voterLeaf)
+	req := &pb.RenewCertificateRequest{CsrDer: voterCSR}
+
+	// Exhaust the per-phase burst of 3 in the initial single-CA state.
+	for i := range 3 {
+		if _, err := e.svc.RenewCertificate(ctx, req); err != nil {
+			t.Fatalf("initial phase renew %d: %v", i+1, err)
+		}
+	}
+	if _, err := e.svc.RenewCertificate(ctx, req); status.Code(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("initial phase 4th renew err = %v, want ResourceExhausted rate limit", err)
+	}
+
+	// Starting a CA rotation changes the bundle state, granting a fresh phase budget.
+	actor := &pb.Actor{Kind: pb.Actor_KIND_SYSTEM, Id: "cli"}
+	nextFP, err := e.auth.AddNext(e.ctx, actor, pki.ECDSAP256, false, true)
+	if err != nil {
+		t.Fatalf("AddNext: %v", err)
+	}
+	if _, err := e.svc.RenewCertificate(ctx, req); err != nil {
+		t.Fatalf("post-AddNext renew: %v", err)
+	}
+
+	// Activating the new CA changes the bundle state again and resets the active-CA cert count.
+	res, err := e.node.Apply(e.ctx, cluster.NewActivateClusterCA(uuid.NewString(), actor, nextFP))
+	if err == nil {
+		err = res.Err
+	}
+	if err != nil {
+		t.Fatalf("ActivateClusterCA: %v", err)
+	}
+	ecKey, err := pki.NewKey(pki.ECDSAP256)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecCSR, err := pki.NewCSR(ecKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ecReq := &pb.RenewCertificateRequest{CsrDer: ecCSR}
+	for i := range 3 {
+		if _, err := e.svc.RenewCertificate(ctx, ecReq); err != nil {
+			t.Fatalf("activated phase renew %d: %v", i+1, err)
+		}
+	}
+	if _, err := e.svc.RenewCertificate(ctx, ecReq); status.Code(err) != codes.ResourceExhausted || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("activated phase 4th renew err = %v, want ResourceExhausted rate limit", err)
+	}
+}
+
+// TestVoterJoinDuringMasterKeyRotation: between the restart with the new master
+// key and "admin rotate-kek" a new voter would get a key that does not open the
+// data keys, so its join has to wait (ADR 0049).
+func TestVoterJoinDuringMasterKeyRotation(t *testing.T) {
+	e := newProbeJoinEnv(t)
+	if err := e.svc.checkMasterKeySettled(e.ctx); err != nil {
+		t.Fatalf("settled: %v", err)
+	}
+	e.svc.KEKFingerprint = "new"
+	if err := e.svc.checkMasterKeySettled(e.ctx); status.Code(err) != codes.Unavailable {
+		t.Errorf("before the rewrap: %v, want Unavailable", err)
+	}
+	info := &pb.NodeInfo{Id: uuid.NewString(), AdvertiseAddr: "v9:9443"}
+	if err := e.svc.validateVoterJoin(e.ctx, info); status.Code(err) != codes.Unavailable {
+		t.Errorf("join = %v, want Unavailable", err)
 	}
 }

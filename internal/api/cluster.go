@@ -36,7 +36,7 @@ const (
 // manager and Raft node.
 type ClusterAdmin interface {
 	CreateJoinToken(ctx context.Context, role pki.Role, tenantID string, ttl time.Duration, actor *pb.Actor) (string, time.Time, error)
-	Remove(ctx context.Context, nodeID, requestedBy string) (membership.Removal, error)
+	Remove(ctx context.Context, nodeID string, actor *pb.Actor) (membership.Removal, error)
 	Members() ([]cluster.Member, uint64, error)
 	Leader() (address, id string)
 	ID() string
@@ -401,7 +401,7 @@ func (h *Handlers) RemoveClusterNode(ctx context.Context, req gen.RemoveClusterN
 	if err != nil {
 		return nil, err
 	}
-	removal, err := admin.Remove(ctx, req.NodeId, p.UserID)
+	removal, err := admin.Remove(ctx, req.NodeId, actorOf(p))
 	if err != nil {
 		return nil, clusterAdminError(err)
 	}

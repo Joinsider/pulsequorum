@@ -256,8 +256,14 @@ type SubscribeResponse struct {
 	// Algorithm of the active CA, which the probe's next key has to use. Sent
 	// together with active_ca_fingerprint.
 	ActiveCaAlgorithm CAAlgorithm `protobuf:"varint,10,opt,name=active_ca_algorithm,json=activeCaAlgorithm,proto3,enum=pulsequorum.v1.CAAlgorithm" json:"active_ca_algorithm,omitempty"`
-	unknownFields     protoimpl.UnknownFields
-	sizeCache         protoimpl.SizeCache
+	// Revoked voters so probes reject removed voters even if their CA cert is
+	// still valid (ADR 0049).
+	RevokedVoters []*RevokedVoter `protobuf:"bytes,11,rep,name=revoked_voters,json=revokedVoters,proto3" json:"revoked_voters,omitempty"`
+	// Revoked certificate serials so probes reject revoked voter certificates
+	// without learning the owning node ID (ADR 0049).
+	RevokedCerts  []*RevokedCert `protobuf:"bytes,12,rep,name=revoked_certs,json=revokedCerts,proto3" json:"revoked_certs,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SubscribeResponse) Reset() {
@@ -360,6 +366,136 @@ func (x *SubscribeResponse) GetActiveCaAlgorithm() CAAlgorithm {
 	return CAAlgorithm_CA_ALGORITHM_UNSPECIFIED
 }
 
+func (x *SubscribeResponse) GetRevokedVoters() []*RevokedVoter {
+	if x != nil {
+		return x.RevokedVoters
+	}
+	return nil
+}
+
+func (x *SubscribeResponse) GetRevokedCerts() []*RevokedCert {
+	if x != nil {
+		return x.RevokedCerts
+	}
+	return nil
+}
+
+// RevokedVoter identifies a voter whose certificates issued at or before
+// revoked_ms must be rejected by probes (ADR 0049).
+type RevokedVoter struct {
+	state     protoimpl.MessageState `protogen:"open.v1"`
+	NodeId    string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	RevokedMs int64                  `protobuf:"varint,2,opt,name=revoked_ms,json=revokedMs,proto3" json:"revoked_ms,omitempty"`
+	// Expiry of the voter's latest known certificate, Unix milliseconds (0 = unknown).
+	NotAfterMs    int64 `protobuf:"varint,3,opt,name=not_after_ms,json=notAfterMs,proto3" json:"not_after_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokedVoter) Reset() {
+	*x = RevokedVoter{}
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokedVoter) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokedVoter) ProtoMessage() {}
+
+func (x *RevokedVoter) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokedVoter.ProtoReflect.Descriptor instead.
+func (*RevokedVoter) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *RevokedVoter) GetNodeId() string {
+	if x != nil {
+		return x.NodeId
+	}
+	return ""
+}
+
+func (x *RevokedVoter) GetRevokedMs() int64 {
+	if x != nil {
+		return x.RevokedMs
+	}
+	return 0
+}
+
+func (x *RevokedVoter) GetNotAfterMs() int64 {
+	if x != nil {
+		return x.NotAfterMs
+	}
+	return 0
+}
+
+// RevokedCert identifies a revoked certificate serial (ADR 0049).
+type RevokedCert struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Serial        string                 `protobuf:"bytes,1,opt,name=serial,proto3" json:"serial,omitempty"`
+	NotAfterMs    int64                  `protobuf:"varint,2,opt,name=not_after_ms,json=notAfterMs,proto3" json:"not_after_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RevokedCert) Reset() {
+	*x = RevokedCert{}
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RevokedCert) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RevokedCert) ProtoMessage() {}
+
+func (x *RevokedCert) ProtoReflect() protoreflect.Message {
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RevokedCert.ProtoReflect.Descriptor instead.
+func (*RevokedCert) Descriptor() ([]byte, []int) {
+	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *RevokedCert) GetSerial() string {
+	if x != nil {
+		return x.Serial
+	}
+	return ""
+}
+
+func (x *RevokedCert) GetNotAfterMs() int64 {
+	if x != nil {
+		return x.NotAfterMs
+	}
+	return 0
+}
+
 // ProbeMonitor is the subset of a monitor a probe needs to run its check.
 type ProbeMonitor struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
@@ -377,7 +513,7 @@ type ProbeMonitor struct {
 
 func (x *ProbeMonitor) Reset() {
 	*x = ProbeMonitor{}
-	mi := &file_pulsequorum_v1_probe_proto_msgTypes[3]
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -389,7 +525,7 @@ func (x *ProbeMonitor) String() string {
 func (*ProbeMonitor) ProtoMessage() {}
 
 func (x *ProbeMonitor) ProtoReflect() protoreflect.Message {
-	mi := &file_pulsequorum_v1_probe_proto_msgTypes[3]
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -402,7 +538,7 @@ func (x *ProbeMonitor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ProbeMonitor.ProtoReflect.Descriptor instead.
 func (*ProbeMonitor) Descriptor() ([]byte, []int) {
-	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{3}
+	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *ProbeMonitor) GetId() string {
@@ -466,7 +602,7 @@ type UploadHeartbeatsRequest struct {
 
 func (x *UploadHeartbeatsRequest) Reset() {
 	*x = UploadHeartbeatsRequest{}
-	mi := &file_pulsequorum_v1_probe_proto_msgTypes[4]
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -478,7 +614,7 @@ func (x *UploadHeartbeatsRequest) String() string {
 func (*UploadHeartbeatsRequest) ProtoMessage() {}
 
 func (x *UploadHeartbeatsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pulsequorum_v1_probe_proto_msgTypes[4]
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -491,7 +627,7 @@ func (x *UploadHeartbeatsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadHeartbeatsRequest.ProtoReflect.Descriptor instead.
 func (*UploadHeartbeatsRequest) Descriptor() ([]byte, []int) {
-	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{4}
+	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *UploadHeartbeatsRequest) GetHeartbeats() []*Heartbeat {
@@ -517,7 +653,7 @@ type UploadHeartbeatsResponse struct {
 
 func (x *UploadHeartbeatsResponse) Reset() {
 	*x = UploadHeartbeatsResponse{}
-	mi := &file_pulsequorum_v1_probe_proto_msgTypes[5]
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -529,7 +665,7 @@ func (x *UploadHeartbeatsResponse) String() string {
 func (*UploadHeartbeatsResponse) ProtoMessage() {}
 
 func (x *UploadHeartbeatsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pulsequorum_v1_probe_proto_msgTypes[5]
+	mi := &file_pulsequorum_v1_probe_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -542,7 +678,7 @@ func (x *UploadHeartbeatsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadHeartbeatsResponse.ProtoReflect.Descriptor instead.
 func (*UploadHeartbeatsResponse) Descriptor() ([]byte, []int) {
-	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{5}
+	return file_pulsequorum_v1_probe_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *UploadHeartbeatsResponse) GetPersisted() *StreamPosition {
@@ -579,7 +715,7 @@ const file_pulsequorum_v1_probe_proto_rawDesc = "" +
 	"\x05bytes\x18\x01 \x01(\x03R\x05bytes\x12\x18\n" +
 	"\aunacked\x18\x02 \x01(\x04R\aunacked\x12*\n" +
 	"\x11oldest_unacked_ms\x18\x03 \x01(\x03R\x0foldestUnackedMs\x12#\n" +
-	"\rdropped_total\x18\x04 \x01(\x04R\fdroppedTotal\"\x9a\x04\n" +
+	"\rdropped_total\x18\x04 \x01(\x04R\fdroppedTotal\"\xa1\x05\n" +
 	"\x11SubscribeResponse\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x12#\n" +
 	"\rfull_snapshot\x18\x02 \x01(\bR\ffullSnapshot\x126\n" +
@@ -591,7 +727,19 @@ const file_pulsequorum_v1_probe_proto_rawDesc = "" +
 	"\x15active_ca_fingerprint\x18\b \x01(\tR\x13activeCaFingerprint\x12:\n" +
 	"\x19trust_bundle_fingerprints\x18\t \x03(\tR\x17trustBundleFingerprints\x12K\n" +
 	"\x13active_ca_algorithm\x18\n" +
-	" \x01(\x0e2\x1b.pulsequorum.v1.CAAlgorithmR\x11activeCaAlgorithm\"\xed\x01\n" +
+	" \x01(\x0e2\x1b.pulsequorum.v1.CAAlgorithmR\x11activeCaAlgorithm\x12C\n" +
+	"\x0erevoked_voters\x18\v \x03(\v2\x1c.pulsequorum.v1.RevokedVoterR\rrevokedVoters\x12@\n" +
+	"\rrevoked_certs\x18\f \x03(\v2\x1b.pulsequorum.v1.RevokedCertR\frevokedCerts\"h\n" +
+	"\fRevokedVoter\x12\x17\n" +
+	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
+	"\n" +
+	"revoked_ms\x18\x02 \x01(\x03R\trevokedMs\x12 \n" +
+	"\fnot_after_ms\x18\x03 \x01(\x03R\n" +
+	"notAfterMs\"G\n" +
+	"\vRevokedCert\x12\x16\n" +
+	"\x06serial\x18\x01 \x01(\tR\x06serial\x12 \n" +
+	"\fnot_after_ms\x18\x02 \x01(\x03R\n" +
+	"notAfterMs\"\xed\x01\n" +
 	"\fProbeMonitor\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x1b\n" +
 	"\ttenant_id\x18\x02 \x01(\tR\btenantId\x12\x12\n" +
@@ -625,38 +773,42 @@ func file_pulsequorum_v1_probe_proto_rawDescGZIP() []byte {
 	return file_pulsequorum_v1_probe_proto_rawDescData
 }
 
-var file_pulsequorum_v1_probe_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
+var file_pulsequorum_v1_probe_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_pulsequorum_v1_probe_proto_goTypes = []any{
 	(*SubscribeRequest)(nil),         // 0: pulsequorum.v1.SubscribeRequest
 	(*ProbeBufferStatus)(nil),        // 1: pulsequorum.v1.ProbeBufferStatus
 	(*SubscribeResponse)(nil),        // 2: pulsequorum.v1.SubscribeResponse
-	(*ProbeMonitor)(nil),             // 3: pulsequorum.v1.ProbeMonitor
-	(*UploadHeartbeatsRequest)(nil),  // 4: pulsequorum.v1.UploadHeartbeatsRequest
-	(*UploadHeartbeatsResponse)(nil), // 5: pulsequorum.v1.UploadHeartbeatsResponse
-	nil,                              // 6: pulsequorum.v1.SubscribeRequest.LabelsEntry
-	(*StreamPosition)(nil),           // 7: pulsequorum.v1.StreamPosition
-	(*NodeInfo)(nil),                 // 8: pulsequorum.v1.NodeInfo
-	(CAAlgorithm)(0),                 // 9: pulsequorum.v1.CAAlgorithm
-	(*Heartbeat)(nil),                // 10: pulsequorum.v1.Heartbeat
+	(*RevokedVoter)(nil),             // 3: pulsequorum.v1.RevokedVoter
+	(*RevokedCert)(nil),              // 4: pulsequorum.v1.RevokedCert
+	(*ProbeMonitor)(nil),             // 5: pulsequorum.v1.ProbeMonitor
+	(*UploadHeartbeatsRequest)(nil),  // 6: pulsequorum.v1.UploadHeartbeatsRequest
+	(*UploadHeartbeatsResponse)(nil), // 7: pulsequorum.v1.UploadHeartbeatsResponse
+	nil,                              // 8: pulsequorum.v1.SubscribeRequest.LabelsEntry
+	(*StreamPosition)(nil),           // 9: pulsequorum.v1.StreamPosition
+	(*NodeInfo)(nil),                 // 10: pulsequorum.v1.NodeInfo
+	(CAAlgorithm)(0),                 // 11: pulsequorum.v1.CAAlgorithm
+	(*Heartbeat)(nil),                // 12: pulsequorum.v1.Heartbeat
 }
 var file_pulsequorum_v1_probe_proto_depIdxs = []int32{
-	6,  // 0: pulsequorum.v1.SubscribeRequest.labels:type_name -> pulsequorum.v1.SubscribeRequest.LabelsEntry
+	8,  // 0: pulsequorum.v1.SubscribeRequest.labels:type_name -> pulsequorum.v1.SubscribeRequest.LabelsEntry
 	1,  // 1: pulsequorum.v1.SubscribeRequest.buffer:type_name -> pulsequorum.v1.ProbeBufferStatus
-	3,  // 2: pulsequorum.v1.SubscribeResponse.upserts:type_name -> pulsequorum.v1.ProbeMonitor
-	7,  // 3: pulsequorum.v1.SubscribeResponse.stream_position:type_name -> pulsequorum.v1.StreamPosition
-	8,  // 4: pulsequorum.v1.SubscribeResponse.voters:type_name -> pulsequorum.v1.NodeInfo
-	9,  // 5: pulsequorum.v1.SubscribeResponse.active_ca_algorithm:type_name -> pulsequorum.v1.CAAlgorithm
-	10, // 6: pulsequorum.v1.UploadHeartbeatsRequest.heartbeats:type_name -> pulsequorum.v1.Heartbeat
-	7,  // 7: pulsequorum.v1.UploadHeartbeatsResponse.persisted:type_name -> pulsequorum.v1.StreamPosition
-	0,  // 8: pulsequorum.v1.ProbeService.Subscribe:input_type -> pulsequorum.v1.SubscribeRequest
-	4,  // 9: pulsequorum.v1.ProbeService.UploadHeartbeats:input_type -> pulsequorum.v1.UploadHeartbeatsRequest
-	2,  // 10: pulsequorum.v1.ProbeService.Subscribe:output_type -> pulsequorum.v1.SubscribeResponse
-	5,  // 11: pulsequorum.v1.ProbeService.UploadHeartbeats:output_type -> pulsequorum.v1.UploadHeartbeatsResponse
-	10, // [10:12] is the sub-list for method output_type
-	8,  // [8:10] is the sub-list for method input_type
-	8,  // [8:8] is the sub-list for extension type_name
-	8,  // [8:8] is the sub-list for extension extendee
-	0,  // [0:8] is the sub-list for field type_name
+	5,  // 2: pulsequorum.v1.SubscribeResponse.upserts:type_name -> pulsequorum.v1.ProbeMonitor
+	9,  // 3: pulsequorum.v1.SubscribeResponse.stream_position:type_name -> pulsequorum.v1.StreamPosition
+	10, // 4: pulsequorum.v1.SubscribeResponse.voters:type_name -> pulsequorum.v1.NodeInfo
+	11, // 5: pulsequorum.v1.SubscribeResponse.active_ca_algorithm:type_name -> pulsequorum.v1.CAAlgorithm
+	3,  // 6: pulsequorum.v1.SubscribeResponse.revoked_voters:type_name -> pulsequorum.v1.RevokedVoter
+	4,  // 7: pulsequorum.v1.SubscribeResponse.revoked_certs:type_name -> pulsequorum.v1.RevokedCert
+	12, // 8: pulsequorum.v1.UploadHeartbeatsRequest.heartbeats:type_name -> pulsequorum.v1.Heartbeat
+	9,  // 9: pulsequorum.v1.UploadHeartbeatsResponse.persisted:type_name -> pulsequorum.v1.StreamPosition
+	0,  // 10: pulsequorum.v1.ProbeService.Subscribe:input_type -> pulsequorum.v1.SubscribeRequest
+	6,  // 11: pulsequorum.v1.ProbeService.UploadHeartbeats:input_type -> pulsequorum.v1.UploadHeartbeatsRequest
+	2,  // 12: pulsequorum.v1.ProbeService.Subscribe:output_type -> pulsequorum.v1.SubscribeResponse
+	7,  // 13: pulsequorum.v1.ProbeService.UploadHeartbeats:output_type -> pulsequorum.v1.UploadHeartbeatsResponse
+	12, // [12:14] is the sub-list for method output_type
+	10, // [10:12] is the sub-list for method input_type
+	10, // [10:10] is the sub-list for extension type_name
+	10, // [10:10] is the sub-list for extension extendee
+	0,  // [0:10] is the sub-list for field type_name
 }
 
 func init() { file_pulsequorum_v1_probe_proto_init() }
@@ -672,7 +824,7 @@ func file_pulsequorum_v1_probe_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pulsequorum_v1_probe_proto_rawDesc), len(file_pulsequorum_v1_probe_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   7,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -93,6 +93,69 @@ func (m *fakeMetrics) StreamPositions(context.Context) ([]store.StreamPosition, 
 	return out, nil
 }
 
+func (m *fakeMetrics) StreamPosition(_ context.Context, node, inc string) (uint64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := streamKey{node: node, inc: inc}
+	seq, ok := m.pos[k]
+	if !ok {
+		if _, hasHB := m.hbs[k]; !hasHB {
+			return 0, false, nil
+		}
+	}
+	return seq, true, nil
+}
+
+func (m *fakeMetrics) NodeStreamPositions(_ context.Context, node string) ([]store.StreamPosition, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []store.StreamPosition
+	for k, seq := range m.pos {
+		if k.node == node {
+			out = append(out, store.StreamPosition{NodeID: k.node, Incarnation: k.inc, Seq: seq})
+		}
+	}
+	return out, nil
+}
+
+func (m *fakeMetrics) DeleteStreamPosition(_ context.Context, node, inc string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.pos, streamKey{node: node, inc: inc})
+	return nil
+}
+
+func (m *fakeMetrics) StreamHasHeartbeats(_ context.Context, node, inc string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return len(m.hbs[streamKey{node: node, inc: inc}]) > 0, nil
+}
+
+func (m *fakeMetrics) StreamSeqsAfter(_ context.Context, node, inc string, after, until uint64, limit int) ([]uint64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if until == 0 {
+		until = ^uint64(0)
+	}
+	k := streamKey{node: node, inc: inc}
+	seqs := make([]uint64, 0, len(m.hbs[k]))
+	for s := range m.hbs[k] {
+		seqs = append(seqs, s)
+	}
+	slices.Sort(seqs)
+	var out []uint64
+	for _, s := range seqs {
+		if s <= after || s > until {
+			continue
+		}
+		if len(out) == limit {
+			return out, true, nil
+		}
+		out = append(out, s)
+	}
+	return out, false, nil
+}
+
 func (m *fakeMetrics) AdvanceStreamPosition(_ context.Context, p store.StreamPosition) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

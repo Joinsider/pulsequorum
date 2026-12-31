@@ -76,6 +76,23 @@ WHERE tenant_id = sqlc.arg(tenant_id)
 ORDER BY ts_ms, node_id, incarnation, seq
 LIMIT sqlc.arg(row_limit);
 
+-- name: ListHeartbeatSamples :many
+-- Lightweight sample projection for rollups and compaction; omits message and details_json.
+SELECT node_id, incarnation, seq, ts_ms, status, latency_ms FROM heartbeats
+WHERE tenant_id = sqlc.arg(tenant_id)
+  AND monitor_id = sqlc.arg(monitor_id)
+  AND (CAST(sqlc.arg(node_id) AS TEXT) = '' OR node_id = sqlc.arg(node_id))
+  AND ts_ms <= sqlc.arg(to_ms)
+  AND ts_ms >= sqlc.arg(after_ts)
+  AND (
+        ts_ms > sqlc.arg(after_ts)
+     OR (ts_ms = sqlc.arg(after_ts) AND node_id > sqlc.arg(after_node))
+     OR (ts_ms = sqlc.arg(after_ts) AND node_id = sqlc.arg(after_node) AND incarnation > sqlc.arg(after_inc))
+     OR (ts_ms = sqlc.arg(after_ts) AND node_id = sqlc.arg(after_node) AND incarnation = sqlc.arg(after_inc) AND seq > sqlc.arg(after_seq))
+  )
+ORDER BY ts_ms, node_id, incarnation, seq
+LIMIT sqlc.arg(row_limit);
+
 -- name: LatestHeartbeats :many
 -- Newest heartbeats of a monitor, optionally of one node.
 SELECT * FROM heartbeats
@@ -200,11 +217,28 @@ ON CONFLICT (node_id, incarnation) DO UPDATE SET seq = MAX(seq, excluded.seq);
 -- name: ListStreamPositions :many
 SELECT node_id, incarnation, seq FROM stream_positions ORDER BY node_id, incarnation;
 
+-- name: ListNodeStreamPositions :many
+SELECT node_id, incarnation, seq FROM stream_positions WHERE node_id = ? ORDER BY incarnation;
+
+-- name: DeleteStreamPosition :exec
+DELETE FROM stream_positions WHERE node_id = ? AND incarnation = ?;
+
+-- name: StreamHasHeartbeats :one
+SELECT EXISTS(SELECT 1 FROM heartbeats WHERE node_id = ? AND incarnation = ?) AS has_rows;
+
 -- name: ListStreamSeqsAfter :many
 -- Seqs only, to find the contiguous run above a position; the heartbeats primary
 -- key serves the range.
 SELECT seq FROM heartbeats
 WHERE node_id = sqlc.arg(node_id) AND incarnation = sqlc.arg(incarnation) AND seq > sqlc.arg(after_seq)
+ORDER BY seq
+LIMIT sqlc.arg(row_limit);
+
+-- name: ListStreamSeqsRange :many
+-- Seqs only within (after_seq, until_seq], backed by the heartbeats primary key.
+SELECT seq FROM heartbeats
+WHERE node_id = sqlc.arg(node_id) AND incarnation = sqlc.arg(incarnation)
+  AND seq > sqlc.arg(after_seq) AND seq <= sqlc.arg(until_seq)
 ORDER BY seq
 LIMIT sqlc.arg(row_limit);
 

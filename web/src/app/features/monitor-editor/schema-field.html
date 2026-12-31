@@ -227,13 +227,23 @@
       @if (group().enabled) {
         <div class="form-stack">
           @for (prop of properties(); track prop.key) {
-            <app-schema-field
-              [schema]="prop.schema"
-              [control]="group().controls[prop.key]"
-              [required]="prop.required"
-              [i18nPrefix]="i18nPrefix()"
-              [path]="childPath(prop.key)"
-            />
+            @if (!isPlaceholderSecrets(prop.key)) {
+              <app-schema-field
+                [schema]="prop.schema"
+                [control]="group().controls[prop.key]"
+                [required]="prop.required"
+                [i18nPrefix]="i18nPrefix()"
+                [path]="childPath(prop.key)"
+              />
+            }
+            @if (placeholderSecretsFor(prop.key); as rows) {
+              <app-secret-placeholders
+                [text]="group().controls[prop.key]"
+                [rows]="rows"
+                helpKey="secretPlaceholders.help.http"
+                [allOrNothing]="true"
+              />
+            }
           }
         </div>
       }

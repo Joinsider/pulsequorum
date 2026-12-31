@@ -20,6 +20,9 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
+
+	"github.com/joinsider/pulsequorum/internal/store"
 )
 
 // KeySize is the size of KEKs and DEKs in bytes (AES-256).
@@ -47,6 +50,107 @@ type KEK struct {
 	// generated keeps a generated key for the hand-over to joining voters
 	// (ADR 0011 option B); external keys are never kept or handed over.
 	generated []byte
+	// previous is the master key this one replaces. It only unwraps data keys
+	// until all of them are wrapped with the new key (ADR 0049).
+	previous *KEK
+}
+
+// MasterKeys names the configured master keys. Key and KeyFile are the key in
+// use (see LoadKEK); Previous and PreviousFile are the key it replaces.
+type MasterKeys struct {
+	Key, KeyFile           string
+	Previous, PreviousFile string
+}
+
+// LoadKEKs loads the master key and, during a rotation, the previous one
+// (MASTER_KEY_PREVIOUS or MASTER_KEY_PREVIOUS_FILE).
+func LoadKEKs(dataDir string, keys MasterKeys) (*KEK, error) {
+	var previous *KEK
+	switch {
+	case keys.Previous != "" && keys.PreviousFile != "":
+		return nil, errors.New("set either MASTER_KEY_PREVIOUS or MASTER_KEY_PREVIOUS_FILE, not both")
+	case keys.Previous != "":
+		key, err := decodeKey([]byte(keys.Previous))
+		if err != nil {
+			return nil, fmt.Errorf("MASTER_KEY_PREVIOUS: %w", err)
+		}
+		if previous, err = newKEK(key, SourceEnv); err != nil {
+			return nil, err
+		}
+	case keys.PreviousFile != "":
+		raw, err := os.ReadFile(keys.PreviousFile)
+		if err != nil {
+			return nil, fmt.Errorf("MASTER_KEY_PREVIOUS_FILE: %w", err)
+		}
+		key, err := decodeKey(raw)
+		if err != nil {
+			return nil, fmt.Errorf("MASTER_KEY_PREVIOUS_FILE %s: %w", keys.PreviousFile, err)
+		}
+		if previous, err = newKEK(key, SourceFile); err != nil {
+			return nil, err
+		}
+	}
+	if previous != nil && keys.Key == "" && keys.KeyFile == "" {
+		// Every voter would generate a key of its own.
+		path := filepath.Join(dataDir, GeneratedKEKFile)
+		if _, err := os.Stat(path); err != nil {
+			return nil, fmt.Errorf("a previous master key is set, but the new one is missing: %w", err)
+		}
+	}
+	kek, err := LoadKEK(dataDir, keys.Key, keys.KeyFile)
+	if err != nil {
+		return nil, err
+	}
+	if previous != nil && previous.Fingerprint != kek.Fingerprint {
+		kek.previous = previous
+	}
+	return kek, nil
+}
+
+// Fingerprints returns the fingerprints of all loaded master keys, the one in
+// use first.
+func (k *KEK) Fingerprints() []string {
+	if k.previous == nil {
+		return []string{k.Fingerprint}
+	}
+	return []string{k.Fingerprint, k.previous.Fingerprint}
+}
+
+// ForFingerprint returns the loaded master key with this fingerprint.
+func (k *KEK) ForFingerprint(fingerprint string) (*KEK, bool) {
+	switch {
+	case fingerprint == k.Fingerprint:
+		return k, true
+	case k.previous != nil && fingerprint == k.previous.Fingerprint:
+		return k.previous, true
+	}
+	return nil, false
+}
+
+// InUse returns the master key that wraps the stored data keys. New data keys
+// have to use the same one: until the rewrap every voter can read it, while the
+// new key may still be missing on some. Without data keys it is k.
+func (k *KEK) InUse(keys []store.SecretKey) (*KEK, error) {
+	if len(keys) == 0 {
+		return k, nil
+	}
+	fingerprint := keys[len(keys)-1].KEKFingerprint
+	used, ok := k.ForFingerprint(fingerprint)
+	if !ok {
+		return nil, fmt.Errorf("%w: the data keys are wrapped with master key %s, this node has %s",
+			ErrKEKMismatch, fingerprint, strings.Join(k.Fingerprints(), " and "))
+	}
+	return used, nil
+}
+
+// UnwrapStored unwraps a stored data key with the master key it names.
+func (k *KEK) UnwrapStored(key store.SecretKey) ([]byte, error) {
+	used, ok := k.ForFingerprint(key.KEKFingerprint)
+	if !ok {
+		return nil, fmt.Errorf("%w: data key %s is wrapped with master key %s, this node has %s",
+			ErrKEKMismatch, key.KeyID, key.KEKFingerprint, strings.Join(k.Fingerprints(), " and "))
+	}
+	return used.Unwrap(key.KeyID, key.WrappedDEK)
 }
 
 // Transferable returns the key for a joining voter, only if it was generated

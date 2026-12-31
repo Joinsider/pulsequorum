@@ -150,10 +150,11 @@ func (*Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessage
 	if err != nil {
 		return checker.Down(err, int(time.Since(start).Milliseconds()), nil)
 	}
-	details := map[string]any{"resolvedIp": ip.String(), "mode": env.ICMPMode}
+	details := map[string]any{"mode": env.ICMPMode}
 	if err := env.Dialer.Allow(ip); err != nil {
 		return checker.Down(err, 0, details)
 	}
+	details["resolvedIp"] = ip.String()
 
 	stats, err := ping(ctx, ip, env.ICMPMode, cfg.Count, time.Duration(cfg.IntervalMs)*time.Millisecond)
 	if err != nil {

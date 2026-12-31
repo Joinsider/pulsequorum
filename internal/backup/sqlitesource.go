@@ -137,12 +137,12 @@ func (s *SQLiteSource) Each(ctx context.Context, typ string, fn func(d any) erro
 			})
 	case TypeNotificationChannel:
 		return stateEachRows(ctx, s.db, `SELECT tenant_id, id, name, kind, url_enc, webhook_method,
-			webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision,
+			webhook_headers_json, webhook_template, webhook_secrets_json, events_json, is_default, state, last_error, revision,
 			created_ms, updated_ms FROM notification_channels ORDER BY tenant_id, id`, fn,
 			func(r *sql.Rows) (NotificationChannel, error) {
 				var v NotificationChannel
 				err := r.Scan(&v.TenantID, &v.ID, &v.Name, &v.Kind, &v.URLEnc, &v.WebhookMethod,
-					&v.WebhookHeadersJSON, &v.WebhookTemplate, &v.EventsJSON, &v.IsDefault, &v.State,
+					&v.WebhookHeadersJSON, &v.WebhookTemplate, &v.WebhookSecretsJSON, &v.EventsJSON, &v.IsDefault, &v.State,
 					&v.LastError, &v.Revision, &v.CreatedMs, &v.UpdatedMs)
 				return v, err
 			})
@@ -179,6 +179,13 @@ func (s *SQLiteSource) Each(ctx context.Context, typ string, fn func(d any) erro
 			var v StatusPage
 			err := r.Scan(&v.TenantID, &v.ID, &v.Slug, &v.Published, &v.DocumentJSON, &v.Revision,
 				&v.CreatedMs, &v.UpdatedMs)
+			return v, err
+		})
+	case TypeStatusPageSlugTombstone:
+		return stateEachRows(ctx, s.db, `SELECT slug, owner_tenant_id, deleted_ms, expires_ms
+			FROM status_page_slug_tombstones ORDER BY slug`, fn, func(r *sql.Rows) (StatusPageSlugTombstone, error) {
+			var v StatusPageSlugTombstone
+			err := r.Scan(&v.Slug, &v.OwnerTenantID, &v.DeletedMs, &v.ExpiresMs)
 			return v, err
 		})
 	case TypeAPIToken:

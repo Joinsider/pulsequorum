@@ -20,20 +20,21 @@ import (
 // srcRecords maps every exported table of state.db to its record value.
 // monitor_tags has no entry: it is covered by Monitor.Tags (see the guard).
 var srcRecords = map[string]any{
-	"plans":                  Plan{},
-	"tenants":                Tenant{},
-	"deleted_tenants":        DeletedTenant{},
-	"users":                  User{},
-	"notification_channels":  NotificationChannel{},
-	"monitors":               Monitor{},
-	"push_monitors":          PushMonitor{},
-	"monitor_channels":       MonitorChannel{},
-	"maintenance_windows":    MaintenanceWindow{},
-	"status_pages":           StatusPage{},
-	"api_tokens":             APIToken{},
-	"incidents":              Incident{},
-	"monitor_status_history": StatusHistory{},
-	"audit_log":              Audit{},
+	"plans":                       Plan{},
+	"tenants":                     Tenant{},
+	"deleted_tenants":             DeletedTenant{},
+	"users":                       User{},
+	"notification_channels":       NotificationChannel{},
+	"monitors":                    Monitor{},
+	"push_monitors":               PushMonitor{},
+	"monitor_channels":            MonitorChannel{},
+	"maintenance_windows":         MaintenanceWindow{},
+	"status_pages":                StatusPage{},
+	"status_page_slug_tombstones": StatusPageSlugTombstone{},
+	"api_tokens":                  APIToken{},
+	"incidents":                   Incident{},
+	"monitor_status_history":      StatusHistory{},
+	"audit_log":                   Audit{},
 }
 
 // srcOpenDB opens path with the driver the production store uses.
@@ -191,9 +192,9 @@ func srcSeed(t *testing.T, db *sql.DB) {
 			created_ms, updated_ms, last_login_ms)
 			VALUES ('t-a', 'u-1', 'alice', 'Alice', 'hash-u1', 'admin', 0, 1, 40, 41, 42)`,
 		`INSERT INTO notification_channels (tenant_id, id, name, kind, url_enc, webhook_method,
-			webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision,
+			webhook_headers_json, webhook_template, webhook_secrets_json, events_json, is_default, state, last_error, revision,
 			created_ms, updated_ms)
-			VALUES ('t-a', 'ch-1', 'Ops', 'webhook', 'ct:url', 'POST', '{"X-Key":"ct:hdr"}', '', '["down"]',
+			VALUES ('t-a', 'ch-1', 'Ops', 'webhook', 'ct:url', 'POST', '{"X-Key":"ct:hdr"}', '', '{"S":"ct:sec"}', '["down"]',
 			1, 'ok', '', 1, 50, 51)`,
 		`INSERT INTO monitors (tenant_id, id, name, description, type, config_json, interval_s, timeout_s,
 			retries, recovery_threshold, resend_interval_min, assignment_json, consensus_policy, paused,
@@ -213,6 +214,8 @@ func srcSeed(t *testing.T, db *sql.DB) {
 		`INSERT INTO status_pages (tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms)
 			VALUES ('t-a', 'sp-1', 'main-status', 1, '{"title":"Main","description":"","language":"en",` +
 			`"timezone":"UTC","groups":[]}', 2, 72, 73)`,
+		`INSERT INTO status_page_slug_tombstones (slug, owner_tenant_id, deleted_ms, expires_ms)
+			VALUES ('old-status', 't-a', 74, 75)`,
 		`INSERT INTO api_tokens (id, tenant_id, scope, name, role, secret_hash, created_ms, expires_ms,
 			created_by_kind, created_by_id, created_by_name)
 			VALUES ('tok-1', 't-a', 'tenant', 'ci', 'viewer', 'hash-tok-1', 80, 900, 'user', 'u-1', 'alice')`,
@@ -305,8 +308,9 @@ func TestSQLiteSourceEach(t *testing.T) {
 	seeded := map[string]int{
 		TypePlan: 1, TypeTenant: 2, TypeDeletedTenant: 1, TypeUser: 1, TypeNotificationChannel: 1,
 		TypeMonitor: 2, TypePushMonitor: 2, TypeMonitorChannel: 1, TypeMaintenanceWindow: 1, TypeStatusPage: 1,
-		TypeAPIToken: 1,
-		TypeIncident: 1, TypeStatusHistory: 1, TypeAudit: 1,
+		TypeStatusPageSlugTombstone: 1,
+		TypeAPIToken:                1,
+		TypeIncident:                1, TypeStatusHistory: 1, TypeAudit: 1,
 	}
 	baseline := map[string]int{}
 	for typ := range seeded {

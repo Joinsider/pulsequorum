@@ -24,6 +24,8 @@ type Policy struct {
 	targets *probepolicy.Targets
 }
 
+var _ checker.SSRFReporter = (*Policy)(nil)
+
 // reasonTargetPolicy is the BlockedError reason of the local target policy.
 const reasonTargetPolicy = "local probe target policy"
 
@@ -72,15 +74,51 @@ func (p *Policy) CheckAddrPort(ap netip.AddrPort) error {
 	return nil
 }
 
+// SSRFActive implements checker.SSRFReporter.
+func (p *Policy) SSRFActive() bool {
+	return p.localSSRF || (!p.privateProbe && p.remoteSSRF.Load())
+}
+
 func (p *Policy) checkSSRF(ip netip.Addr) error {
-	if p.privateProbe {
-		if p.localSSRF {
-			return p.block.Check(ip)
-		}
-		return nil
-	}
-	if p.localSSRF || p.remoteSSRF.Load() {
+	if p.SSRFActive() {
 		return p.block.Check(ip)
 	}
 	return nil
+}
+
+type denyAllPolicy struct{}
+
+func (denyAllPolicy) Check(ip netip.Addr) error {
+	return &checker.BlockedError{Addr: ip, Reason: "learned voters disabled by PROBE_ALLOW_VOTERS"}
+}
+
+func (denyAllPolicy) CheckAddrPort(ap netip.AddrPort) error {
+	return &checker.BlockedError{Addr: ap.Addr(), Reason: "learned voters disabled by PROBE_ALLOW_VOTERS"}
+}
+
+// DenyAllAddressPolicy blocks every dialed address (used when learned voters
+// are disabled via PROBE_ALLOW_VOTERS=seeds or private/loopback defaults).
+func DenyAllAddressPolicy() checker.AddressPolicy { return denyAllPolicy{} }
+
+type targetsOnlyPolicy struct {
+	targets *probepolicy.Targets
+}
+
+func (p targetsOnlyPolicy) Check(ip netip.Addr) error {
+	if !p.targets.AllowIP(ip) {
+		return &checker.BlockedError{Addr: ip, Reason: "learned voter blocked by PROBE_ALLOW_VOTERS"}
+	}
+	return nil
+}
+
+func (p targetsOnlyPolicy) CheckAddrPort(ap netip.AddrPort) error {
+	if !p.targets.AllowAddrPort(ap) {
+		return &checker.BlockedError{Addr: ap.Addr(), Reason: "learned voter blocked by PROBE_ALLOW_VOTERS"}
+	}
+	return nil
+}
+
+// TargetsAddressPolicy restricts dialed learned voter connections to t.
+func TargetsAddressPolicy(t *probepolicy.Targets) checker.AddressPolicy {
+	return targetsOnlyPolicy{targets: t}
 }

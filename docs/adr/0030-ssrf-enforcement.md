@@ -119,3 +119,5 @@ The exemption for private probes (FA-SEC-SSRF) is implemented only with AP-5.2. 
 |------------|----------|----------------|----------------------------------------------------------------------------------------------------------|
 | 2026-11-18 | Proposed | Claude         | direction questions decided in the chat: first 1C, 2B, 3B; question 1 changed to 1A afterwards          |
 | 2026-11-18 | Accepted | Project owner  | accepted in the chat ("Accept ADR 30"), entered by Claude                                                |
+
+> **Amendment (2026-12-29, [ADR 0049](0049-security-audit-hardening.md)):** Section 3's exception leaving non-A/AAAA DNS queries on the system resolver is superseded when `SSRF_PROTECTION=on`. Non-A/AAAA queries require either a monitor-configured public resolver or `DNS_PUBLIC_RESOLVER`, and `dnscheck` also supports `dot` and `doh` transports through the SSRF-protected dialer.

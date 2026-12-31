@@ -35,11 +35,12 @@ type fakeClusterAdmin struct {
 	gotActor  *pb.Actor
 	tokenCall int
 
-	removal    membership.Removal
-	removeErr  error
-	removedID  string
-	removedBy  string
-	removeCall int
+	removal      membership.Removal
+	removeErr    error
+	removedID    string
+	removedBy    string
+	removedActor *pb.Actor
+	removeCall   int
 
 	members    []cluster.Member
 	membersErr error
@@ -57,10 +58,11 @@ func (f *fakeClusterAdmin) CreateJoinToken(_ context.Context, role pki.Role, ten
 	return f.token, f.expires, f.tokenErr
 }
 
-func (f *fakeClusterAdmin) Remove(_ context.Context, nodeID, requestedBy string) (membership.Removal, error) {
+func (f *fakeClusterAdmin) Remove(_ context.Context, nodeID string, actor *pb.Actor) (membership.Removal, error) {
 	f.removeCall++
 	f.removedID = nodeID
-	f.removedBy = requestedBy
+	f.removedActor = actor
+	f.removedBy = actor.GetId()
 	return f.removal, f.removeErr
 }
 
@@ -108,6 +110,8 @@ func TestClusterAdminRequiresPlatformAdmin(t *testing.T) {
 		body               any
 	}{
 		{"create join token", "POST", "/api/v1/admin/join-tokens", map[string]any{"role": "voter"}},
+		{"list join tokens", "GET", "/api/v1/admin/join-tokens", nil},
+		{"revoke join token", "DELETE", "/api/v1/admin/join-tokens/x", nil},
 		{"list nodes", "GET", "/api/v1/admin/nodes", nil},
 		{"remove node", "DELETE", "/api/v1/admin/nodes/n2", nil},
 	}
@@ -257,8 +261,8 @@ func TestRemoveClusterNode(t *testing.T) {
 		if fake.removedID != "n2" {
 			t.Errorf("removed %q, want n2", fake.removedID)
 		}
-		if fake.removedBy == "" {
-			t.Error("the removal does not name the requesting admin")
+		if fake.removedBy == "" || fake.removedActor == nil || fake.removedActor.GetKind() != pb.Actor_KIND_USER || fake.removedActor.GetId() != "u-platform-admin" {
+			t.Errorf("the removal does not carry the requesting admin actor: %+v", fake.removedActor)
 		}
 	})
 	t.Run("removed without warning", func(t *testing.T) {

@@ -29,12 +29,16 @@ import (
 const (
 	// maxMaintenanceMinutes is the longest allowed window per occurrence (one week).
 	maxMaintenanceMinutes = 7 * 24 * 60
+	// maxMaintenanceWindowsPerTenant bounds maintenance windows per tenant.
+	maxMaintenanceWindowsPerTenant = 100
 	// defaultTimezone applies to recurring schedules without a time zone.
 	defaultTimezone = "UTC"
 
 	fieldScheduleEndsAt          = "/schedule/endsAt"
 	fieldScheduleDurationMinutes = "/schedule/durationMinutes"
 )
+
+var minMaintenanceDate = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
 // ListMaintenanceWindows returns the maintenance windows of the caller's tenant.
 func (h *Handlers) ListMaintenanceWindows(ctx context.Context, _ gen.ListMaintenanceWindowsRequestObject) (gen.ListMaintenanceWindowsResponseObject, error) {
@@ -64,7 +68,16 @@ func (h *Handlers) CreateMaintenanceWindow(ctx context.Context, req gen.CreateMa
 	if err != nil {
 		return nil, err
 	}
-	doc, err := h.maintenanceDocument(ctx, p.TenantID, req.Body)
+	existing, err := h.deps.State.ListMaintenanceWindows(ctx, p.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	if len(existing) >= maxMaintenanceWindowsPerTenant {
+		return nil, &Problem{Status: http.StatusUnprocessableEntity, Title: problemTitleValidationFailed,
+			Detail: fmt.Sprintf("maximum of %d maintenance windows per tenant reached", maxMaintenanceWindowsPerTenant)}
+	}
+	now := h.deps.Now()
+	doc, err := h.maintenanceDocument(ctx, p.TenantID, req.Body, now)
 	if err != nil {
 		return nil, err
 	}
@@ -89,7 +102,7 @@ func (h *Handlers) CreateMaintenanceWindow(ctx context.Context, req gen.CreateMa
 	if err != nil {
 		return nil, err
 	}
-	out, err := apiMaintenance(w, h.deps.Now())
+	out, err := apiMaintenance(w, now)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +137,8 @@ func (h *Handlers) UpdateMaintenanceWindow(ctx context.Context, req gen.UpdateMa
 	if err != nil {
 		return nil, err
 	}
-	doc, err := h.maintenanceDocument(ctx, p.TenantID, req.Body)
+	now := h.deps.Now()
+	doc, err := h.maintenanceDocument(ctx, p.TenantID, req.Body, now)
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +153,7 @@ func (h *Handlers) UpdateMaintenanceWindow(ctx context.Context, req gen.UpdateMa
 	if err != nil {
 		return nil, err
 	}
-	out, err := apiMaintenance(w, h.deps.Now())
+	out, err := apiMaintenance(w, now)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +189,7 @@ func (h *Handlers) maintenanceWindow(ctx context.Context, p auth.Principal, id u
 
 // maintenanceDocument validates the input and fills defaults (FA-MNT-01).
 // Field errors are reported together as 422.
-func (h *Handlers) maintenanceDocument(ctx context.Context, tenantID string, in *gen.MaintenanceWindowInput) (cluster.MaintenanceDocument, error) {
+func (h *Handlers) maintenanceDocument(ctx context.Context, tenantID string, in *gen.MaintenanceWindowInput, now time.Time) (cluster.MaintenanceDocument, error) {
 	if in == nil {
 		return cluster.MaintenanceDocument{}, &Problem{Status: http.StatusBadRequest, Title: "Bad Request", Detail: "request body is required"}
 	}
@@ -207,7 +221,7 @@ func (h *Handlers) maintenanceDocument(ctx context.Context, tenantID string, in 
 	fields = append(fields, idFields...)
 	doc.MonitorIDs = monitorIDs
 
-	sched, schedFields := maintenanceSchedule(in.Schedule)
+	sched, schedFields := maintenanceSchedule(in.Schedule, now)
 	fields = append(fields, schedFields...)
 	if len(schedFields) == 0 {
 		if _, err := maintenance.Compile(sched); err != nil {
@@ -226,15 +240,22 @@ func (h *Handlers) maintenanceDocument(ctx context.Context, tenantID string, in 
 // maintenanceSchedule converts the schedule input to the stored form and
 // checks the fields that depend on the kind. The cron expression and the
 // bounds are checked later by maintenance.Compile.
-func maintenanceSchedule(in gen.MaintenanceSchedule) (store.MaintenanceSchedule, []checker.FieldError) {
+func maintenanceSchedule(in gen.MaintenanceSchedule, now time.Time) (store.MaintenanceSchedule, []checker.FieldError) {
 	var fields []checker.FieldError
 	add := func(field, msg string) { fields = append(fields, checker.FieldError{Field: field, Message: msg}) }
 
 	s := store.MaintenanceSchedule{Kind: string(in.Kind)}
+	maxAllowed := now.AddDate(10, 0, 0)
 	if in.StartsAt != nil {
+		if in.StartsAt.Before(minMaintenanceDate) || in.StartsAt.After(maxAllowed) {
+			add("/schedule/startsAt", "must be between year 2000 and 10 years from now")
+		}
 		s.StartsMs = in.StartsAt.UnixMilli()
 	}
 	if in.EndsAt != nil {
+		if in.EndsAt.Before(minMaintenanceDate) || in.EndsAt.After(maxAllowed) {
+			add(fieldScheduleEndsAt, "must be between year 2000 and 10 years from now")
+		}
 		s.EndsMs = in.EndsAt.UnixMilli()
 	}
 	reversed := in.StartsAt != nil && in.EndsAt != nil && !in.EndsAt.After(*in.StartsAt)
@@ -293,6 +314,11 @@ func validateRecurringSchedule(in gen.MaintenanceSchedule, reversed bool, s *sto
 func applyScheduleTimezone(in gen.MaintenanceSchedule, s *store.MaintenanceSchedule, add func(string, string)) {
 	if in.Timezone != nil && strings.TrimSpace(*in.Timezone) != "" {
 		s.Timezone = strings.TrimSpace(*in.Timezone)
+		// "Local" would depend on whichever voter handles the request.
+		if s.Timezone == "Local" {
+			add("/schedule/timezone", "unknown time zone "+s.Timezone)
+			return
+		}
 		if _, err := time.LoadLocation(s.Timezone); err != nil {
 			add("/schedule/timezone", "unknown time zone "+s.Timezone)
 		}

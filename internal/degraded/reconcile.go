@@ -693,6 +693,9 @@ func (g *GapJob) reevaluateMonitor(ctx context.Context, m store.Monitor) bool {
 		// The status moved on meanwhile; the live aggregator covers it.
 		g.opts.Logger.Info("degraded: gap changed meanwhile, skipped", "tenant", m.TenantID, "monitor", m.ID, "err", err)
 		return true
+	case errors.Is(err, cluster.ErrEncodeCommand), errors.Is(err, cluster.ErrInvalidCommand), errors.Is(err, store.ErrNotFound):
+		g.opts.Logger.Error("degraded: gap command permanently rejected, skipped", "tenant", m.TenantID, "monitor", m.ID, "err", err)
+		return true
 	default:
 		// Any other failure leaves the job open: the next tick retries it.
 		g.opts.Logger.Warn("degraded: re-evaluate gap, retrying", "tenant", m.TenantID, "monitor", m.ID, "err", err)

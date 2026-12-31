@@ -283,6 +283,15 @@ func applyRecordMonitorHistory(ctx context.Context, tx store.StateTx, cmd *pb.Co
 	if err := openReevaluatedIncidents(ctx, tx, tenantID, monitorID, entries); err != nil {
 		return nil, err
 	}
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel {
+		if err := tx.TrimMonitorIncidents(ctx, tenantID, monitorID, MaxResolvedIncidentsPerMonitor); err != nil {
+			return nil, storeError(err)
+		}
+	}
 
 	last := entries[len(entries)-1]
 	lastStatus := store.MonitorStatus(last.GetStatus())

@@ -39,6 +39,8 @@ const (
 	searchYears = 5
 	// dstSlack covers any zone offset and any single transition near a local time.
 	dstSlack = 24 * time.Hour
+	// dstShiftMax bounds backward scan slack after the latest non-matching end (all IANA DST shifts are <= 2h).
+	dstShiftMax = 3 * time.Hour
 )
 
 // Schedule is a validated, compiled maintenance schedule.
@@ -63,47 +65,53 @@ type Schedule struct {
 func Compile(s store.MaintenanceSchedule) (*Schedule, error) {
 	switch s.Kind {
 	case store.ScheduleOnce:
-		if s.Cron != "" {
-			return nil, fmt.Errorf("maintenance: once schedule must not set cron %q", s.Cron)
-		}
-		if s.StartsMs >= s.EndsMs {
-			return nil, fmt.Errorf("maintenance: once schedule needs startsMs < endsMs, got %d and %d", s.StartsMs, s.EndsMs)
-		}
-		return &Schedule{
-			once:     true,
-			onceFrom: time.UnixMilli(s.StartsMs).UTC(),
-			onceTo:   time.UnixMilli(s.EndsMs).UTC(),
-		}, nil
-
+		return compileOnce(s)
 	case store.ScheduleRecurring:
-		cron, err := ParseCron(s.Cron)
-		if err != nil {
-			return nil, fmt.Errorf("maintenance: recurring schedule: %w", err)
-		}
-		if s.DurationMinutes < 1 || s.DurationMinutes > maxDurationMinutes {
-			return nil, fmt.Errorf("maintenance: durationMinutes must be 1..%d, got %d", maxDurationMinutes, s.DurationMinutes)
-		}
-		loc := time.UTC
-		if s.Timezone != "" {
-			loc, err = time.LoadLocation(s.Timezone)
-			if err != nil {
-				return nil, fmt.Errorf("maintenance: timezone %q: %w", s.Timezone, err)
-			}
-		}
-		if s.StartsMs != 0 && s.EndsMs != 0 && s.StartsMs >= s.EndsMs {
-			return nil, fmt.Errorf("maintenance: startsMs must be before endsMs, got %d and %d", s.StartsMs, s.EndsMs)
-		}
-		return &Schedule{
-			cron:     cron,
-			duration: time.Duration(s.DurationMinutes) * time.Minute,
-			loc:      loc,
-			startsMs: s.StartsMs,
-			endsMs:   s.EndsMs,
-		}, nil
-
+		return compileRecurring(s)
 	default:
 		return nil, fmt.Errorf("maintenance: unknown schedule kind %q", s.Kind)
 	}
+}
+
+func compileOnce(s store.MaintenanceSchedule) (*Schedule, error) {
+	if s.Cron != "" {
+		return nil, fmt.Errorf("maintenance: once schedule must not set cron %q", s.Cron)
+	}
+	if s.StartsMs >= s.EndsMs {
+		return nil, fmt.Errorf("maintenance: once schedule needs startsMs < endsMs, got %d and %d", s.StartsMs, s.EndsMs)
+	}
+	return &Schedule{
+		once:     true,
+		onceFrom: time.UnixMilli(s.StartsMs).UTC(),
+		onceTo:   time.UnixMilli(s.EndsMs).UTC(),
+	}, nil
+}
+
+func compileRecurring(s store.MaintenanceSchedule) (*Schedule, error) {
+	cron, err := ParseCron(s.Cron)
+	if err != nil {
+		return nil, fmt.Errorf("maintenance: recurring schedule: %w", err)
+	}
+	if s.DurationMinutes < 1 || s.DurationMinutes > maxDurationMinutes {
+		return nil, fmt.Errorf("maintenance: durationMinutes must be 1..%d, got %d", maxDurationMinutes, s.DurationMinutes)
+	}
+	loc := time.UTC
+	if s.Timezone != "" {
+		loc, err = time.LoadLocation(s.Timezone)
+		if err != nil {
+			return nil, fmt.Errorf("maintenance: timezone %q: %w", s.Timezone, err)
+		}
+	}
+	if s.StartsMs != 0 && s.EndsMs != 0 && s.StartsMs >= s.EndsMs {
+		return nil, fmt.Errorf("maintenance: startsMs must be before endsMs, got %d and %d", s.StartsMs, s.EndsMs)
+	}
+	return &Schedule{
+		cron:     cron,
+		duration: time.Duration(s.DurationMinutes) * time.Minute,
+		loc:      loc,
+		startsMs: s.StartsMs,
+		endsMs:   s.EndsMs,
+	}, nil
 }
 
 // Occurrence returns the window active at at (start <= at < end). When
@@ -116,24 +124,75 @@ func (s *Schedule) Occurrence(at time.Time) (start, end time.Time, ok bool) {
 		}
 		return time.Time{}, time.Time{}, false
 	}
+	lo, hi, valid := s.occurrenceRange(at)
+	if !valid {
+		return time.Time{}, time.Time{}, false
+	}
+	first := civilDay(lo.In(s.loc))
+	last := civilDay(hi.In(s.loc)).AddDate(0, 0, 1)
+	stopBefore := at.Add(-dstShiftMax)
+	for day := last; !day.Before(first); day = day.AddDate(0, 0, -1) {
+		if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
+			continue
+		}
+		st, en, found, stop := s.occurrenceOnDay(day, at, stopBefore)
+		if found || stop {
+			return st, en, found
+		}
+	}
+	return time.Time{}, time.Time{}, false
+}
 
-	// A start st is a candidate if at-duration < st <= at. Local days are
-	// scanned with slack on both sides because a local wall time can map to
-	// an instant on an adjacent UTC day.
-	first := civilDay(at.Add(-s.duration - 2*dstSlack).In(s.loc))
-	last := civilDay(at.In(s.loc)).AddDate(0, 0, 1)
-	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
-		for _, st := range s.startsOn(day) {
-			en := st.Add(s.duration)
-			if st.After(at) || !at.Before(en) || !s.inBounds(st) {
+func (s *Schedule) occurrenceRange(at time.Time) (time.Time, time.Time, bool) {
+	if s.startsMs != 0 && at.UnixMilli() < s.startsMs {
+		return time.Time{}, time.Time{}, false
+	}
+	if s.endsMs != 0 && !at.Before(time.UnixMilli(s.endsMs).Add(s.duration)) {
+		return time.Time{}, time.Time{}, false
+	}
+	// A start st is a candidate if at-duration < st <= at. Search backwards
+	// lazily from the latest candidate day and return the first match (since
+	// duration is constant, the latest start also has the latest end).
+	lo := at.Add(-s.duration - 2*dstSlack)
+	hi := at
+	if s.startsMs != 0 {
+		if startsAt := time.UnixMilli(s.startsMs).Add(-dstSlack); startsAt.After(lo) {
+			lo = startsAt
+		}
+	}
+	if s.endsMs != 0 {
+		if endsAt := time.UnixMilli(s.endsMs); endsAt.Before(hi) {
+			hi = endsAt
+		}
+	}
+	return lo, hi, !hi.Before(lo)
+}
+
+func (s *Schedule) occurrenceOnDay(day, at, stopBefore time.Time) (start, end time.Time, found, stop bool) {
+	for hour := 23; hour >= 0; hour-- {
+		for minute := 59; minute >= 0; minute-- {
+			if !s.cron.matchesClock(hour, minute) {
 				continue
 			}
-			if !ok || en.After(end) {
-				start, end, ok = st, en, true
+			st, en, found, stop := s.occurrenceAt(day, hour, minute, at, stopBefore)
+			if found || stop {
+				return st, en, found, stop
 			}
 		}
 	}
-	return start, end, ok
+	return time.Time{}, time.Time{}, false, false
+}
+
+func (s *Schedule) occurrenceAt(day time.Time, hour, minute int, at, stopBefore time.Time) (start, end time.Time, found, stop bool) {
+	st := resolveLocal(day.Year(), day.Month(), day.Day(), hour, minute, s.loc)
+	en := st.Add(s.duration)
+	if st.After(at) || !s.inBounds(st) {
+		return time.Time{}, time.Time{}, false, false
+	}
+	if at.Before(en) {
+		return st, en, true, false
+	}
+	return time.Time{}, time.Time{}, false, en.Before(stopBefore)
 }
 
 // NextStart returns the first window start strictly after after. It searches
@@ -146,23 +205,56 @@ func (s *Schedule) NextStart(after time.Time) (time.Time, bool) {
 		}
 		return time.Time{}, false
 	}
-
-	local := after.In(s.loc)
-	first := civilDay(local).AddDate(0, 0, -1)
-	last := civilDay(local).AddDate(searchYears, 0, 1)
+	first, last, valid := s.nextStartRange(after)
+	if !valid {
+		return time.Time{}, false
+	}
 	for day := first; !day.After(last); day = day.AddDate(0, 0, 1) {
-		// Starts are monotonic in local time, so the first one past the
-		// end bound ends the search.
-		for _, st := range s.startsOn(day) {
-			if s.endsMs != 0 && st.UnixMilli() >= s.endsMs {
-				return time.Time{}, false
-			}
-			if s.inBounds(st) && st.After(after) {
-				return st, true
-			}
+		if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
+			continue
+		}
+		st, found, stop := s.nextStartOnDay(day, after)
+		if found || stop {
+			return st, found
 		}
 	}
 	return time.Time{}, false
+}
+
+func (s *Schedule) nextStartRange(after time.Time) (time.Time, time.Time, bool) {
+	if s.endsMs != 0 && s.endsMs <= after.UnixMilli() {
+		return time.Time{}, time.Time{}, false
+	}
+	last := civilDay(after.In(s.loc)).AddDate(searchYears, 0, 1)
+	searchFrom := after
+	if s.startsMs != 0 {
+		startsAt := time.UnixMilli(s.startsMs)
+		if startsAt.After(last.Add(dstSlack)) {
+			return time.Time{}, time.Time{}, false
+		}
+		if startsAt.After(searchFrom) {
+			searchFrom = startsAt
+		}
+	}
+	return civilDay(searchFrom.In(s.loc)).AddDate(0, 0, -1), last, true
+}
+
+func (s *Schedule) nextStartOnDay(day, after time.Time) (start time.Time, found, stop bool) {
+	for hour := 0; hour < 24; hour++ {
+		for minute := 0; minute < 60; minute++ {
+			if !s.cron.matchesClock(hour, minute) {
+				continue
+			}
+			st := resolveLocal(day.Year(), day.Month(), day.Day(), hour, minute, s.loc)
+			if s.endsMs != 0 && st.UnixMilli() >= s.endsMs {
+				return time.Time{}, false, true
+			}
+			if s.inBounds(st) && st.After(after) {
+				return st, true, false
+			}
+		}
+	}
+	return time.Time{}, false, false
 }
 
 // inBounds reports whether a recurring start lies within StartsMs and EndsMs.
@@ -172,23 +264,6 @@ func (s *Schedule) inBounds(st time.Time) bool {
 		return false
 	}
 	return s.endsMs == 0 || ms < s.endsMs
-}
-
-// startsOn returns the start instants of all matches on the civil day (a
-// UTC-coded date), in ascending order.
-func (s *Schedule) startsOn(day time.Time) []time.Time {
-	if !s.cron.matchesDate(day.Month(), day.Day(), day.Weekday()) {
-		return nil
-	}
-	var starts []time.Time
-	for hour := 0; hour < 24; hour++ {
-		for minute := 0; minute < 60; minute++ {
-			if s.cron.matchesClock(hour, minute) {
-				starts = append(starts, resolveLocal(day.Year(), day.Month(), day.Day(), hour, minute, s.loc))
-			}
-		}
-	}
-	return starts
 }
 
 // resolveLocal maps a wall-clock time in loc to the instant a window starts at.

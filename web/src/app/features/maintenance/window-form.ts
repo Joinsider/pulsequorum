@@ -124,11 +124,22 @@ export function toMaintenanceInput(
   return { ...base, schedule };
 }
 
+function resolveWindowTimezone(
+  tz: string | undefined,
+  recurring: boolean,
+  browserZone: string,
+): string {
+  if (tz && isValidTimeZone(tz)) {
+    return tz;
+  }
+  return recurring ? 'UTC' : browserZone;
+}
+
 /** Converts a stored window to form values, shown in its own time zone. */
 export function fromMaintenanceWindow(w: MaintenanceWindow, browserZone: string): WindowFormValue {
   const s = w.schedule;
   const recurring = s.kind === 'recurring';
-  const timezone = s.timezone || (recurring ? 'UTC' : browserZone);
+  const timezone = resolveWindowTimezone(s.timezone, recurring, browserZone);
   const base = emptyWindowValue(timezone);
   const simple = recurring && s.cron ? parseSimpleCron(s.cron) : null;
   const preset: PresetChoice = simple && simple.kind !== 'weekdays' ? simple.kind : 'custom';

@@ -158,6 +158,17 @@ func (h *Handlers) RemovePrivateProbe(ctx context.Context, req gen.RemovePrivate
 	if !owned {
 		return nil, notFound("probe")
 	}
+	if h.deps.ClusterAdmin != nil {
+		members, _, err := h.deps.ClusterAdmin.Members()
+		if err != nil {
+			return nil, &Problem{Status: http.StatusServiceUnavailable, Title: problemTitleServiceUnavailable, Detail: "cluster membership unavailable", RetryAfter: 1}
+		}
+		for _, m := range members {
+			if m.ID == req.ProbeId {
+				return nil, notFound("probe")
+			}
+		}
+	}
 
 	cmd := cluster.NewRevokeTenantProbe(uuid.NewString(), p.TenantID, req.ProbeId)
 	if _, err := h.apply(ctx, cmd); err != nil {

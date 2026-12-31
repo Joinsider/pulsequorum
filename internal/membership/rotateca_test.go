@@ -106,7 +106,7 @@ func TestRotateCADirectOnLeader(t *testing.T) {
 	t.Parallel()
 	f := newCAFixture(t)
 	svc := rotService(f, true, nil)
-	caller := uuid.NewString()
+	caller := "v2"
 	ctx := peerCtxWithCert(context.Background(), rotLeaf(t, caller))
 	_, err := svc.RotateCA(ctx, &pb.RotateCARequest{
 		Action: pb.RotateCARequest_ACTION_ROTATE, Manual: true, RequestedBy: uuid.NewString(),
@@ -127,7 +127,7 @@ func TestRotateCAForwardedByFollower(t *testing.T) {
 	f := newCAFixture(t)
 	client := &rotClient{resp: &pb.RotateCAResponse{Phase: caPhaseTrust}}
 	svc := rotService(f, false, client)
-	caller := uuid.NewString()
+	caller := "v2"
 	ctx := peerCtxWithCert(context.Background(), rotLeaf(t, caller))
 	st, err := svc.RotateCA(ctx, &pb.RotateCARequest{
 		Action: pb.RotateCARequest_ACTION_ROTATE, Force: true, Manual: true, RequestedBy: uuid.NewString(),
@@ -163,7 +163,7 @@ func TestRotateCAForwardedOnNonLeader(t *testing.T) {
 	f := newCAFixture(t)
 	client := &rotClient{}
 	svc := rotService(f, false, client)
-	ctx := metadata.NewIncomingContext(peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString())),
+	ctx := metadata.NewIncomingContext(peerCtxWithCert(context.Background(), rotLeaf(t, "v2")),
 		metadata.Pairs(forwardedKey, "1"))
 	_, err := svc.RotateCA(ctx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS, RequestedBy: uuid.NewString()})
 	if status.Code(err) != codes.Unavailable {
@@ -192,7 +192,7 @@ func TestRotateCAForwardedRequestValidation(t *testing.T) {
 			t.Parallel()
 			f := newCAFixture(t)
 			svc := rotService(f, true, nil)
-			ctx := metadata.NewIncomingContext(peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString())),
+			ctx := metadata.NewIncomingContext(peerCtxWithCert(context.Background(), rotLeaf(t, "v2")),
 				metadata.Pairs(forwardedKey, "1"))
 			_, err := svc.RotateCA(ctx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS, RequestedBy: tt.requestedBy})
 			if status.Code(err) != tt.want {
@@ -209,7 +209,7 @@ func TestRotateCAForwardedActor(t *testing.T) {
 	f := newCAFixture(t)
 	svc := rotService(f, true, nil)
 	named := uuid.NewString()
-	ctx := metadata.NewIncomingContext(peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString())),
+	ctx := metadata.NewIncomingContext(peerCtxWithCert(context.Background(), rotLeaf(t, "v2")),
 		metadata.Pairs(forwardedKey, "1"))
 	if _, err := svc.RotateCA(ctx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, RequestedBy: named}); err != nil {
 		t.Fatal(err)
@@ -240,7 +240,7 @@ func TestRotateCAFollowerWithoutLeader(t *testing.T) {
 					return nil, nil, errors.New("connection refused")
 				}
 			}
-			ctx := peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString()))
+			ctx := peerCtxWithCert(context.Background(), rotLeaf(t, "v2"))
 			_, err := svc.RotateCA(ctx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS})
 			if status.Code(err) != codes.Unavailable {
 				t.Errorf("code = %v (%v), want Unavailable", status.Code(err), err)
@@ -256,7 +256,7 @@ func TestRotateCAPreconditions(t *testing.T) {
 	f := newCAFixture(t)
 	svc := rotService(f, true, nil)
 	svc.Rotator = nil
-	ctx := peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString()))
+	ctx := peerCtxWithCert(context.Background(), rotLeaf(t, "v2"))
 	if _, err := svc.RotateCA(ctx, &pb.RotateCARequest{}); status.Code(err) != codes.Unimplemented {
 		t.Errorf("without rotator: %v, want Unimplemented", err)
 	}
@@ -264,6 +264,16 @@ func TestRotateCAPreconditions(t *testing.T) {
 	svc = rotService(f, true, nil)
 	if _, err := svc.RotateCA(context.Background(), &pb.RotateCARequest{}); status.Code(err) != codes.Unauthenticated {
 		t.Errorf("without certificate: %v, want Unauthenticated", err)
+	}
+
+	revokedCtx := peerCtxWithCert(context.Background(), rotLeaf(t, "v2"))
+	f.revoked = []store.RevokedNode{{NodeID: "v2"}}
+	if _, err := svc.RotateCA(revokedCtx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS}); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("revoked voter: %v, want PermissionDenied", err)
+	}
+	f.revoked = nil
+	if _, err := svc.RotateCA(peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString())), &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_STATUS}); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("non-member voter: %v, want PermissionDenied", err)
 	}
 }
 
@@ -303,7 +313,7 @@ func TestRotateCAServiceMapsRejections(t *testing.T) {
 	t.Parallel()
 	f := newCAFixture(t)
 	svc := rotService(f, true, nil)
-	ctx := peerCtxWithCert(context.Background(), rotLeaf(t, uuid.NewString()))
+	ctx := peerCtxWithCert(context.Background(), rotLeaf(t, "v2"))
 
 	f.level = cluster.CARotationCommandLevel - 1
 	_, err := svc.RotateCA(ctx, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE})

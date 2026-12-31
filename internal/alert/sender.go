@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nicholas-fedor/shoutrrr"
 	"github.com/nicholas-fedor/shoutrrr/pkg/types"
@@ -41,12 +42,17 @@ type Target struct {
 	Method   string
 	Headers  map[string]string
 	Template string
+	// TemplateSecrets replace ${{Name}} in Template (ADR 0049).
+	TemplateSecrets map[string]string
 }
 
 // secrets returns every value that must not appear in errors or logs.
 func (t Target) secrets() []string {
 	s := secretParts(t.URL)
 	for _, v := range t.Headers {
+		s = append(s, v)
+	}
+	for _, v := range t.TemplateSecrets {
 		s = append(s, v)
 	}
 	return s
@@ -92,16 +98,50 @@ func NewSender(dialer *checker.Dialer, log *slog.Logger) *Sender {
 		ForceAttemptHTTP2:     true,
 	}
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   SendTimeout,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			return nil
-		},
+		Transport:     transport,
+		Timeout:       SendTimeout,
+		CheckRedirect: checkWebhookRedirect,
 	}
 	return &Sender{dialer: dialer, client: client, log: log, now: time.Now}
+}
+
+func checkWebhookRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return errors.New("too many redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("refusing redirect from https to http")
+		}
+	}
+	orig := via[0].URL
+	if !strings.EqualFold(orig.Hostname(), req.URL.Hostname()) {
+		return errors.New("refusing cross-host redirect")
+	}
+	origScheme := strings.ToLower(orig.Scheme)
+	nextScheme := strings.ToLower(req.URL.Scheme)
+	origPort, nextPort := effectiveURLPort(orig), effectiveURLPort(req.URL)
+	defaultUpgrade := origScheme == "http" && nextScheme == "https" && origPort == "80" && nextPort == "443"
+	if !defaultUpgrade && origPort != nextPort {
+		return errors.New("refusing cross-port redirect")
+	}
+	return nil
+}
+
+func effectiveURLPort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	}
+	return ""
 }
 
 // WithClock sets the clock used to read HTTP-date Retry-After headers and
@@ -155,7 +195,7 @@ func (s *Sender) Validate(t Target) error {
 		default:
 			return &DeliveryError{Permanent: true, Msg: "webhook method must be POST or PUT"}
 		}
-		return ValidateTemplate(t.Template)
+		return ValidateTemplate(t.Template, t.TemplateSecrets)
 	}
 	return &DeliveryError{Permanent: true, Msg: fmt.Sprintf("unknown channel kind %q", t.Kind)}
 }
@@ -329,7 +369,7 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 }
 
 func (s *Sender) sendWebhook(ctx context.Context, t Target, p cluster.AlertPayload) error {
-	body, err := Render(t.Template, p)
+	body, err := Render(t.Template, p, t.TemplateSecrets)
 	if err != nil {
 		return &DeliveryError{Permanent: true, Msg: "template: " + err.Error()}
 	}
@@ -357,14 +397,14 @@ func (s *Sender) sendWebhook(ctx context.Context, t Target, p cluster.AlertPaylo
 		return nil
 	case resp.StatusCode == http.StatusUnauthorized, resp.StatusCode == http.StatusForbidden,
 		resp.StatusCode == http.StatusNotFound, resp.StatusCode == http.StatusGone:
-		return &DeliveryError{Permanent: true, Msg: webhookAnsweredPrefix + resp.Status}
+		return &DeliveryError{Permanent: true, Msg: webhookAnsweredPrefix + formatHTTPStatus(resp.StatusCode)}
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return &DeliveryError{
 			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), s.now()),
-			Msg:        webhookAnsweredPrefix + resp.Status,
+			Msg:        webhookAnsweredPrefix + formatHTTPStatus(resp.StatusCode),
 		}
 	}
-	return &DeliveryError{Msg: webhookAnsweredPrefix + resp.Status}
+	return &DeliveryError{Msg: webhookAnsweredPrefix + formatHTTPStatus(resp.StatusCode)}
 }
 
 // shoutrrrLogger routes the library's log output to slog at debug level,
@@ -381,9 +421,25 @@ type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
 
+func formatHTTPStatus(code int) string {
+	if text := http.StatusText(code); text != "" {
+		return strconv.Itoa(code) + " " + text
+	}
+	return strconv.Itoa(code)
+}
+
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	cut := 0
+	for i, r := range s {
+		next := i + utf8.RuneLen(r)
+		if next > n {
+			break
+		}
+		cut = next
+	}
+	return s[:cut] + "…"
 }

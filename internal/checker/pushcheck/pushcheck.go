@@ -117,7 +117,7 @@ func (Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessage)
 	}
 	details := map[string]any{"lastPushAt": st.Last.UTC().Format(time.RFC3339)}
 	if st.Down {
-		msg := st.Message
+		msg := checker.SanitizeMessage(st.Message)
 		if msg == "" {
 			msg = "the sender reported a failure"
 		}
@@ -133,7 +133,7 @@ func (Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessage)
 			Message: fmt.Sprintf("no push received for %s, expected every %s", age.Truncate(time.Second), period),
 		}
 	}
-	return checker.Result{Status: checker.StatusUp, Message: st.Message, Details: details}
+	return checker.Result{Status: checker.StatusUp, Message: checker.SanitizeMessage(st.Message), Details: details}
 }
 
 func none(msg string) checker.Result {

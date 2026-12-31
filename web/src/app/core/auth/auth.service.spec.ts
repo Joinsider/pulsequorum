@@ -5,8 +5,9 @@ import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { Component } from '@angular/core';
-import { provideRouter } from '@angular/router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { MatDialog } from '@angular/material/dialog';
+import { Router, provideRouter } from '@angular/router';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authInterceptor } from './auth.interceptor';
 import { Me } from '../../api/gen/model';
 import { AuthService, displayNameFor, safeReturnUrl } from './auth.service';
@@ -29,20 +30,31 @@ function token(name: string, inMs = 15 * 60_000) {
 describe('AuthService', () => {
   let auth: AuthService;
   let http: HttpTestingController;
+  let router: Router;
+  let dialog: { closeAll: ReturnType<typeof vi.fn> };
 
   beforeEach(() => {
+    localStorage.clear();
+    sessionStorage.clear();
+    dialog = { closeAll: vi.fn() };
     TestBed.configureTestingModule({
       providers: [
         provideRouter([{ path: 'login', component: Blank }]),
         provideHttpClient(withInterceptors([authInterceptor])),
         provideHttpClientTesting(),
+        { provide: MatDialog, useValue: dialog },
       ],
     });
     auth = TestBed.inject(AuthService);
     http = TestBed.inject(HttpTestingController);
+    router = TestBed.inject(Router);
   });
 
-  afterEach(() => http.verify());
+  afterEach(() => {
+    http.verify();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
 
   async function flushMe() {
     await Promise.resolve();
@@ -140,12 +152,13 @@ describe('AuthService', () => {
     expect(auth.accessToken()).toBeNull();
   });
 
-  it('forgets the session on logout even if the server call fails', async () => {
+  it('records a pending logout on failure and retries logout instead of refreshing on restore', async () => {
     const login = auth.login('alice', 'secret-secret');
     http.expectOne('/api/v1/auth/login').flush(token('a1'));
     await flushMe();
     await login;
 
+    const navigate = vi.spyOn(router, 'navigate');
     const done = auth.logout();
     const req = http.expectOne('/api/v1/auth/logout');
     expect(req.request.headers.get('X-Requested-With')).toBe('pulsequorum');
@@ -154,6 +167,121 @@ describe('AuthService', () => {
     expect(auth.authenticated()).toBe(false);
     expect(auth.accessToken()).toBeNull();
     expect(auth.me()).toBeNull();
+    expect(dialog.closeAll).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('uc.local-logout-pending')).toBe('1');
+    expect(navigate).toHaveBeenCalledWith(['/login'], { queryParams: { logoutIncomplete: 1 } });
+
+    // Simulated page reload: restore retries logout instead of refreshing the cookie.
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideRouter([{ path: 'login', component: Blank }]),
+        provideHttpClient(withInterceptors([authInterceptor])),
+        provideHttpClientTesting(),
+        { provide: MatDialog, useValue: dialog },
+      ],
+    });
+    const nextAuth = TestBed.inject(AuthService);
+    const nextHttp = TestBed.inject(HttpTestingController);
+    const restored = nextAuth.restore();
+    nextHttp.expectNone('/api/v1/auth/refresh');
+    nextHttp
+      .expectOne('/api/v1/auth/logout')
+      .flush(null, { status: 204, statusText: 'No Content' });
+    await restored;
+    expect(nextAuth.status()).toBe('anonymous');
+    expect(localStorage.getItem('uc.local-logout-pending')).toBeNull();
+    nextHttp.verify();
+  });
+
+  it('discards an in-flight refresh when logout happens before it completes', async () => {
+    const login = auth.login('alice', 'secret-secret');
+    http.expectOne('/api/v1/auth/login').flush(token('a1'));
+    await flushMe();
+    await login;
+
+    const refreshDone = auth.refresh();
+    const refreshReq = http.expectOne('/api/v1/auth/refresh');
+
+    const logoutDone = auth.logout();
+    http.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await logoutDone;
+
+    refreshReq.flush(token('stale-token'));
+    expect(await refreshDone).toBe(false);
+    expect(auth.authenticated()).toBe(false);
+    expect(auth.accessToken()).toBeNull();
+  });
+
+  it('closes open dialogs on sessionExpired', async () => {
+    await auth.sessionExpired();
+    expect(dialog.closeAll).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the pending logout marker when retryPendingLogout fails', async () => {
+    localStorage.setItem('uc.local-logout-pending', '1');
+    const restored = auth.restore();
+    http.expectOne('/api/v1/auth/logout').flush({}, { status: 503, statusText: 'Unavailable' });
+    await restored;
+    expect(auth.status()).toBe('anonymous');
+    expect(localStorage.getItem('uc.local-logout-pending')).toBe('1');
+  });
+
+  it('ignores localStorage errors during restore, login, and logout', async () => {
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    const rmSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    try {
+      const done = auth.login('alice', 'secret-secret');
+      http.expectOne('/api/v1/auth/login').flush(token('a1'));
+      await flushMe();
+      await done;
+
+      const out = auth.logout();
+      http.expectOne('/api/v1/auth/logout').flush({}, { status: 500, statusText: 'Error' });
+      await out;
+      expect(auth.status()).toBe('anonymous');
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+      rmSpy.mockRestore();
+    }
+  });
+
+  it('discards a failed refresh and stale getMe when logout happens in flight', async () => {
+    const login = auth.login('alice', 'secret-secret');
+    http.expectOne('/api/v1/auth/login').flush(token('a1'));
+    await flushMe();
+    await login;
+
+    const refreshDone = auth.refresh();
+    const refreshReq = http.expectOne('/api/v1/auth/refresh');
+    const logoutDone = auth.logout();
+    http.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await logoutDone;
+    refreshReq.flush({}, { status: 401, statusText: 'Unauthorized' });
+    expect(await refreshDone).toBe(false);
+    expect(auth.status()).toBe('anonymous');
+
+    // Stale getMe resolved after logout during login.
+    const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    const login2 = auth.login('alice', 'secret-secret');
+    http.expectOne('/api/v1/auth/login').flush(token('a2'));
+    await Promise.resolve();
+    const meReq = http.expectOne('/api/v1/me');
+    const logout2 = auth.logout();
+    http.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await logout2;
+    meReq.flush(ME);
+    await login2;
+    expect(auth.authenticated()).toBe(false);
+    navSpy.mockRestore();
   });
 });
 

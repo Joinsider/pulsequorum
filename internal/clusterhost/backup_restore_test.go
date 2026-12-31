@@ -401,7 +401,7 @@ func TestRestoreIntoFreshMultiNodeCluster(t *testing.T) {
 	}
 
 	code, out, errOut = runAdmin(t, restoreVars(target), "", "restore", "--in", backupFile, "--identity-file", idFile, "--yes")
-	if code != admincli.ExitOK || !strings.Contains(out, "restored backup "+backupID) {
+	if code != admincli.ExitOK || !strings.Contains(out, fmt.Sprintf("restored backup %q", backupID)) {
 		t.Fatalf("restore: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 
@@ -437,7 +437,7 @@ func TestRestoreIntoFreshMultiNodeCluster(t *testing.T) {
 		})
 	}
 	code, out, errOut = runAdmin(t, restoreVars(j1), "", "restore-metrics", "--in", backupFile, "--identity-file", idFile)
-	if code != admincli.ExitOK || !strings.Contains(out, "imported the metrics of backup "+backupID) {
+	if code != admincli.ExitOK || !strings.Contains(out, fmt.Sprintf("imported the metrics of backup %q", backupID)) {
 		t.Fatalf("restore-metrics: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 	if nodeStatus(ctx, t, j1).GetMetricsImportPending() {

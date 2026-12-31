@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/alert"
 	"github.com/joinsider/pulsequorum/internal/api/gen"
 	"github.com/joinsider/pulsequorum/internal/cluster"
+	"github.com/joinsider/pulsequorum/internal/placeholder"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -90,7 +92,7 @@ func (h *Handlers) channelDocument(ctx context.Context, tenantID, id string, in 
 	case gen.Shoutrrr:
 		target, keepURL, err = shoutrrrTarget(in, sameKind)
 	case gen.Webhook:
-		target, keepURL, err = h.webhookTarget(id, in, current, sameKind, &doc)
+		target, keepURL, err = h.webhookTarget(ctx, id, in, current, sameKind, &doc)
 	default:
 		return cluster.ChannelDocument{}, invalidChannel("kind must be shoutrrr or webhook")
 	}
@@ -137,7 +139,39 @@ func shoutrrrTarget(in *gen.NotificationChannelInput, sameKind bool) (alert.Targ
 	}
 }
 
-func (h *Handlers) webhookTarget(id string, in *gen.NotificationChannelInput, current *store.NotificationChannel, sameKind bool, doc *cluster.ChannelDocument) (alert.Target, bool, error) {
+const (
+	maxWebhookTemplateBytes    = 64 << 10
+	maxWebhookHeaders          = 50
+	maxWebhookHeaderNameBytes  = 256
+	maxWebhookHeaderValueBytes = 4096
+)
+
+func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.NotificationChannelInput, current *store.NotificationChannel, sameKind bool, doc *cluster.ChannelDocument) (alert.Target, bool, error) {
+	target, keepURL, err := parseWebhookTarget(in, sameKind)
+	if err != nil {
+		return alert.Target{}, false, err
+	}
+	allowKeep, originChanged := h.webhookOriginCheck(ctx, current, sameKind, keepURL, target.URL)
+	doc.WebhookMethod, doc.WebhookTemplate = target.Method, target.Template
+	if in.Webhook.Headers != nil {
+		enc, err := h.encryptWebhookHeaders(id, *in.Webhook.Headers, current, allowKeep, originChanged)
+		if err != nil {
+			return alert.Target{}, false, err
+		}
+		doc.WebhookHeaders = enc
+	}
+	if in.Webhook.TemplateSecrets != nil && len(*in.Webhook.TemplateSecrets) > 0 {
+		target.TemplateSecrets = *in.Webhook.TemplateSecrets
+		enc, err := h.encryptTemplateSecrets(id, target.TemplateSecrets, current, allowKeep, originChanged)
+		if err != nil {
+			return alert.Target{}, false, err
+		}
+		doc.WebhookTemplateSecrets = enc
+	}
+	return target, keepURL, nil
+}
+
+func parseWebhookTarget(in *gen.NotificationChannelInput, sameKind bool) (alert.Target, bool, error) {
 	if in.Webhook == nil {
 		return alert.Target{}, false, invalidChannel("webhook settings are required for kind webhook")
 	}
@@ -150,41 +184,78 @@ func (h *Handlers) webhookTarget(id string, in *gen.NotificationChannelInput, cu
 		target.Method = string(*w.Method)
 	}
 	if w.BodyTemplate != nil {
+		if len(*w.BodyTemplate) > maxWebhookTemplateBytes {
+			return alert.Target{}, false, invalidChannel(fmt.Sprintf("webhook.bodyTemplate exceeds %d bytes", maxWebhookTemplateBytes))
+		}
 		target.Template = *w.BodyTemplate
 	}
-	keepURL := false
 	if target.URL == "" || strings.Contains(target.URL, alert.Mask) {
 		if !sameKind {
 			return alert.Target{}, false, invalidChannel("webhook.url is required")
 		}
-		keepURL = true
+		return target, true, nil
 	}
-	doc.WebhookMethod, doc.WebhookTemplate = target.Method, target.Template
-	if w.Headers != nil {
-		enc, err := h.encryptWebhookHeaders(id, *w.Headers, current, sameKind)
-		if err != nil {
-			return alert.Target{}, false, err
-		}
-		doc.WebhookHeaders = enc
-	}
-	return target, keepURL, nil
+	return target, false, nil
 }
 
-func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, current *store.NotificationChannel, sameKind bool) (map[string]string, error) {
+func (h *Handlers) webhookOriginCheck(ctx context.Context, current *store.NotificationChannel, sameKind, keepURL bool, nextURL string) (allowKeep, originChanged bool) {
+	if !sameKind || keepURL {
+		return sameKind, false
+	}
+	oldURL, err := alert.DecryptURL(ctx, h.deps.Keyring, current.ID, current.URLEnc)
+	if err != nil || !alert.SameURLOrigin(oldURL, nextURL) {
+		return false, true
+	}
+	return true, false
+}
+
+func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, current *store.NotificationChannel, allowKeep, originChanged bool) (map[string]string, error) {
+	if len(headers) > maxWebhookHeaders {
+		return nil, invalidChannel(fmt.Sprintf("headers: at most %d headers", maxWebhookHeaders))
+	}
 	var previous map[string]string
-	if sameKind {
+	if allowKeep {
 		previous = current.WebhookHeaders
 	}
-	for name := range headers {
+	for name, v := range headers {
 		if http.CanonicalHeaderKey(name) == "Content-Type" || strings.TrimSpace(name) == "" {
 			return nil, invalidChannel("header " + name + " cannot be set")
+		}
+		if len(name) > maxWebhookHeaderNameBytes || len(v) > maxWebhookHeaderValueBytes {
+			return nil, invalidChannel("headers: header name or value exceeds maximum allowed size")
 		}
 	}
 	enc, err := alert.EncryptHeaders(h.deps.Keyring, id, headers, previous, alert.Mask)
 	if err != nil {
+		if originChanged {
+			return nil, invalidChannel("headers: destination URL origin changed; re-enter secret header values")
+		}
 		return nil, invalidChannel("headers: a masked value can only keep an existing header")
 	}
 	return enc, nil
+}
+
+// encryptTemplateSecrets encrypts the secrets of the webhook template (ADR
+// 0049). As with headers, the mask keeps a stored value only while the origin
+// of the URL stays the same.
+func (h *Handlers) encryptTemplateSecrets(id string, secrets map[string]string, current *store.NotificationChannel, allowKeep, originChanged bool) (map[string]string, error) {
+	if err := placeholder.Validate(secrets); err != nil {
+		return nil, invalidChannel("templateSecrets: " + err.Error())
+	}
+	var previous map[string]string
+	if allowKeep {
+		previous = current.WebhookTemplateSecrets
+	}
+	for name, v := range secrets {
+		if _, ok := previous[name]; v != alert.Mask || ok {
+			continue
+		}
+		if originChanged {
+			return nil, invalidChannel("templateSecrets: destination URL origin changed; re-enter the secret values")
+		}
+		return nil, invalidChannel("templateSecrets: a masked value can only keep an existing secret")
+	}
+	return alert.EncryptTemplateSecrets(h.deps.Keyring, id, secrets, previous, alert.Mask)
 }
 
 func (h *Handlers) finalizeChannelDocument(kind gen.NotificationKind, id string, target alert.Target, keepURL bool, current *store.NotificationChannel, doc cluster.ChannelDocument) (cluster.ChannelDocument, error) {
@@ -192,20 +263,27 @@ func (h *Handlers) finalizeChannelDocument(kind gen.NotificationKind, id string,
 		doc.URLEnc = current.URLEnc
 		// Validate settings that are not secret against the stored URL.
 		if kind == gen.Webhook {
-			if err := alert.ValidateTemplate(target.Template); err != nil {
+			if err := alert.ValidateTemplate(target.Template, target.TemplateSecrets); err != nil {
 				return cluster.ChannelDocument{}, invalidChannel(err.Error())
 			}
 		}
-		return doc, nil
+	} else {
+		if err := h.deps.Alerts.Validate(target); err != nil {
+			return cluster.ChannelDocument{}, invalidChannel(err.Error()) // DeliveryError messages are redacted
+		}
+		enc, err := alert.EncryptURL(h.deps.Keyring, id, target.URL)
+		if err != nil {
+			return cluster.ChannelDocument{}, err
+		}
+		doc.URLEnc = enc
 	}
-	if err := h.deps.Alerts.Validate(target); err != nil {
-		return cluster.ChannelDocument{}, invalidChannel(err.Error()) // DeliveryError messages are redacted
-	}
-	enc, err := alert.EncryptURL(h.deps.Keyring, id, target.URL)
+	encoded, err := json.Marshal(doc)
 	if err != nil {
 		return cluster.ChannelDocument{}, err
 	}
-	doc.URLEnc = enc
+	if len(encoded) > maxTenantDocumentBytes {
+		return cluster.ChannelDocument{}, invalidChannel("notification channel exceeds maximum allowed size")
+	}
 	return doc, nil
 }
 
@@ -263,6 +341,13 @@ func buildWebhookConfigView(ch store.NotificationChannel, masked string) *gen.We
 			headers[name] = alert.Mask
 		}
 		w.Headers = &headers
+	}
+	if len(ch.WebhookTemplateSecrets) > 0 {
+		masks := make(map[string]string, len(ch.WebhookTemplateSecrets))
+		for name := range ch.WebhookTemplateSecrets {
+			masks[name] = alert.Mask
+		}
+		w.TemplateSecrets = &masks
 	}
 	return &w
 }

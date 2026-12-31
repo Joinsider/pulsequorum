@@ -38,6 +38,10 @@ import (
 // (ADR 0042, section 10).
 const ClientCertCapability = "http-client-cert"
 
+// BodySecretsCapability is the node capability of binaries that understand
+// bodySecrets (ADR 0049). Older ones reject the configuration.
+const BodySecretsCapability = "http-body-secrets"
+
 const (
 	// maskedValue is the placeholder of a stored secret (configsecret.Mask).
 	maskedValue   = "***"
@@ -323,15 +327,24 @@ func remoteAlert(err error) string {
 }
 
 // RequiredClusterCapabilities implements checker.ClusterCapabilityRequirer:
-// a configuration with clientCertificate needs every voter to understand it.
+// a configuration with clientCertificate or bodySecrets needs every voter to
+// understand it.
 func (*Checker) RequiredClusterCapabilities(raw json.RawMessage) []string {
 	var probe struct {
 		ClientCertificate json.RawMessage `json:"clientCertificate"`
+		BodySecrets       json.RawMessage `json:"bodySecrets"`
 	}
-	if json.Unmarshal(raw, &probe) != nil || len(probe.ClientCertificate) == 0 || string(probe.ClientCertificate) == "null" {
+	if json.Unmarshal(raw, &probe) != nil {
 		return nil
 	}
-	return []string{ClientCertCapability}
+	var out []string
+	if v := string(probe.ClientCertificate); v != "" && v != "null" {
+		out = append(out, ClientCertCapability)
+	}
+	if v := string(probe.BodySecrets); v != "" && v != "null" {
+		out = append(out, BodySecretsCapability)
+	}
+	return out
 }
 
 // urlHost returns the host name of the monitor URL, or "" if it has none.

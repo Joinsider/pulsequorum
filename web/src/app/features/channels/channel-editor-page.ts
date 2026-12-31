@@ -12,6 +12,8 @@ import {
 } from '@angular/core';
 import { toSignal } from '@angular/core/rxjs-interop';
 import {
+  AbstractControl,
+  FormArray,
   FormControl,
   FormGroup,
   NonNullableFormBuilder,
@@ -31,6 +33,15 @@ import { AuthService } from '../../core/auth/auth.service';
 import { applyFieldErrors, problemOf } from '../../shared/problem';
 import { Icon } from '../../shared/icon/icon';
 import { PageHeader } from '../../shared/page-header';
+import {
+  DOTLESS_TEMPLATE_VARIABLES,
+  checkPlaceholderSecrets,
+} from '../../shared/secret-placeholders/secret-placeholders';
+import {
+  SecretPlaceholders,
+  placeholderEntriesOf,
+} from '../../shared/secret-placeholders/secret-placeholders-field';
+import { MapEntry, SecretControl } from '../monitor-editor/schema-form';
 import { ChannelApi, ChannelScope, channelListPath } from './channel-api';
 import {
   NotificationChannel,
@@ -72,6 +83,7 @@ type HeaderGroup = FormGroup<{
     MatSlideToggleModule,
     Icon,
     PageHeader,
+    SecretPlaceholders,
     TranslocoDirective,
   ],
   template: `
@@ -234,8 +246,20 @@ type HeaderGroup = FormGroup<{
                     rows="6"
                     spellcheck="false"
                   ></textarea>
-                  <mat-hint>{{ t('channels.editor.webhook.bodyHint') }}</mat-hint>
+                  @if (form.controls.webhook.controls.bodyTemplate.hasError('server')) {
+                    <mat-error>{{
+                      form.controls.webhook.controls.bodyTemplate.getError('server')
+                    }}</mat-error>
+                  } @else {
+                    <mat-hint>{{ t('channels.editor.webhook.bodyHint', bodyHintParams) }}</mat-hint>
+                  }
                 </mat-form-field>
+                <app-secret-placeholders
+                  [text]="form.controls.webhook.controls.bodyTemplate"
+                  [rows]="form.controls.webhook.controls.templateSecrets"
+                  helpKey="secretPlaceholders.help.webhook"
+                  [optionalNames]="optionalNames"
+                />
 
                 <h3 class="subtitle">{{ t('channels.editor.webhook.headers') }}</h3>
                 <p class="muted">{{ t('channels.editor.webhook.headersHint') }}</p>
@@ -453,6 +477,8 @@ export class ChannelEditorPage implements OnInit {
       method: this.fb.control<string>(WebhookConfigMethod.POST),
       bodyTemplate: this.fb.control(''),
       headers: this.fb.array<HeaderGroup>([]),
+      /** Secrets of `${{Name}}` in the body template, one MapEntry row per name (ADR 0049). */
+      templateSecrets: new FormArray<AbstractControl>([]),
     }),
   });
 
@@ -461,6 +487,10 @@ export class ChannelEditorPage implements OnInit {
     initialValue: this.kindControl.value,
   });
   protected readonly headers = this.form.controls.webhook.controls.headers;
+  /** Placeholders of the body template that may stay without a secret (dotless variables). */
+  protected readonly optionalNames = DOTLESS_TEMPLATE_VARIABLES;
+  /** Literal braces of the help text, passed as parameters (Transloco reads `{{ }}` in texts). */
+  protected readonly bodyHintParams = { example: '{{monitor.name}}', status: '{{status}}' };
 
   /** Guided Shoutrrr form state; the URL is built from these values on save only. */
   protected readonly shoutrrrChoice = this.fb.control<ShoutrrrChoice>('email');
@@ -586,9 +616,19 @@ export class ChannelEditorPage implements OnInit {
       return false;
     }
     const wh = this.form.controls.webhook.getRawValue();
-    if (this.form.controls.webhook.invalid) {
-      this.form.controls.webhook.markAllAsTouched();
+    if (this.form.controls.webhook.controls.url.invalid) {
+      this.form.controls.webhook.controls.url.markAsTouched();
       this.formError.set(this.transloco.translate('channels.editor.errors.url'));
+      return false;
+    }
+    // The placeholder list shows its own messages (SecretPlaceholders).
+    const rows = this.form.controls.webhook.controls.templateSecrets;
+    const placeholders = checkPlaceholderSecrets(wh.bodyTemplate, placeholderEntriesOf(rows), {
+      allOrNothing: false,
+      optional: DOTLESS_TEMPLATE_VARIABLES,
+    });
+    if (placeholders.issues.length > 0) {
+      rows.markAllAsTouched();
       return false;
     }
     input.webhook = {
@@ -597,6 +637,7 @@ export class ChannelEditorPage implements OnInit {
         wh.method === WebhookConfigMethod.PUT ? WebhookConfigMethod.PUT : WebhookConfigMethod.POST,
       headers: headers.headers,
       bodyTemplate: wh.bodyTemplate.trim() || undefined,
+      templateSecrets: placeholders.secrets,
     };
     return true;
   }
@@ -672,6 +713,12 @@ export class ChannelEditorPage implements OnInit {
       wh.controls.url.setValue(channel.webhook.url);
       wh.controls.method.setValue(channel.webhook.method ?? WebhookConfigMethod.POST);
       wh.controls.bodyTemplate.setValue(channel.webhook.bodyTemplate ?? '');
+      const secrets = wh.controls.templateSecrets;
+      secrets.clear();
+      for (const [name, masked] of Object.entries(channel.webhook.templateSecrets ?? {})) {
+        // Stored values arrive masked; the mask keeps the stored value on save.
+        secrets.push(new MapEntry(name, new SecretControl(masked, [], false), true));
+      }
       this.headers.clear();
       for (const [key, masked] of Object.entries(channel.webhook.headers ?? {})) {
         this.headers.push(

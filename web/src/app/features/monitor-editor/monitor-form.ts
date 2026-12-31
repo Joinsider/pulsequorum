@@ -3,6 +3,7 @@
 
 import {
   AbstractControl,
+  FormArray,
   FormControl,
   FormGroup,
   ValidationErrors,
@@ -16,13 +17,25 @@ import {
   MonitorInput,
   MonitorInputConfig,
 } from '../../api/gen/model';
-import { JsonSchema, buildControl, controlToValue, parseList } from './schema-form';
+import {
+  JsonSchema,
+  PLACEHOLDER_SECRET_FIELDS,
+  buildControl,
+  controlToValue,
+  parseList,
+} from './schema-form';
+import { placeholderEntriesOf } from '../../shared/secret-placeholders/secret-placeholders-field';
+import {
+  PlaceholderOptions,
+  checkPlaceholderSecrets,
+} from '../../shared/secret-placeholders/secret-placeholders';
 
 /** Limits of MonitorInput (api/openapi.yaml). */
 export const TAG_LIMIT = 20;
 export const TAG_LENGTH = 64;
-/** FA-MON-03: the timeout must not exceed this share of the interval. */
+/** FA-MON-03: the timeout must not exceed this share of the interval or MAX_TIMEOUT_SECONDS. */
 export const TIMEOUT_SHARE = 0.8;
+export const MAX_TIMEOUT_SECONDS = 48;
 
 /**
  * Builds the common monitor form. The `config` group is a placeholder until
@@ -123,6 +136,9 @@ export function monitorFormValue(input: Partial<MonitorInput>): Record<string, u
 export function monitorInputOf(form: FormGroup, configSchema: JsonSchema): MonitorInput {
   const v = form.getRawValue() as Record<string, unknown>;
   const config = controlToValue(configSchema, form.controls['config'], true);
+  if (isRecord(config)) {
+    placeholderSecretsOf(config, form.controls['config']);
+  }
   const description = asString(v['description']).trim();
   const timeout = v['timeoutSeconds'];
 
@@ -161,6 +177,33 @@ export function newRequestKey(): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
+/** HTTP body: without any secret the text is sent unchanged; otherwise every name needs one (ADR 0049). */
+const HTTP_BODY_SECRETS: PlaceholderOptions = { allOrNothing: true, optional: [] };
+
+/**
+ * Replaces the placeholder secret maps of the config with the entries of the names
+ * that the text contains. The map is absent when no secret is used.
+ */
+function placeholderSecretsOf(config: Record<string, unknown>, group: AbstractControl): void {
+  for (const [secretsKey, textKey] of Object.entries(PLACEHOLDER_SECRET_FIELDS)) {
+    const rows = group.get(secretsKey);
+    const text = group.get(textKey);
+    if (!(rows instanceof FormArray) || !text) {
+      continue;
+    }
+    const check = checkPlaceholderSecrets(
+      String(text.value ?? ''),
+      placeholderEntriesOf(rows),
+      HTTP_BODY_SECRETS,
+    );
+    if (check.secrets) {
+      config[secretsKey] = check.secrets;
+    } else {
+      delete config[secretsKey];
+    }
+  }
+}
+
 function assignmentOf(v: Record<string, unknown>): Assignment {
   const mode = v['assignmentMode'] as AssignmentMode;
   if (mode === 'count') {
@@ -188,14 +231,14 @@ const integer: ValidatorFn = (c) => {
   return Number.isInteger(Number(v)) ? null : { integer: true };
 };
 
-/** Timeout may not exceed 80 % of the interval (FA-MON-03). */
+/** Timeout may not exceed 80 % of the interval or MAX_TIMEOUT_SECONDS (FA-MON-03). */
 const timeoutLimit: ValidatorFn = (c: AbstractControl): ValidationErrors | null => {
   const timeout = c.value as number | null;
   const interval = c.parent?.get('intervalSeconds')?.value as number | null | undefined;
   if (timeout === null || timeout === undefined || typeof interval !== 'number') {
     return null;
   }
-  const max = Math.floor(interval * TIMEOUT_SHARE);
+  const max = Math.min(Math.floor(interval * TIMEOUT_SHARE), MAX_TIMEOUT_SECONDS);
   return timeout > max ? { timeoutLimit: { max } } : null;
 };
 

@@ -29,6 +29,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/backup"
 	"github.com/joinsider/pulsequorum/internal/checker"
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
+	"github.com/joinsider/pulsequorum/internal/checker/dnscheck"
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/icmpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/pushcheck"
@@ -122,9 +123,6 @@ func run(args []string) int {
 const (
 	// reconcileInterval bounds how long the scheduler may miss a change signal.
 	reconcileInterval = 30 * time.Second
-	// keyRefreshInterval bounds how long a joined voter has no active data key
-	// and how long a node encrypts with the previous key after a rotation.
-	keyRefreshInterval = 10 * time.Second
 )
 
 type voterProber struct {
@@ -229,7 +227,49 @@ func runVoter(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}()
 
 	if cfg.AuthMode == config.AuthLocal {
-		deps.local = auth.NewLocal(auth.LocalOptions{State: state, Cluster: coord, Keyring: keyring, Logger: log, Now: clock})
+		deps.local = auth.NewLocal(auth.LocalOptions{
+			State:   state,
+			Cluster: coord,
+			Keyring: keyring,
+			Logger:  log,
+			Now:     clock,
+			SyncRead: func(callCtx context.Context) error {
+				_, err := deps.host.Node.WaitReadIndex(callCtx, 2*time.Second)
+				return err
+			},
+		})
+		deps.local.SetChangeSource(deps.host.Node.FSM().SubscribeChanges)
+		deps.host.SetOnVoterRemoved(func(callCtx context.Context, nodeID string) {
+			rotate := func(attemptCtx context.Context) error {
+				rCtx, cancel := context.WithTimeout(attemptCtx, 10*time.Second)
+				defer cancel()
+				return deps.local.RotateSigningKeysImmediately(rCtx)
+			}
+			err := rotate(callCtx)
+			if err == nil {
+				return
+			}
+			log.Error("rotating access token signing keys after voter removal failed, retrying", "node_id", nodeID, "err", err)
+			go func() {
+				backoff := time.Second
+				for attempt := 2; attempt <= 5; attempt++ {
+					timer := time.NewTimer(backoff)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					err := rotate(ctx)
+					if err == nil {
+						log.Info("rotated access token signing keys after voter removal on retry", "node_id", nodeID, "attempt", attempt)
+						return
+					}
+					log.Error("retrying access token signing key rotation failed", "node_id", nodeID, "attempt", attempt, "err", err)
+					backoff *= 2
+				}
+			}()
+		})
 	}
 	startCoreBackgroundJobs(ctx, &bg, deps, bridge, stop)
 
@@ -294,9 +334,10 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 	}
 	// Capabilities tell the other nodes which monitors this node can run (ADR 0017).
 	// http-client-cert tells the API that this binary understands client
-	// certificates in HTTP monitors (ADR 0042). push-monitor marks a voter that
+	// certificates in HTTP monitors (ADR 0042), http-body-secrets the same for
+	// secrets in their body (ADR 0049). push-monitor marks a voter that
 	// judges push monitors (ADR 0045); probes never announce it.
-	capabilities := []string{httpcheck.ClientCertCapability, pushcheck.Capability}
+	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, dnscheck.Capability, pushcheck.Capability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}
@@ -307,6 +348,17 @@ func initProberAndCapabilities(ctx context.Context, cfg config.Config, clock fun
 		policy = checker.BlockPrivate{}
 	}
 	log.Info("SSRF protection", "enabled", policy != nil, "setting", cfg.SSRFProtection)
+	if policy != nil {
+		if len(cfg.DNSPublicResolvers) == 0 {
+			log.Warn("DNS_PUBLIC_RESOLVER is off: DNS monitors for records other than A and AAAA need their own resolver, see docs/operations/ssrf.md")
+		} else {
+			resolvers := make([]string, len(cfg.DNSPublicResolvers))
+			for i, r := range cfg.DNSPublicResolvers {
+				resolvers[i] = r.String()
+			}
+			log.Info("DNS public resolvers", "resolvers", resolvers)
+		}
+	}
 	dialer := &checker.Dialer{Policy: policy}
 	selfTargets, err := selfcheck.ParseTargets(cfg.SelfCheckTargets)
 	if err != nil {
@@ -348,7 +400,7 @@ func initClusterCredentials(ctx context.Context, cfg config.Config, clock func()
 	if err != nil {
 		return voterCreds{}, err
 	}
-	kek, err := secrets.LoadKEK(cfg.DataDir, cfg.MasterKey, cfg.MasterKeyFile)
+	kek, err := secrets.LoadKEKs(cfg.DataDir, cfg.MasterKeys())
 	if err != nil {
 		return voterCreds{}, fmt.Errorf("master key: %w", err)
 	}
@@ -356,6 +408,9 @@ func initClusterCredentials(ctx context.Context, cfg config.Config, clock func()
 		return voterCreds{}, err
 	}
 	log.Info("master key loaded", "source", kek.Source, "fingerprint", kek.Fingerprint)
+	if len(kek.Fingerprints()) > 1 {
+		log.Info("previous master key loaded; run \"pulsequorum admin rotate-kek\" once all voters have both keys")
+	}
 	if kek.Source == secrets.SourceGenerated && cfg.AuthMode == config.AuthOIDC && cfg.OIDC.Tenancy == config.TenancyMulti {
 		log.Warn("master key is stored next to the data; set MASTER_KEY_FILE for multi-tenant operation (ADR 0011)")
 	}
@@ -425,11 +480,13 @@ func startCoreBackgroundJobs(ctx context.Context, bg *sync.WaitGroup, deps voter
 	// before catching up and would have no active key. Refresh also picks up
 	// rotated keys on every node.
 	bg.Go(func() {
-		if err := deps.keyring.Refresh(ctx, keyRefreshInterval, deps.log); err != nil {
+		if err := deps.keyring.Refresh(ctx, secrets.RefreshInterval, deps.log); err != nil {
 			stop(err)
 		}
 	})
-	bg.Go(func() { cluster.RunAuditPrune(ctx, raftNode, deps.state, deps.cfg.AuditRetention, deps.log) })
+	bg.Go(func() {
+		cluster.RunAuditPrune(ctx, raftNode, deps.state, deps.cfg.AuditRetention, deps.cfg.RetentionIncidents, deps.log)
+	})
 	bg.Go(func() { bridge.Run(ctx) })
 }
 
@@ -484,7 +541,7 @@ func startMonitoringPipeline(ctx context.Context, bg *sync.WaitGroup, deps voter
 	bg.Go(func() { pushes.Run(ctx) })
 	checkEnv := &checker.Env{
 		Dialer: deps.prober.dialer, UserAgent: "Pulsequorum/" + version.Version, ICMPMode: deps.prober.icmpMode, Now: deps.clock,
-		Pushes: pushes,
+		Pushes: pushes, DNSPublicResolvers: deps.cfg.DNSPublicResolvers,
 	}
 	sender := alert.NewSender(checkEnv.Dialer, deps.log).WithClock(deps.clock)
 	// nodeMetrics is set before any dispatcher runs; the outcome hooks read it.
@@ -660,7 +717,7 @@ func launchMonitoringWorkers(ctx context.Context, bg *sync.WaitGroup, deps voter
 		})
 	})
 	maintenanceJob := uptime.NewJob(uptime.JobOptions{
-		State: deps.state, Metrics: deps.metrics, Logger: deps.log, Compaction: deps.cfg.RawCompaction,
+		NodeID: deps.creds.nodeID, State: deps.state, Metrics: deps.metrics, Logger: deps.log, Compaction: deps.cfg.RawCompaction,
 		Retention: uptime.Retention{Raw: deps.cfg.RetentionRaw, Hourly: deps.cfg.RetentionHourly, Daily: deps.cfg.RetentionDaily},
 		Vacuum:    func(ctx context.Context) error { return deps.metrics.DB().IncrementalVacuum(ctx, 0) },
 		// Late heartbeats of other voters are waited for before rollup and compaction (FA-REP-03).
@@ -719,6 +776,8 @@ func buildAPIDeps(deps voterRuntimeDeps, checkEnv *checker.Env, sender *alert.Se
 		ClockOffsets: deps.host.ClockOffsets,
 		Now:          deps.clock,
 		SSRFPolicy:   deps.prober.policy,
+
+		DNSPublicResolver: len(deps.cfg.DNSPublicResolvers) > 0,
 		// The SSRF setting of each node in the cluster view (ADR 0030).
 		SSRFProtectionByNode: deps.host.SSRFProtectionByNode,
 		// Whether each node still lacks the metrics of its restored backup (ADR 0038, point 5).
@@ -956,8 +1015,8 @@ func (a clusterAdmin) CreateJoinToken(ctx context.Context, role pki.Role, tenant
 	return a.host.Authority.CreateJoinTokenFor(ctx, role, tenantID, ttl, actor)
 }
 
-func (a clusterAdmin) Remove(ctx context.Context, nodeID, requestedBy string) (membership.Removal, error) {
-	return a.host.Manager.Remove(ctx, nodeID, requestedBy)
+func (a clusterAdmin) Remove(ctx context.Context, nodeID string, actor *pb.Actor) (membership.Removal, error) {
+	return a.host.Manager.RemoveWithActor(ctx, nodeID, actor)
 }
 
 func (a clusterAdmin) Members() ([]cluster.Member, uint64, error) { return a.host.Node.Members() }

@@ -41,3 +41,19 @@ func TestAuthProblem(t *testing.T) {
 		})
 	}
 }
+
+func TestSanitizeLogValue(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		in, want string
+	}{
+		{"/api/v1/monitors", "/api/v1/monitors"},
+		{"GET\nFAKE", "GETFAKE"},
+		{"/a\rb\nc\r\nd", "/abcd"},
+		{"", ""},
+	} {
+		if got := sanitizeLogValue(tc.in); got != tc.want {
+			t.Errorf("sanitizeLogValue(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

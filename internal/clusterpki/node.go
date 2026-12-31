@@ -54,6 +54,25 @@ func (r *Revocations) RevokedNode(nodeID string) (time.Time, bool) {
 	return at, ok
 }
 
+// IsLeafRevoked reports whether leaf is revoked by serial or by node
+// revocation (using the same backdate rule as pki.Verifier.Verify).
+func (r *Revocations) IsLeafRevoked(leaf *x509.Certificate) bool {
+	if r == nil || leaf == nil {
+		return false
+	}
+	if r.Revoked(pki.SerialString(leaf)) {
+		return true
+	}
+	id, err := pki.IdentityOf(leaf)
+	if err != nil {
+		return false
+	}
+	if at, ok := r.RevokedNode(id.NodeID); ok && !leaf.NotBefore.Add(pki.Backdate).After(at) {
+		return true
+	}
+	return false
+}
+
 // Reload reads the lists from the state.
 func (r *Revocations) Reload(ctx context.Context, state store.State) error {
 	certs, err := state.ListRevokedCerts(ctx)
@@ -366,6 +385,20 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 	if len(chain) < 2 || !pki.SamePublicKey(key.Public(), chain[0].PublicKey) {
 		return errors.New("issued certificate does not match the node key")
 	}
+	if prev := n.Leaf(); prev != nil {
+		prevID, prevErr := pki.IdentityOf(prev)
+		nextID, nextErr := pki.IdentityOf(chain[0])
+		if prevErr == nil && (nextErr != nil || nextID != prevID) {
+			return errors.New("issued certificate changed node identity")
+		}
+	}
+	bundle, bundlePEM, err := parseIssuedBundle(issued.BundleDER)
+	if err != nil {
+		return err
+	}
+	if err := n.checkTrust(chain, bundle); err != nil {
+		return err
+	}
 	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		return fmt.Errorf("marshal node key: %w", err)
@@ -375,19 +408,6 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 	var certPEM []byte
 	for _, c := range chain {
 		certPEM = append(certPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
-	}
-	var bundle []*x509.Certificate
-	var bundlePEM []byte
-	for _, der := range issued.BundleDER {
-		c, err := x509.ParseCertificate(der)
-		if err != nil {
-			return fmt.Errorf("issued CA bundle certificate: %w", err)
-		}
-		if !c.IsCA {
-			return errors.New("issued CA bundle contains non-CA certificate")
-		}
-		bundle = append(bundle, c)
-		bundlePEM = append(bundlePEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
 	}
 	dir := filepath.Join(n.DataDir, tlsDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -402,6 +422,65 @@ func (n *NodeCert) Install(key crypto.Signer, issued Issued) error {
 		}
 	}
 	n.set(key, chain, bundle)
+	return nil
+}
+
+func parseIssuedBundle(ders [][]byte) (bundle []*x509.Certificate, bundlePEM []byte, err error) {
+	for _, der := range ders {
+		c, err := x509.ParseCertificate(der)
+		if err != nil {
+			return nil, nil, fmt.Errorf("issued CA bundle certificate: %w", err)
+		}
+		if !c.IsCA {
+			return nil, nil, errors.New("issued CA bundle contains non-CA certificate")
+		}
+		bundle = append(bundle, c)
+		bundlePEM = append(bundlePEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	return bundle, bundlePEM, nil
+}
+
+// checkTrust checks a new certificate against the CAs it comes with and the
+// ones this node trusts now (ADR 0049). The bundle may hold at most two CAs of
+// the same cluster (active plus next/previous during a rotation), and a new
+// certificate must be signed by a CA this node already trusts.
+func (n *NodeCert) checkTrust(chain, bundle []*x509.Certificate) error {
+	leaf, ca := chain[0], chain[1]
+	if !ca.IsCA {
+		return errors.New("issued certificate chain does not contain the CA")
+	}
+	if err := leaf.CheckSignatureFrom(ca); err != nil {
+		return fmt.Errorf("issued certificate is not signed by its CA: %w", err)
+	}
+	if len(bundle) > 2 {
+		return errors.New("issued CA bundle has more than 2 certificates")
+	}
+	if len(bundle) > 0 && !slices.ContainsFunc(bundle, ca.Equal) {
+		return errors.New("issued CA bundle does not contain the CA of the certificate")
+	}
+	checkBundle := bundle
+	if len(checkBundle) == 0 {
+		checkBundle = []*x509.Certificate{ca}
+	}
+	if prev := n.Leaf(); prev != nil {
+		if prevID, err := pki.IdentityOf(prev); err == nil {
+			for _, c := range checkBundle {
+				if pki.ClusterIDOfCA(c) != prevID.ClusterID {
+					return errors.New("issued CA bundle contains a CA from another cluster")
+				}
+				if err := c.CheckSignature(c.SignatureAlgorithm, c.RawTBSCertificate, c.Signature); err != nil {
+					return fmt.Errorf("issued CA bundle contains a CA without a valid self-signature: %w", err)
+				}
+			}
+		}
+	}
+	trusted := n.Bundle()
+	if len(trusted) == 0 {
+		return nil
+	}
+	if !slices.ContainsFunc(trusted, ca.Equal) {
+		return errors.New("issued certificate is not signed by a currently trusted CA; the node has to join again")
+	}
 	return nil
 }
 

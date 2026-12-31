@@ -7,6 +7,12 @@
     @if (expired()) {
       <output class="auth-card__notice">{{ t('auth.login.expired') }}</output>
     }
+    @if (logoutIncomplete()) {
+      <output class="auth-card__notice">{{ t('auth.login.logoutIncomplete') }}</output>
+    }
+    @if (idpSessionActive()) {
+      <output class="auth-card__notice">{{ t('auth.login.idpSessionActive') }}</output>
+    }
 
     @if (oidc()) {
       <button mat-flat-button type="button" (click)="signIn()">{{ t('auth.login.submit') }}</button>

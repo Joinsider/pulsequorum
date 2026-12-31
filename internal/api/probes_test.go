@@ -5,6 +5,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -75,6 +76,10 @@ func TestPrivateProbeEndpointsAuthzAndAPITokenBlock(t *testing.T) {
 		body         any
 	}{
 		{"POST", "/api/v1/probes/join-tokens", nil},
+		{"GET", "/api/v1/probes/join-tokens", nil},
+		{"DELETE", "/api/v1/probes/join-tokens/x", nil},
+		{"GET", "/api/v1/admin/join-tokens", nil},
+		{"DELETE", "/api/v1/admin/join-tokens/x", nil},
 		{"GET", "/api/v1/probes", nil},
 		{"DELETE", "/api/v1/probes/priv-a1", nil},
 	} {
@@ -95,6 +100,8 @@ func TestPrivateProbeEndpointsAuthzAndAPITokenBlock(t *testing.T) {
 	for _, principal := range []string{"default:tenant-viewer", "default:tenant-editor"} {
 		for _, tc := range []struct{ method, path string }{
 			{"POST", "/api/v1/probes/join-tokens"},
+			{"GET", "/api/v1/probes/join-tokens"},
+			{"DELETE", "/api/v1/probes/join-tokens/x"},
 			{"GET", "/api/v1/probes"},
 			{"DELETE", "/api/v1/probes/priv-a1"},
 		} {
@@ -358,5 +365,39 @@ func TestChannelRejectsProbeOfflineOnSystemTenant(t *testing.T) {
 	})
 	if res.code != http.StatusBadRequest {
 		t.Errorf("system channel with probe_offline = %d, want 400: %s", res.code, res.body)
+	}
+}
+
+func TestRemovePrivateProbeRefusesRaftMember(t *testing.T) {
+	t.Parallel()
+	admin := &fakeClusterAdmin{
+		members: []cluster.Member{{ID: "priv-a1", Address: "10.0.0.1:9443", Voter: true}},
+		selfID:  "voter-1", leaderID: "voter-1",
+	}
+	e := newEnvTweaked(t, false, func(d *Deps) { d.ClusterAdmin = admin })
+	seedPrivateProbesTestNodes(t, e)
+
+	res := e.do("DELETE", "/api/v1/probes/priv-a1", "default:tenant-admin", nil)
+	if res.code != http.StatusNotFound {
+		t.Fatalf("DELETE /probes/priv-a1 (raft member) = %d, want 404: %s", res.code, res.body)
+	}
+}
+
+func TestRemovePrivateProbeFailsClosedOnMembersError(t *testing.T) {
+	t.Parallel()
+	admin := &fakeClusterAdmin{membersErr: errors.New("raft unavailable")}
+	e := newEnvTweaked(t, false, func(d *Deps) { d.ClusterAdmin = admin })
+	seedPrivateProbesTestNodes(t, e)
+
+	res := e.do("DELETE", "/api/v1/probes/priv-a1", "default:tenant-admin", nil)
+	if res.code != http.StatusServiceUnavailable {
+		t.Fatalf("DELETE /probes/priv-a1 (members error) = %d, want 503: %s", res.code, res.body)
+	}
+	nodes, err := e.state.ListNodes(t.Context())
+	if err != nil {
+		t.Fatalf("ListNodes: %v", err)
+	}
+	if !slices.ContainsFunc(nodes, func(n store.Node) bool { return n.ID == "priv-a1" }) {
+		t.Fatalf("probe priv-a1 was revoked despite Members() failure")
 	}
 }

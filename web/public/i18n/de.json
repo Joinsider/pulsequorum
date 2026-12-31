@@ -71,5 +71,19 @@
     "back": "Zurück",
     "create": "Anlegen",
     "close": "Schließen"
+  },
+  "secretPlaceholders": {
+    "help": {
+      "http": "Schreibe {{ placeholder }} an die Stelle, an der ein Geheimnis stehen soll. Geheimnisse werden verschlüsselt gespeichert, nie wieder angezeigt und unverändert eingefügt.",
+      "webhook": "Schreibe {{ placeholder }} an die Stelle, an der ein Geheimnis stehen soll. Geheimnisse werden verschlüsselt gespeichert, nie wieder angezeigt und JSON-kodiert eingefügt."
+    },
+    "stored": "Gespeichert – verborgen",
+    "replace": "Ersetzen",
+    "plain": "Kein Geheimnis eingetragen, der Text wird unverändert gesendet.",
+    "errors": {
+      "tooMany": "Höchstens {{ max }} verschiedene Geheimnis-Namen.",
+      "missing": "Trage ein Geheimnis ein für: {{ names }}.",
+      "tooLong": "Ein Geheimnis darf höchstens {{ max }} Bytes lang sein: {{ names }}."
+    }
   }
 }

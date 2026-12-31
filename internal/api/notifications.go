@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -213,6 +214,22 @@ func (h *Handlers) testChannel(ctx context.Context, tenantID string, id uuid.UUI
 	}
 	if h.deps.Keyring == nil || h.deps.Alerts == nil {
 		return gen.DeliveryResult{}, errors.New("notification channels are not configured")
+	}
+	if h.testChannelLimiter != nil {
+		if ok, retryAfter := h.testChannelLimiter.Allow(tenantID); !ok {
+			secs := max(1, int((retryAfter+time.Second-1)/time.Second))
+			return gen.DeliveryResult{}, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+				Detail: "too many channel test requests", RetryAfter: secs}
+		}
+	}
+	if h.testChannelSem != nil {
+		select {
+		case h.testChannelSem <- struct{}{}:
+			defer func() { <-h.testChannelSem }()
+		default:
+			return gen.DeliveryResult{}, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+				Detail: "too many concurrent channel tests", RetryAfter: 1}
+		}
 	}
 	testID, err := uuid.NewV7()
 	if err != nil {

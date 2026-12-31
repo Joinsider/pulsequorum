@@ -123,7 +123,7 @@ func TestLocalOnOutcomeReportsEachAttempt(t *testing.T) {
 func TestDefaultTemplateCarriesSystemAlert(t *testing.T) {
 	p := cluster.AlertPayload{AlertID: "sys:voter_offline:n2:1:active", Event: store.EventSystem, TenantID: store.SystemTenantID,
 		Confirmed: true, System: &cluster.SystemAlertInfo{Kind: "voter_offline", Subject: "n2", Active: true, Level: 0}}
-	body, err := Render(DefaultTemplate, p)
+	body, err := Render(DefaultTemplate, p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -186,6 +186,15 @@ func Recover(ctx context.Context, dataDir, nodeID string, state StateStore, log 
 		return plan, "", err
 	}
 
+	// Write the revocation list before replacing the Raft configuration so an
+	// interrupted recovery never forgets dropped voters (primitive F-c378814e90).
+	if len(plan.Removed) > 0 {
+		revoke := RecoveryRevoke{NodeIDs: plan.Removed, RecoveredAt: now.UTC()}
+		if err := WriteRecoveryRevoke(dataDir, revoke); err != nil {
+			return plan, backupDir, fmt.Errorf("record revoked nodes (backup in %s): %w", backupDir, err)
+		}
+	}
+
 	var fatalErr error
 	fsm, err := NewFSM(ctx, state, log.With("component", "recovery"), func(err error) { fatalErr = err })
 	if err != nil {
@@ -204,12 +213,6 @@ func Recover(ctx context.Context, dataDir, nodeID string, state StateStore, log 
 		return plan, backupDir, fmt.Errorf("apply log to state (backup in %s): %w", backupDir, fatalErr)
 	}
 
-	if len(plan.Removed) > 0 {
-		revoke := RecoveryRevoke{NodeIDs: plan.Removed, RecoveredAt: now.UTC()}
-		if err := WriteRecoveryRevoke(dataDir, revoke); err != nil {
-			return plan, backupDir, fmt.Errorf("record revoked nodes (backup in %s): %w", backupDir, err)
-		}
-	}
 	log.Info("cluster recovered", "node_id", nodeID, "backup", backupDir, "revoked", len(plan.Removed))
 	return plan, backupDir, nil
 }

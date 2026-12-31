@@ -7,6 +7,7 @@ package dnscheck
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,17 +26,22 @@ import (
 // Type is the monitor type key.
 const Type = "dns"
 
+// Capability is the node capability of binaries that support DNS over TLS and
+// DNS over HTTPS (ADR 0049). Older ones reject the configuration.
+const Capability = "dns-dot-doh"
+
 // Config is the DNS monitor configuration.
 type Config struct {
 	Hostname   string `json:"hostname"`
 	RecordType string `json:"recordType,omitempty"`
-	// Resolver is "ip" or "ip:port"; empty uses the node's system resolver.
+	// Resolver is "ip" or "ip:port", for dot also a host name, for doh an https
+	// URL; empty uses the resolver of the node.
 	Resolver string   `json:"resolver,omitempty"`
 	Expected []string `json:"expected,omitempty"`
 	// MatchMode "contains" (default): every expected value is present;
 	// "equals": the answer set equals the expected set (order-insensitive).
 	MatchMode string `json:"matchMode,omitempty"`
-	Transport string `json:"transport,omitempty"` // udp (default) | tcp
+	Transport string `json:"transport,omitempty"` // udp (default) | tcp | dot | doh
 }
 
 var recordTypes = map[string]uint16{
@@ -52,10 +58,10 @@ const schemaJSON = `{
   "properties": {
     "hostname": {"type": "string", "minLength": 1, "maxLength": 253},
     "recordType": {"type": "string", "enum": ["A", "AAAA", "CNAME", "MX", "TXT", "NS", "SOA", "SRV", "CAA"], "default": "A"},
-    "resolver": {"type": "string", "maxLength": 64, "description": "IP or IP:port; empty = system resolver"},
+    "resolver": {"type": "string", "maxLength": 2048, "description": "IP or IP:port; host name or IP for dot; https URL for doh; empty = resolver of the node"},
     "expected": {"type": "array", "items": {"type": "string", "maxLength": 1024}, "maxItems": 50},
     "matchMode": {"type": "string", "enum": ["contains", "equals"], "default": "contains"},
-    "transport": {"type": "string", "enum": ["udp", "tcp"], "default": "udp"}
+    "transport": {"type": "string", "enum": ["udp", "tcp", "dot", "doh"], "default": "udp"}
   }
 }`
 
@@ -63,11 +69,17 @@ const schemaJSON = `{
 type Checker struct {
 	// SystemResolvers overrides /etc/resolv.conf (tests only).
 	SystemResolvers []string
+	// RootCAs overrides the system trust store (tests only).
+	RootCAs *x509.CertPool
+	// publicDialer reaches the public resolvers (tests only).
+	publicDialer *checker.Dialer
 }
 
 var (
-	_ checker.Checker      = (*Checker)(nil)
-	_ checker.TargetLister = (*Checker)(nil)
+	_ checker.Checker                   = (*Checker)(nil)
+	_ checker.TargetLister              = (*Checker)(nil)
+	_ checker.ClusterCapabilityRequirer = (*Checker)(nil)
+	_ checker.PublicResolverUser        = (*Checker)(nil)
 )
 
 func init() { checker.Default.Register(&Checker{}) }
@@ -83,6 +95,8 @@ func (*Checker) ConfigSchema() json.RawMessage { return json.RawMessage(schemaJS
 
 var hostnameRE = regexp.MustCompile(`^(?i)[a-z0-9_*]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*\.?$`)
 
+const resolverField = "/resolver"
+
 // Validate implements checker.Checker.
 func (*Checker) Validate(raw json.RawMessage) error {
 	cfg, err := parse(raw)
@@ -93,10 +107,13 @@ func (*Checker) Validate(raw json.RawMessage) error {
 	if !hostnameRE.MatchString(cfg.Hostname) {
 		fields = append(fields, checker.FieldError{Field: "/hostname", Message: "not a valid host name"})
 	}
-	if cfg.Resolver != "" {
-		if _, err := resolverAddr(cfg.Resolver); err != nil {
-			fields = append(fields, checker.FieldError{Field: "/resolver", Message: err.Error()})
+	switch {
+	case cfg.Resolver != "":
+		if _, err := checker.NewDNSResolver(cfg.Transport, cfg.Resolver); err != nil {
+			fields = append(fields, checker.FieldError{Field: resolverField, Message: err.Error()})
 		}
+	case cfg.Transport == checker.DNSOverTLS || cfg.Transport == checker.DNSOverHTTPS:
+		fields = append(fields, checker.FieldError{Field: resolverField, Message: "required for transport " + cfg.Transport})
 	}
 	if cfg.MatchMode == "equals" && len(cfg.Expected) == 0 {
 		fields = append(fields, checker.FieldError{Field: "/expected", Message: "required for matchMode equals"})
@@ -119,16 +136,27 @@ func (*Checker) Targets(raw json.RawMessage) ([]checker.Target, error) {
 	if cfg.Resolver == "" {
 		return nil, nil
 	}
-	return []checker.Target{{Field: "/resolver", Host: resolverHost(cfg.Resolver)}}, nil
+	return []checker.Target{{Field: resolverField, Host: resolverHost(cfg.Transport, cfg.Resolver)}}, nil
 }
 
-// resolverHost returns the host part of a resolver given as "IP", "IP:port"
-// or "[IPv6]:port". It does not check the address.
-func resolverHost(s string) string {
+// resolverHost returns the host part of a resolver without checking it.
+func resolverHost(transport, s string) string {
+	if transport == checker.DNSOverHTTPS {
+		return checker.DNSResolver{Transport: transport, Address: s}.Host()
+	}
 	if host, _, err := net.SplitHostPort(s); err == nil {
 		return host
 	}
 	return strings.TrimSuffix(strings.TrimPrefix(s, "["), "]")
+}
+
+// RequiredClusterCapabilities implements checker.ClusterCapabilityRequirer.
+func (*Checker) RequiredClusterCapabilities(raw json.RawMessage) []string {
+	cfg, err := parse(raw)
+	if err != nil || (cfg.Transport != checker.DNSOverTLS && cfg.Transport != checker.DNSOverHTTPS) {
+		return nil
+	}
+	return []string{Capability}
 }
 
 func parse(raw json.RawMessage) (*Config, error) {
@@ -147,18 +175,6 @@ func parse(raw json.RawMessage) (*Config, error) {
 	return &c, nil
 }
 
-// resolverAddr accepts a canonical IP with optional port and returns ip:port.
-func resolverAddr(s string) (string, error) {
-	if ap, err := netip.ParseAddrPort(s); err == nil {
-		return ap.String(), nil
-	}
-	ip, err := netip.ParseAddr(s)
-	if err != nil {
-		return "", errors.New("resolver must be an IP address with optional port")
-	}
-	return netip.AddrPortFrom(ip, 53).String(), nil
-}
-
 // Check implements checker.Checker.
 func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessage) checker.Result {
 	start := time.Now()
@@ -171,7 +187,7 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 		return checker.Result{Status: checker.StatusDown, Message: "unsupported record type " + cfg.RecordType, ErrorClass: checker.ClassInternal}
 	}
 
-	servers, dialer, err := c.servers(cfg, env)
+	use, err := c.resolvers(cfg, env)
 	if err != nil {
 		return checker.Down(err, 0, nil)
 	}
@@ -184,20 +200,18 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 
 	details := map[string]any{}
 	var resp *dns.Msg
-	// The system resolver is the operator's, often on an internal address;
-	// with SSRF protection on, tenants only learn that it was used.
-	hideResolver := cfg.Resolver == "" && env.Dialer != nil && env.Dialer.Policy != nil
-	for _, server := range servers {
-		details["resolver"] = server
-		if hideResolver {
-			details["resolver"] = "system"
+	for i, server := range use.servers {
+		if ctx.Err() != nil {
+			if err == nil {
+				err = ctx.Err()
+			}
+			break
 		}
-		resp, err = exchange(ctx, dialer, cfg.Transport, server, msg)
-		if err == nil && resp.Truncated && cfg.Transport == "udp" {
-			// Large answers are cut off over UDP; repeat over TCP (FA-CHK-41).
-			details["truncatedRetry"] = true
-			resp, err = exchange(ctx, dialer, "tcp", server, msg)
+		details["resolver"] = server.Address
+		if use.label != "" {
+			details["resolver"] = use.label
 		}
+		resp, err = c.ask(ctx, use.dialer, server, msg, len(use.servers)-i, details)
 		if err == nil {
 			break
 		}
@@ -205,9 +219,9 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	latency := int(time.Since(start).Milliseconds())
 	if err != nil {
 		res := checker.Down(err, latency, details)
-		if hideResolver {
+		if use.label != "" {
 			// Network errors name the resolver's and the node's addresses.
-			res.Message = "system resolver failed (" + string(res.ErrorClass) + ")"
+			res.Message = use.label + " resolver failed (" + string(res.ErrorClass) + ")"
 		}
 		return res
 	}
@@ -229,7 +243,11 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	}
 
 	answers := render(qtype, resp.Answer)
-	details["answers"] = answers
+	stored, trimmed := boundedAnswers(answers)
+	details["answers"] = stored
+	if trimmed {
+		details["answersTruncated"] = true
+	}
 	if len(answers) == 0 {
 		return checker.Result{Status: checker.StatusDown, LatencyMs: latency, ErrorClass: checker.ClassDNS,
 			Message: fmt.Sprintf("no %s records for %s", cfg.RecordType, cfg.Hostname), Details: details}
@@ -237,7 +255,63 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	if err := match(qtype, cfg, answers); err != nil {
 		return checker.Down(err, latency, details)
 	}
-	return checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: summarize(answers), Details: details}
+	return checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: checker.SanitizeMessage(summarize(answers)), Details: details}
+}
+
+// ask queries one server. remaining bounds the time when further servers follow,
+// so earlier slow servers do not starve later fallbacks.
+func (c *Checker) ask(ctx context.Context, dialer *checker.Dialer, server checker.DNSResolver, msg *dns.Msg, remaining int, details map[string]any) (*dns.Msg, error) {
+	if remaining > 1 {
+		budget := failoverTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			if share := time.Until(deadline) / time.Duration(remaining); share > 0 && share < budget {
+				budget = share
+			}
+		}
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, budget)
+		defer cancel()
+	}
+	resp, err := c.exchange(ctx, dialer, server, msg)
+	if err == nil && resp.Truncated && server.Transport == checker.DNSOverUDP {
+		// Large answers are cut off over UDP; repeat over TCP (FA-CHK-41).
+		details["truncatedRetry"] = true
+		server.Transport = checker.DNSOverTCP
+		resp, err = c.exchange(ctx, dialer, server, msg)
+	}
+	return resp, err
+}
+
+const (
+	maxAnswerEntryBytes  = 512
+	maxAnswerEntries     = 64
+	maxAnswersTotalBytes = 10 << 10
+)
+
+func boundedAnswers(answers []string) ([]string, bool) {
+	if len(answers) == 0 {
+		return nil, false
+	}
+	out := make([]string, 0, min(len(answers), maxAnswerEntries))
+	total := 0
+	trimmed := false
+	for _, a := range answers {
+		if len(out) >= maxAnswerEntries {
+			trimmed = true
+			break
+		}
+		entry := checker.SanitizeString(a, maxAnswerEntryBytes)
+		if len(entry) != len(a) {
+			trimmed = true
+		}
+		if total+len(entry) > maxAnswersTotalBytes {
+			trimmed = true
+			break
+		}
+		out = append(out, entry)
+		total += len(entry)
+	}
+	return out, trimmed
 }
 
 // summarize lists up to five answers for the result message.
@@ -278,45 +352,85 @@ func blockedAnswer(d *checker.Dialer, rrs []dns.RR) (string, bool) {
 	return "", false
 }
 
-// servers returns the resolvers to ask and the dialer to use. A resolver set
-// in the monitor is tenant input and goes through the SSRF policy; the system
-// resolver is operator configuration (often private, e.g. 127.0.0.11 in
-// Docker) and is contacted without the policy.
-func (c *Checker) servers(cfg *Config, env *checker.Env) ([]string, *checker.Dialer, error) {
-	if cfg.Resolver != "" {
-		addr, err := resolverAddr(cfg.Resolver)
-		if err != nil {
-			return nil, nil, err
-		}
-		return []string{addr}, env.Dialer, nil
-	}
-	if len(c.SystemResolvers) > 0 {
-		return c.SystemResolvers, &checker.Dialer{}, nil
-	}
-	conf, err := dns.ClientConfigFromFile("/etc/resolv.conf")
-	if err != nil || len(conf.Servers) == 0 {
-		return nil, nil, fmt.Errorf("no system resolver configured: %w", errors.Join(err, errors.New("empty /etc/resolv.conf")))
-	}
-	out := make([]string, 0, len(conf.Servers))
-	for _, s := range conf.Servers {
-		out = append(out, net.JoinHostPort(s, conf.Port))
-	}
-	return out, &checker.Dialer{}, nil
+// resolvers is the choice of the servers to ask and the dialer to use.
+type resolvers struct {
+	servers []checker.DNSResolver
+	dialer  *checker.Dialer
+	// label replaces the address in results; empty shows it.
+	label string
 }
 
-func exchange(ctx context.Context, dialer *checker.Dialer, network, server string, msg *dns.Msg) (*dns.Msg, error) {
-	conn, err := dialer.DialContext(ctx, network, server)
-	if err != nil {
-		return nil, err
+// needsPublicResolver reports whether the check must not use the system
+// resolver while SSRF protection is on. Answers with addresses are filtered
+// (blockedAnswer), but other records can describe the operator's network, too
+// (ADR 0049, audit #111).
+func needsPublicResolver(cfg *Config) bool {
+	return cfg.Resolver == "" && cfg.RecordType != "A" && cfg.RecordType != "AAAA"
+}
+
+// NeedsPublicResolver implements checker.PublicResolverUser.
+func (*Checker) NeedsPublicResolver(raw []byte) bool {
+	cfg, err := parse(raw)
+	return err == nil && needsPublicResolver(cfg)
+}
+
+// resolvers selects the servers. A resolver set in the monitor is tenant input
+// and goes through the policy of the node. The public resolvers of the operator
+// must be public whatever that policy is. The system resolver is often private
+// (e.g. 127.0.0.11 in Docker) and is contacted without a policy.
+func (c *Checker) resolvers(cfg *Config, env *checker.Env) (resolvers, error) {
+	if cfg.Resolver != "" {
+		r, err := checker.NewDNSResolver(cfg.Transport, cfg.Resolver)
+		if err != nil {
+			return resolvers{}, err
+		}
+		return resolvers{servers: []checker.DNSResolver{r}, dialer: env.Dialer}, nil
 	}
-	defer func() { _ = conn.Close() }()
-	co := &dns.Conn{Conn: conn, UDPSize: 1232}
-	client := &dns.Client{Net: network}
-	resp, _, err := client.ExchangeWithConnContext(ctx, msg, co)
-	if err != nil {
-		return nil, fmt.Errorf("query %s over %s: %w", server, network, err)
+	if cfg.Transport != checker.DNSOverUDP && cfg.Transport != checker.DNSOverTCP {
+		return resolvers{}, errors.New("transport " + cfg.Transport + " needs a resolver")
 	}
-	return resp, nil
+	if checker.SSRFActive(env.Dialer) && needsPublicResolver(cfg) {
+		return c.publicResolvers(cfg, env)
+	}
+	return c.systemResolvers(cfg, env)
+}
+
+func (c *Checker) publicResolvers(cfg *Config, env *checker.Env) (resolvers, error) {
+	if len(env.DNSPublicResolvers) == 0 {
+		return resolvers{}, errNoPublicResolver
+	}
+	out := resolvers{servers: slices.Clone(env.DNSPublicResolvers), dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}, label: "public"}
+	if c.publicDialer != nil {
+		out.dialer = c.publicDialer
+	}
+	for i := range out.servers {
+		if out.servers[i].Transport == checker.DNSOverUDP {
+			out.servers[i].Transport = cfg.Transport
+		}
+	}
+	return out, nil
+}
+
+func (c *Checker) systemResolvers(cfg *Config, env *checker.Env) (resolvers, error) {
+	out := resolvers{dialer: &checker.Dialer{}}
+	// With an address policy, tenants only learn that it was used.
+	if env.Dialer != nil && env.Dialer.Policy != nil {
+		out.label = "system"
+	}
+	addrs := c.SystemResolvers
+	if len(addrs) == 0 {
+		conf, err := dns.ClientConfigFromFile("/etc/resolv.conf")
+		if err != nil || len(conf.Servers) == 0 {
+			return resolvers{}, fmt.Errorf("no system resolver configured: %w", errors.Join(err, errors.New("empty /etc/resolv.conf")))
+		}
+		for _, s := range conf.Servers {
+			addrs = append(addrs, net.JoinHostPort(s, conf.Port))
+		}
+	}
+	for _, a := range addrs {
+		out.servers = append(out.servers, checker.DNSResolver{Transport: cfg.Transport, Address: a})
+	}
+	return out, nil
 }
 
 // render turns the answers of the queried type into comparable strings.
@@ -349,6 +463,7 @@ func render(qtype uint16, rrs []dns.RR) []string {
 		default:
 			continue
 		}
+		v = strings.ToValidUTF8(v, "\uFFFD")
 		out = append(out, normalize(qtype, v))
 	}
 	slices.Sort(out)

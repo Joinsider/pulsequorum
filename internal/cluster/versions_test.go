@@ -69,6 +69,8 @@ func TestMinVersion(t *testing.T) {
 		{"record backup", &pb.Command{Payload: &pb.Command_RecordBackup{RecordBackup: &pb.RecordBackup{}}}, BackupCommandLevel},
 		{"constructor record backup", must(NewRecordBackup("r", backupRecord(pb.RecordBackup_KIND_EXPORT))), BackupCommandLevel},
 		{"constructor set monitor state stays at 1", NewSetMonitorState(StateChange{TenantID: "t1", MonitorID: "m1", From: store.StatusUp, To: store.StatusDown, SinceMs: 1, Incident: &store.Incident{ID: "i"}, Reporters: []string{"n1"}}), 1},
+		{"prune audit without incidents", NewPruneAudit(100, 200), AuditCommandLevel},
+		{"prune audit with incidents", NewPruneAuditWithIncidents(100, 200, 300), HardeningCommandLevel},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

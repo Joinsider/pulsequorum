@@ -6,12 +6,15 @@ package probe
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"maps"
 	"math"
+	"math/rand/v2"
+	"net"
 	"slices"
 	"strings"
 	"sync"
@@ -21,8 +24,10 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/joinsider/pulsequorum/internal/backoff"
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusternet"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
@@ -40,7 +45,9 @@ const (
 	defaultMaxBackoff           = 30 * time.Second
 	defaultMaxUploadWindow      = 4
 	defaultUploadBatchSize      = 500
+	maxUploadBatchBytes         = 3 << 20
 	defaultRenewalCheckInterval = time.Hour
+	defaultMaxSessionAge        = time.Hour
 	renewCallTimeout            = 15 * time.Second
 	// defaultReissueInterval bounds how often the probe follows a changed CA or
 	// bundle: voters that lag behind each other report different ones.
@@ -63,19 +70,29 @@ type UploadMetricsStore interface {
 
 // ClientOptions configure a probe Client.
 type ClientOptions struct {
-	NodeID               string
-	Name                 string
-	Region               string
-	Labels               map[string]string
-	Capabilities         []string
-	Version              string
-	Cert                 *clusterpki.NodeCert
-	Voters               *VoterList
-	Buffer               *Buffer
-	Metrics              UploadMetricsStore
-	Sync                 MonitorSync
-	Policy               *Policy
-	SessionTimeout       time.Duration
+	NodeID       string
+	Name         string
+	Region       string
+	Labels       map[string]string
+	Capabilities []string
+	Version      string
+	Cert         *clusterpki.NodeCert
+	Voters       *VoterList
+	// Revoked holds the voters removed from the cluster; nil keeps them in
+	// memory only.
+	Revoked *RevokedVoters
+	Buffer  *Buffer
+	Metrics UploadMetricsStore
+	Sync    MonitorSync
+	Policy  *Policy
+	// LearnedPolicy restricts dial-time connections (post-DNS) to voter
+	// addresses that were not explicitly configured in CLUSTER_SEEDS (ADR 0049).
+	LearnedPolicy  checker.AddressPolicy
+	SessionTimeout time.Duration
+	// MaxSessionAge is how long a session may stay with one voter while there
+	// are others; zero means 1 h. Only another voter tells the probe that this
+	// one was removed (ADR 0049).
+	MaxSessionAge        time.Duration
 	ConnectTimeout       time.Duration
 	BackoffMin           time.Duration
 	BackoffMax           time.Duration
@@ -142,8 +159,17 @@ func NewClient(opts ClientOptions) (*Client, error) {
 			}
 			return ""
 		},
-		Roots: opts.Cert.Bundle,
-		Now:   opts.Clock,
+		Roots:       opts.Cert.Bundle,
+		RevokedNode: opts.Revoked.RevokedNode,
+		Accept: func(leaf *x509.Certificate) error {
+			// Return ErrPeerRevoked (not ErrRevoked) so isCertRejected stays
+			// false and the probe fails over to another voter.
+			if opts.Revoked.RevokedSerial(pki.SerialString(leaf)) {
+				return pki.ErrPeerRevoked
+			}
+			return nil
+		},
+		Now: opts.Clock,
 	}
 	return &Client{
 		opts:     opts,
@@ -198,6 +224,12 @@ func applyClientDefaults(opts ClientOptions) ClientOptions {
 	if opts.Clock == nil {
 		opts.Clock = time.Now
 	}
+	if opts.MaxSessionAge <= 0 {
+		opts.MaxSessionAge = defaultMaxSessionAge
+	}
+	if opts.Revoked == nil {
+		opts.Revoked = &RevokedVoters{}
+	}
 	return opts
 }
 
@@ -227,7 +259,14 @@ func (c *Client) dial(ctx context.Context, addr string) (*grpc.ClientConn, error
 	if c.opts.Dial != nil {
 		return c.opts.Dial(ctx, addr)
 	}
-	return clusternet.DialProbe(addr, c.sec)
+	var dialOpts []grpc.DialOption
+	if c.opts.LearnedPolicy != nil && !c.opts.Voters.IsSeed(addr) {
+		d := &checker.Dialer{Policy: c.opts.LearnedPolicy}
+		dialOpts = append(dialOpts, grpc.WithContextDialer(func(dialCtx context.Context, target string) (net.Conn, error) {
+			return d.DialContext(dialCtx, "tcp", target)
+		}))
+	}
+	return clusternet.DialProbe(addr, c.sec, dialOpts...)
 }
 
 // Run maintains a probe session across voter failovers until ctx is cancelled
@@ -326,20 +365,7 @@ func (c *Client) runSession(ctx context.Context, addr string) (bool, error) {
 
 	watchDone := make(chan struct{})
 	defer close(watchDone)
-	go func() {
-		select {
-		case <-watchDone:
-		case <-sessCtx.Done():
-		case <-watchdog.C:
-			if firstReceived.Load() {
-				c.log.Warn("probe session tick timeout, failing over", "voter", addr, "timeout", c.opts.SessionTimeout)
-			} else {
-				c.log.Warn("probe session initial snapshot timeout, failing over", "voter", addr, "timeout", c.opts.ConnectTimeout)
-			}
-			sessCancel()
-			_ = conn.Close()
-		}
-	}()
+	go c.watchSessionTimeout(sessCtx, addr, conn, watchdog, &firstReceived, watchDone, sessCancel)
 
 	req := c.buildSubscribeRequest(sessCtx)
 	client := pb.NewProbeServiceClient(conn)
@@ -356,14 +382,14 @@ func (c *Client) runSession(ctx context.Context, addr string) (bool, error) {
 		sessWg.Wait()
 	}()
 
+	// Only the stream context carries the certificate of the voter.
+	voter := peerLeaf(stream.Context())
+	expires := c.sessionExpiry()
 	established := false
 	for {
 		resp, err := stream.Recv()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return established, nil
-			}
-			return established, err
+			return established, nilIfEOF(err)
 		}
 
 		firstReceived.Store(true)
@@ -379,6 +405,12 @@ func (c *Client) runSession(ctx context.Context, addr string) (bool, error) {
 
 		if c.handleSubscribeResponse(sessCtx, conn, resp) {
 			return established, errCertChanged
+		}
+		if c.opts.Revoked.leafRevoked(voter) {
+			return established, pki.ErrPeerRevoked
+		}
+		if !c.now().Before(expires) && len(c.opts.Voters.Candidates()) > 1 {
+			return established, errSessionAge
 		}
 	}
 }
@@ -416,12 +448,35 @@ func (c *Client) currentRevision() uint64 {
 // of the new CA and reports it to the voter (ADR 0039, 6).
 var errCertChanged = errors.New("the certificate follows a changed cluster CA")
 
+// errSessionAge ends a session so that the probe also hears from another voter.
+var errSessionAge = errors.New("switching to another voter after the maximum session age")
+
+// sessionExpiry adds up to a tenth of the age, so that probes do not all switch
+// at once.
+func (c *Client) sessionExpiry() time.Time {
+	age, random := c.opts.MaxSessionAge, c.opts.RandIntN
+	if random == nil {
+		random = rand.Int64N
+	}
+	return c.now().Add(age + time.Duration(random(int64(age/10)+1)))
+}
+
 // handleSubscribeResponse applies a response and reports whether the session
 // must be opened again.
 func (c *Client) handleSubscribeResponse(ctx context.Context, conn *grpc.ClientConn, resp *pb.SubscribeResponse) bool {
 	if voters := resp.GetVoters(); len(voters) > 0 {
 		if err := c.opts.Voters.Update(voters); err != nil {
 			c.log.Warn("updating learned voters failed", "err", err)
+		}
+	}
+	if revoked := resp.GetRevokedVoters(); len(revoked) > 0 {
+		if err := c.opts.Revoked.Add(revoked, c.now()); err != nil {
+			c.log.Warn("storing removed voters failed", "err", err)
+		}
+	}
+	if certs := resp.GetRevokedCerts(); len(certs) > 0 {
+		if err := c.opts.Revoked.AddCerts(certs, c.now()); err != nil {
+			c.log.Warn("storing revoked certificates failed", "err", err)
 		}
 	}
 	c.applyAssignment(resp)
@@ -446,11 +501,17 @@ func (c *Client) applyAssignment(resp *pb.SubscribeResponse) {
 	c.localRev++
 
 	monitors, anySSRF := c.collectAssignedMonitorsLocked()
-	if c.opts.Policy != nil {
-		c.opts.Policy.SetRemote(anySSRF)
+	// Enable remote SSRF before syncing new monitors; only relax it after Sync
+	// cancels removed checks and only while at least one monitor remains assigned
+	// so pausing/deleting the last monitor cannot lift protection in flight (audit #148).
+	if c.opts.Policy != nil && anySSRF {
+		c.opts.Policy.SetRemote(true)
 	}
 	if c.opts.Sync != nil {
 		c.opts.Sync.Sync(monitors)
+	}
+	if c.opts.Policy != nil && len(monitors) > 0 && !anySSRF {
+		c.opts.Policy.SetRemote(false)
 	}
 }
 
@@ -516,6 +577,9 @@ func (c *Client) allowMonitor(probeTenant string, pm *pb.ProbeMonitor) bool {
 }
 
 func (c *Client) probeTenantID() string {
+	if c.opts.Cert == nil {
+		return ""
+	}
 	leaf := c.opts.Cert.Leaf()
 	if leaf == nil {
 		return ""
@@ -742,19 +806,30 @@ func (c *Client) acquireUploadSlot(ctx context.Context, inflight chan<- struct{}
 }
 
 func (c *Client) sendUploadBatch(ctx context.Context, stream pb.ProbeService_UploadHeartbeatsClient, hbs []store.Heartbeat, lost uint64, lostSent *bool, sentUpTo *uint64, cancelSession context.CancelFunc) bool {
-	req := &pb.UploadHeartbeatsRequest{
-		Heartbeats: heartbeatsToPB(hbs),
-	}
+	pbs := heartbeatsToPB(hbs)
+	req := &pb.UploadHeartbeatsRequest{}
+	used := 0
 	if !*lostSent {
 		req.LostBelow = lost
+		used = proto.Size(req)
 		*lostSent = true
 	}
+	end := 0
+	for end < len(pbs) {
+		sz := proto.Size(&pb.UploadHeartbeatsRequest{Heartbeats: []*pb.Heartbeat{pbs[end]}})
+		if end > 0 && used+sz > maxUploadBatchBytes {
+			break
+		}
+		used += sz
+		end++
+	}
+	req.Heartbeats = pbs[:end]
 	if err := stream.Send(req); err != nil {
 		c.abortUploadOnErr(ctx, cancelSession, "sending heartbeats failed", err)
 		return false
 	}
-	if len(hbs) > 0 {
-		*sentUpTo = hbs[len(hbs)-1].Seq
+	if end > 0 {
+		*sentUpTo = hbs[end-1].Seq //nolint:gosec // G602: end is at most len(hbs)
 	}
 	return true
 }
@@ -788,10 +863,7 @@ func probeMonitorEqual(a, b *pb.ProbeMonitor) bool {
 func heartbeatsToPB(hbs []store.Heartbeat) []*pb.Heartbeat {
 	out := make([]*pb.Heartbeat, len(hbs))
 	for i, h := range hbs {
-		details := h.Details
-		if len(details) == 0 {
-			details = []byte("{}")
-		}
+		details := checker.SanitizeDetailsJSON(h.Details)
 		out[i] = &pb.Heartbeat{
 			NodeId:      h.NodeID,
 			Incarnation: h.Incarnation,
@@ -802,15 +874,21 @@ func heartbeatsToPB(hbs []store.Heartbeat) []*pb.Heartbeat {
 			Status:      pb.CheckStatus(h.Status), //nolint:gosec // G115: status values 1..3
 			LatencyMs:   uint32(min(max(h.LatencyMs, 0), math.MaxUint32)),
 			ErrorClass:  cluster.ErrorClassToProto(h.ErrorClass),
-			Message:     h.Message,
+			Message:     checker.SanitizeMessage(h.Message),
 			DetailsJson: details,
 		}
 	}
 	return out
 }
 
+// isPeerRevoked reports whether the probe itself refused the voter because it
+// was removed from the cluster. gRPC passes a handshake error on as text only.
+func isPeerRevoked(err error) bool {
+	return errors.Is(err, pki.ErrPeerRevoked) || strings.Contains(err.Error(), pki.ErrPeerRevoked.Error())
+}
+
 func isCertRejected(err error) bool {
-	if err == nil {
+	if err == nil || isPeerRevoked(err) {
 		return false
 	}
 	if status.Code(err) == codes.PermissionDenied {
@@ -834,4 +912,26 @@ func resetTimer(t *time.Timer, d time.Duration) {
 		}
 	}
 	t.Reset(d)
+}
+
+func (c *Client) watchSessionTimeout(sessCtx context.Context, addr string, conn *grpc.ClientConn, watchdog *time.Timer, firstReceived *atomic.Bool, watchDone <-chan struct{}, sessCancel context.CancelFunc) {
+	select {
+	case <-watchDone:
+	case <-sessCtx.Done():
+	case <-watchdog.C:
+		if firstReceived.Load() {
+			c.log.Warn("probe session tick timeout, failing over", "voter", addr, "timeout", c.opts.SessionTimeout)
+		} else {
+			c.log.Warn("probe session initial snapshot timeout, failing over", "voter", addr, "timeout", c.opts.ConnectTimeout)
+		}
+		sessCancel()
+		_ = conn.Close()
+	}
+}
+
+func nilIfEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }

@@ -212,6 +212,14 @@ func channelFromDocument(tenantID, id string, doc ChannelDocument, issuedAt int6
 			return store.NotificationChannel{}, invalid("header %q must be encrypted", name)
 		}
 	}
+	if len(doc.WebhookTemplateSecrets) > 0 && level < HardeningCommandLevel {
+		return store.NotificationChannel{}, &CommandError{Code: CodeNotEnabled, Message: "webhook template secrets require command level 17"}
+	}
+	for name, v := range doc.WebhookTemplateSecrets {
+		if !secrets.IsEncrypted(v) {
+			return store.NotificationChannel{}, invalid("template secret %q must be encrypted", name)
+		}
+	}
 	for _, e := range doc.Events {
 		if err := validateChannelEvent(tenantID, e, level); err != nil {
 			return store.NotificationChannel{}, err
@@ -220,7 +228,8 @@ func channelFromDocument(tenantID, id string, doc ChannelDocument, issuedAt int6
 	return store.NotificationChannel{
 		TenantID: tenantID, ID: id, Name: doc.Name, Kind: doc.Kind, URLEnc: doc.URLEnc,
 		WebhookMethod: doc.WebhookMethod, WebhookHeaders: doc.WebhookHeaders, WebhookTemplate: doc.WebhookTemplate,
-		Events: doc.Events, IsDefault: doc.IsDefault, CreatedMs: issuedAt, UpdatedMs: issuedAt,
+		WebhookTemplateSecrets: doc.WebhookTemplateSecrets,
+		Events:                 doc.Events, IsDefault: doc.IsDefault, CreatedMs: issuedAt, UpdatedMs: issuedAt,
 	}, nil
 }
 

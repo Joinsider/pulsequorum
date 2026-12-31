@@ -5,10 +5,17 @@ package uptime
 
 import (
 	"context"
+	"log/slog"
 	"slices"
 
 	"github.com/joinsider/pulsequorum/internal/store"
 )
+
+const maxHeartbeatsPerNodeBucket = 10_000
+
+type heartbeatSampleReader interface {
+	ListHeartbeatSamples(ctx context.Context, tenantID string, q store.HeartbeatQuery) (store.HeartbeatPage, error)
+}
 
 // Calculator computes buckets from the raw data.
 type Calculator struct {
@@ -20,13 +27,32 @@ type Calculator struct {
 // one node, grouped by node and ordered by time.
 func (c *Calculator) heartbeats(ctx context.Context, m store.Monitor, nodeID string, from, to int64) (map[string][]store.Heartbeat, error) {
 	out := map[string][]store.Heartbeat{}
+	capped := map[string]bool{}
 	q := store.HeartbeatQuery{MonitorID: m.ID, NodeID: nodeID, FromMs: from, ToMs: to - 1, Limit: 5000}
+	sr, hasSamples := c.Metrics.(heartbeatSampleReader)
 	for {
-		page, err := c.Metrics.ListHeartbeats(ctx, m.TenantID, q)
+		var (
+			page store.HeartbeatPage
+			err  error
+		)
+		if hasSamples {
+			page, err = sr.ListHeartbeatSamples(ctx, m.TenantID, q)
+		} else {
+			page, err = c.Metrics.ListHeartbeats(ctx, m.TenantID, q)
+		}
 		if err != nil {
 			return nil, err
 		}
 		for _, hb := range page.Items {
+			if len(out[hb.NodeID]) >= maxHeartbeatsPerNodeBucket {
+				if !capped[hb.NodeID] {
+					capped[hb.NodeID] = true
+					slog.Warn("heartbeat sample cap reached for rollup", "tenant", m.TenantID, "monitor", m.ID, "node", hb.NodeID, "cap", maxHeartbeatsPerNodeBucket)
+				}
+				continue
+			}
+			hb.Message = ""
+			hb.Details = nil
 			out[hb.NodeID] = append(out[hb.NodeID], hb)
 		}
 		if page.Next == nil {

@@ -577,6 +577,44 @@ func TestRenewAndReissueErrors(t *testing.T) {
 			t.Fatal("issued with a broken CA")
 		}
 	})
+
+	t.Run("Install rejects certificate that changes tenant or role identity", func(t *testing.T) {
+		ca := e.currentCA(t)
+		clusterID := ca.ClusterID()
+		probeID := uuid.NewString()
+		nc := &NodeCert{DataDir: t.TempDir(), NodeID: probeID}
+		key1, csr1, err := nc.NewCSR(pki.DefaultAlgorithm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		privLeaf, err := ca.Issue(csr1, pki.Identity{ClusterID: clusterID, NodeID: probeID, Role: pki.RoleProbe, TenantID: "t1"}, e.clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := nc.Install(key1, Issued{
+			Leaf:      privLeaf,
+			ChainDER:  [][]byte{privLeaf.Raw, ca.Cert.Raw},
+			BundleDER: [][]byte{ca.Cert.Raw},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// Attempt to install a public probe certificate (empty TenantID) over a private probe cert.
+		key2, csr2, err := nc.NewCSR(pki.DefaultAlgorithm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pubLeaf, err := ca.Issue(csr2, pki.Identity{ClusterID: clusterID, NodeID: probeID, Role: pki.RoleProbe, TenantID: ""}, e.clock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := nc.Install(key2, Issued{
+			Leaf:      pubLeaf,
+			ChainDER:  [][]byte{pubLeaf.Raw, ca.Cert.Raw},
+			BundleDER: [][]byte{ca.Cert.Raw},
+		}); err == nil || !strings.Contains(err.Error(), "changed node identity") {
+			t.Fatalf("Install with changed tenant = %v, want identity change error", err)
+		}
+	})
 }
 
 func TestStoreBundleStates(t *testing.T) {

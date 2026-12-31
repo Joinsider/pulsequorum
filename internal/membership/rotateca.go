@@ -30,6 +30,9 @@ func (s *Service) RotateCA(ctx context.Context, req *pb.RotateCARequest) (*pb.Ro
 	if !ok {
 		return nil, status.Error(codes.Unauthenticated, "client certificate required")
 	}
+	if err := s.stillMember(ctx, peer); err != nil {
+		return nil, err
+	}
 	md, _ := metadata.FromIncomingContext(ctx)
 	forwarded := len(md.Get(forwardedKey)) > 0
 	caller := peer.NodeID

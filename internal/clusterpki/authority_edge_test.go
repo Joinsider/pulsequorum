@@ -370,43 +370,49 @@ func TestAcceptLeafErrors(t *testing.T) {
 		t.Errorf("CA read error: %v", err)
 	}
 
-	// Two CAs, one emergency: the emergency CA's certificate is unreadable.
+	// Two CAs, issue phase: the introduced emergency CA's certificate is unreadable.
 	emergencyBroken := []store.ClusterCA{
-		{Fingerprint: "a", CertDER: []byte("junk"), Emergency: true},
-		{Fingerprint: "b", CertDER: e.currentCA(t).Cert.Raw},
+		{Fingerprint: "a", CertDER: []byte("junk"), State: store.CAStateActive, Emergency: true},
+		{Fingerprint: "b", CertDER: e.currentCA(t).Cert.Raw, State: store.CAStatePrevious},
 	}
 	if err := e.withState(&fakeStore{cas: emergencyBroken, casSet: true}).AcceptLeaf(e.ctx, leaf); err == nil ||
 		!strings.Contains(err.Error(), "parse cluster CA") {
 		t.Errorf("broken emergency CA: %v", err)
 	}
 
-	// Emergency rotation: a certificate of neither CA is checked against the records.
+	// Emergency rotation: a certificate of neither CA is always rejected.
+	compromisedCA := e.currentCA(t)
 	emergency := []store.ClusterCA{
-		{Fingerprint: "a", CertDER: e.currentCA(t).Cert.Raw},
-		{Fingerprint: "b", CertDER: freshCA(t, "c1").Cert.Raw, Emergency: true},
+		{Fingerprint: "a", CertDER: compromisedCA.Cert.Raw, State: store.CAStateActive},
+		{Fingerprint: "b", CertDER: freshCA(t, "c1").Cert.Raw, State: store.CAStateNext, Emergency: true},
 	}
 	fs := &fakeStore{cas: emergency, casSet: true}
 	a := e.withState(fs)
 
 	if err := a.AcceptLeaf(e.ctx, stranger); !errors.Is(err, ErrUntrustedLeaf) {
-		t.Errorf("stranger without record: err = %v, want ErrUntrustedLeaf", err)
+		t.Errorf("stranger: err = %v, want ErrUntrustedLeaf", err)
 	}
 
+	// Emergency rotation: a certificate of the compromised CA is checked against the records.
 	fs.issuedSet, fs.issuedErr = true, boom
-	if err := a.AcceptLeaf(e.ctx, stranger); !errors.Is(err, boom) {
+	if err := a.AcceptLeaf(e.ctx, leaf); !errors.Is(err, boom) {
 		t.Errorf("record read error: %v", err)
 	}
 	fs.issuedErr = store.ErrNotFound
-	if err := a.AcceptLeaf(e.ctx, stranger); !errors.Is(err, ErrUntrustedLeaf) {
+	if err := a.AcceptLeaf(e.ctx, leaf); !errors.Is(err, ErrUntrustedLeaf) {
 		t.Errorf("unrecorded: %v", err)
 	}
-	fs.issued = store.IssuedCert{Serial: pki.SerialString(stranger), NodeID: "someone-else"}
+	fs.issued = store.IssuedCert{Serial: pki.SerialString(leaf), NodeID: "someone-else", CAFingerprint: "a"}
 	fs.issuedErr = nil
-	if err := a.AcceptLeaf(e.ctx, stranger); !errors.Is(err, ErrUntrustedLeaf) {
+	if err := a.AcceptLeaf(e.ctx, leaf); !errors.Is(err, ErrUntrustedLeaf) {
 		t.Errorf("record of another node: %v", err)
 	}
-	fs.issued = store.IssuedCert{Serial: pki.SerialString(stranger), NodeID: "n2"}
-	if err := a.AcceptLeaf(e.ctx, stranger); err != nil {
+	fs.issued = store.IssuedCert{Serial: pki.SerialString(leaf), NodeID: "n1", CAFingerprint: "other-ca"}
+	if err := a.AcceptLeaf(e.ctx, leaf); !errors.Is(err, ErrUntrustedLeaf) {
+		t.Errorf("record of another CA: %v", err)
+	}
+	fs.issued = store.IssuedCert{Serial: pki.SerialString(leaf), NodeID: "n1", CAFingerprint: "a"}
+	if err := a.AcceptLeaf(e.ctx, leaf); err != nil {
 		t.Errorf("recorded certificate of its node rejected: %v", err)
 	}
 }
@@ -700,6 +706,28 @@ func TestRenewErrors(t *testing.T) {
 	t.Run("invalid CSR", func(t *testing.T) {
 		if _, err := e.auth.Renew(e.ctx, peer, n1.cert, []byte("bad")); err == nil {
 			t.Fatal("renewed with a garbage CSR")
+		}
+	})
+
+	t.Run("premature renewal limit rejects after max unexpired active-CA certs", func(t *testing.T) {
+		e3 := newEnv(t)
+		e3.raiseLevel(t)
+		ca3 := e3.currentCA(t)
+		p3 := voter(ca3.ClusterID(), "n-cap")
+		first, err := e3.auth.IssueSelf(e3.ctx, p3.NodeID, csr(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		cur := first.Leaf
+		for i := 1; i < maxActiveUnexpiredCertsPerNode; i++ {
+			next, err := e3.auth.Renew(e3.ctx, p3, cur, csr(t))
+			if err != nil {
+				t.Fatalf("premature renew %d failed: %v", i, err)
+			}
+			cur = next.Leaf
+		}
+		if _, err := e3.auth.Renew(e3.ctx, p3, cur, csr(t)); !errors.Is(err, ErrRenewalLimitExceeded) {
+			t.Fatalf("err = %v, want ErrRenewalLimitExceeded", err)
 		}
 	})
 }

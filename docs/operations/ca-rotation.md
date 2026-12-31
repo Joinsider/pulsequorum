@@ -158,13 +158,13 @@ pulsequorum admin ca rotate --emergency --yes
 **Preconditions** (otherwise the start is rejected):
 
 - All voters are reachable.
-- The current certificate of each voter is recorded. This has been the case since command level 13. After the rolling update, each voter renews its certificate once so that it is recorded. If a certificate is not recorded, the start is rejected with `these voters would be locked out: <id> has a certificate that was not recorded`. Then wait a few minutes and try again.
+- The current certificate of each voter is recorded. This has been the case since command level 13. After the rolling update, each voter renews its certificate once so that it is recorded. From command level 17 the record also contains the fingerprint of the certificate, and each voter renews its certificate once more for it. Finish a running emergency rotation before you update to this level. If a certificate is not recorded, the start is rejected with `these voters would be locked out: <id> has a certificate that was not recorded`. Then wait a few minutes and try again.
 
 **What differs from the regular rotation:**
 
 - No waiting time before activation, no waiting time before removal. The CLI mentions about one minute.
-- Probes do not block. A probe that does not follow the new CA must join again.
-- From the start, the nodes trust the old CA only for certificates that are recorded for the respective node. Anyone who has the old key cannot inject a new certificate with it, because they cannot have it recorded.
+- Probes do not block. A probe that does not follow the new CA must join again. This includes probes whose certificate was issued before command level 17 and has not been renewed since.
+- From the start, the FSM prunes `issued_certs` for the compromised CA to the serials reported by the reachable voters (at command level 17), and nodes trust the old CA only for those recorded certificates. Forwarded `RecordIssuedCertificate` commands are rejected on the leader, and anyone who has the old key cannot inject a new certificate into the allowlist.
 - Removing the old CA does not wait for the old connections. The nodes close the connections themselves.
 - No abort. `admin ca abort` is rejected (`an emergency rotation cannot return to the compromised CA`).
 - Unused join tokens are deleted. New tokens bind the new CA.
@@ -177,7 +177,7 @@ An attacker with access to `DATA_DIR` of a voter has its KEK (master key), its n
 
 1. **Remove the node first.** The leader cannot remove itself: first hand over leadership (see [cluster.md](cluster.md#removing-a-node)). Then `DELETE /api/v1/admin/nodes/{id}`. The node's certificates are revoked and take effect within 10 seconds at the latest. Its `DATA_DIR` is considered compromised and is not reused.
 2. **Emergency rotation** (section 7).
-3. **Rotate the KEK and replace all secrets:** channel URLs, OIDC client secret, JWT keys, and other secrets from `state.db`. There is no command for KEK rotation in the code yet (ADR 0011 names an admin CLI as follow-up work). This step is open; how exactly it is done is not described here.
+3. **Replace the master key, the data key, and all secrets**, in this order: `admin rotate-kek`, `admin rotate-dek`, then the secrets themselves (channel URLs, monitor passwords, OIDC client secret). See [key-rotation.md](key-rotation.md). The emergency rotation from step 2 created a CA key under the old data key. If the compromised voter could still read the cluster state at that time, run `admin ca rotate --emergency` again after `rotate-dek`.
 4. **If it is unclear which node is affected**, the rotation is not enough. Then build a new cluster: start a fresh voter without `CLUSTER_JOIN`, and have the remaining nodes join as new nodes (section 10). Restore data from a backup only after checking it (see [backup.md](backup.md)).
 
 ## 8. Abort
@@ -202,7 +202,7 @@ The command has no confirmation prompt.
 - **Probe offline, marked as unhealthy:** It does not block. If it returns during the rotation, it can adopt the new state. If it is still offline after `finish`, it must join again.
 - **Probe offline and recorded as healthy:** It blocks the regular rotation until it is connected again. The status names it.
 - **Probe after the rotation:** A certificate issued by the old CA is rejected. The probe joins again: empty the old `DATA_DIR`, create a new join token, start with `JOIN_TOKEN_FILE` (see [probe.md](probe.md)).
-- During an emergency rotation, probes never block. Probes that do not follow the new CA must join again.
+- During an emergency rotation, probes never block. Probes that do not follow the new CA — including probes that were offline across the entire trust phase — must join again.
 
 ## 10. Join tokens and rejoining
 

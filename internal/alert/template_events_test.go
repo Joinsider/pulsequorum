@@ -76,7 +76,7 @@ func TestTextNewEvents(t *testing.T) {
 // TestDefaultTemplateNewEvents checks that the default webhook JSON carries the
 // new fields and stays valid JSON.
 func TestDefaultTemplateNewEvents(t *testing.T) {
-	out, err := Render(DefaultTemplate, flappingPayload(true))
+	out, err := Render(DefaultTemplate, flappingPayload(true), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestDefaultTemplateNewEvents(t *testing.T) {
 		t.Errorf("rendered = %+v", got)
 	}
 
-	out, err = Render(DefaultTemplate, channelFailedPayload())
+	out, err = Render(DefaultTemplate, channelFailedPayload(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func TestDefaultTemplateNewEvents(t *testing.T) {
 
 // TestValidateNewPlaceholders checks that the new placeholders are accepted.
 func TestValidateNewPlaceholders(t *testing.T) {
-	if err := ValidateTemplate(`{"n":"{{changeCount}}","f":"{{flapping}}","c":"{{channel.name}}","e":"{{channel.error}}"}`); err != nil {
+	if err := ValidateTemplate(`{"n":"{{changeCount}}","f":"{{flapping}}","c":"{{channel.name}}","e":"{{channel.error}}"}`, nil); err != nil {
 		t.Errorf("ValidateTemplate = %v, want nil", err)
 	}
 }
@@ -157,7 +157,7 @@ func probeOfflinePayload(active bool) cluster.AlertPayload {
 }
 
 func TestProbeOfflineTemplates(t *testing.T) {
-	if err := ValidateTemplate(`{"id":"{{probe.id}}","name":"{{probe.name}}","active":"{{probe.active}}"}`); err != nil {
+	if err := ValidateTemplate(`{"id":"{{probe.id}}","name":"{{probe.name}}","active":"{{probe.active}}"}`, nil); err != nil {
 		t.Fatalf("ValidateTemplate(probe placeholders) = %v", err)
 	}
 
@@ -182,7 +182,7 @@ func TestProbeOfflineTemplates(t *testing.T) {
 		t.Errorf("online Text = %q", onText)
 	}
 
-	out, err := Render(DefaultTemplate, off)
+	out, err := Render(DefaultTemplate, off, nil)
 	if err != nil {
 		t.Fatalf("Render(DefaultTemplate) = %v", err)
 	}

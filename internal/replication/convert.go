@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"math"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -36,8 +37,8 @@ func heartbeatToPB(h store.Heartbeat) *pb.Heartbeat {
 		Status:      pb.CheckStatus(h.Status), //nolint:gosec // G115: statuses are 1..3
 		LatencyMs:   uint32(min(max(h.LatencyMs, 0), math.MaxUint32)),
 		ErrorClass:  cluster.ErrorClassToProto(h.ErrorClass),
-		Message:     h.Message,
-		DetailsJson: detailsOrEmpty(h.Details),
+		Message:     checker.SanitizeMessage(h.Message),
+		DetailsJson: checker.SanitizeDetailsJSON(h.Details),
 	}
 }
 

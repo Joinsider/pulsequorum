@@ -269,6 +269,64 @@ func TestFetchSingleFlightAndRecentSkip(t *testing.T) {
 		}
 		<-ks.fetching
 	})
+
+	t.Run("canceled unknown-kid fetch completes detached and forced fetch ignores cooldown", func(t *testing.T) {
+		entered := make(chan struct{}, 1)
+		var gate atomic.Pointer[chan struct{}]
+		open := make(chan struct{})
+		close(open)
+		gate.Store(&open)
+		client := clientWith(h.idp.Client(), rewriteTransport{respond: func(_ *http.Request) (*http.Response, error, bool) {
+			select {
+			case entered <- struct{}{}:
+			default:
+			}
+			<-*gate.Load()
+			return nil, nil, false
+		}})
+		ks := newLoose(t, h, client, "")
+		// Seed initial keys so ks is loaded and outside cooldown.
+		if err := ks.Load(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		h.clock.Advance(time.Hour)
+		// Drain signal from Load.
+		select {
+		case <-entered:
+		default:
+		}
+		// New key published; caller cancels while the fetch is in flight.
+		blocked := make(chan struct{})
+		gate.Store(&blocked)
+		newKID := h.idp.AddKey(AlgRS256)
+		tok := h.idp.SignWith(newKID, nil, h.claims())
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, err := ks.VerifySignature(ctx, tok)
+			done <- err
+		}()
+		<-entered
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("expected canceled VerifySignature to fail")
+		}
+		close(blocked)
+		// Wait for the detached fetch to release k.fetching and install newKID.
+		ks.fetching <- struct{}{}
+		<-ks.fetching
+		if _, ok := ks.find(newKID, AlgRS256); !ok {
+			t.Fatal("detached fetch did not install rotated key after caller cancellation")
+		}
+		// Forced fetch ignores the recent lastTry cooldown.
+		before := h.idp.JWKSRequests()
+		if err := ks.fetchWithForce(t.Context(), true); err != nil {
+			t.Fatalf("forced fetch failed: %v", err)
+		}
+		if h.idp.JWKSRequests() <= before {
+			t.Fatal("forced fetch was suppressed by MinRefetch cooldown")
+		}
+	})
 }
 
 func TestDiscoveryAndJWKSRules(t *testing.T) {

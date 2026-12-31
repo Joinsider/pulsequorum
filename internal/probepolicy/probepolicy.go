@@ -25,15 +25,18 @@ const maxEntries = 256
 // alwaysBlocked are ranges that only entries lying completely inside them
 // can open; Any, 0.0.0.0/0 or ::/0 never do (ADR 0044, section 1).
 var alwaysBlocked = []netip.Prefix{
-	netip.MustParsePrefix("0.0.0.0/8"),          // "this network", unspecified
-	netip.MustParsePrefix("127.0.0.0/8"),        // loopback
-	netip.MustParsePrefix("169.254.0.0/16"),     // link-local, cloud metadata
-	netip.MustParsePrefix("224.0.0.0/4"),        // multicast
-	netip.MustParsePrefix("255.255.255.255/32"), // limited broadcast
-	netip.MustParsePrefix("::/128"),             // unspecified
-	netip.MustParsePrefix("::1/128"),            // loopback
-	netip.MustParsePrefix("fe80::/10"),          // link-local
-	netip.MustParsePrefix("ff00::/8"),           // multicast
+	netip.MustParsePrefix("0.0.0.0/8"),                                                        // "this network", unspecified
+	netip.MustParsePrefix("127.0.0.0/8"),                                                      // loopback
+	netip.PrefixFrom(netip.AddrFrom4([4]byte{168, 63, 129, 16}), 32),                          // 168.63.129.16/32 (Azure cloud platform service)
+	netip.MustParsePrefix("169.254.0.0/16"),                                                   // link-local, cloud metadata
+	netip.MustParsePrefix("224.0.0.0/4"),                                                      // multicast
+	netip.MustParsePrefix("255.255.255.255/32"),                                               // limited broadcast
+	netip.MustParsePrefix("::/128"),                                                           // unspecified
+	netip.MustParsePrefix("::1/128"),                                                          // loopback
+	netip.PrefixFrom(netip.AddrFrom16([16]byte{0x00, 0x64, 0xff, 0x9b, 0x00, 0x01}), 48),      // 64:ff9b:1::/48 (local NAT64, variable IPv4 offset)
+	netip.PrefixFrom(netip.AddrFrom16([16]byte{0xfd, 0x00, 0x0e, 0xc2, 14: 0x02, 0x54}), 128), // fd00:ec2::254/128 (AWS IPv6 cloud metadata)
+	netip.MustParsePrefix("fe80::/10"),                                                        // link-local
+	netip.MustParsePrefix("ff00::/8"),                                                         // multicast
 }
 
 // Targets is a parsed PROBE_ALLOW_TARGETS value. A nil *Targets means the
@@ -213,10 +216,46 @@ func insideRange(p, r netip.Prefix) bool {
 	return p.Bits() >= r.Bits() && r.Contains(p.Addr())
 }
 
+var (
+	nat64WellKnownPrefix = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x00, 0x64, 0xff, 0x9b}), 96) // 64:ff9b::/96
+	sixToFourPrefix      = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x02}), 16)             // 2002::/16
+	ipv4CompatPrefix     = netip.PrefixFrom(netip.AddrFrom16([16]byte{}), 96)                       // ::/96
+	ipv4TranslatedPrefix = netip.PrefixFrom(netip.AddrFrom16([16]byte{8: 0xff, 9: 0xff}), 96)       // ::ffff:0:0:0/96
+	teredoPrefix         = netip.PrefixFrom(netip.AddrFrom16([16]byte{0x20, 0x01}), 32)             // 2001::/32
+)
+
+func embeddedIPv4(ip netip.Addr) (netip.Addr, bool) {
+	if !ip.Is6() {
+		return netip.Addr{}, false
+	}
+	b := ip.As16()
+	switch {
+	case nat64WellKnownPrefix.Contains(ip), ipv4TranslatedPrefix.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case ipv4CompatPrefix.Contains(ip):
+		if ip.IsUnspecified() || ip.IsLoopback() {
+			return netip.Addr{}, false
+		}
+		return netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]}), true
+	case sixToFourPrefix.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[2], b[3], b[4], b[5]}), true
+	case teredoPrefix.Contains(ip):
+		return netip.AddrFrom4([4]byte{b[12] ^ 0xff, b[13] ^ 0xff, b[14] ^ 0xff, b[15] ^ 0xff}), true
+	}
+	return netip.Addr{}, false
+}
+
 func blockedRange(ip netip.Addr) (netip.Prefix, bool) {
 	for _, p := range alwaysBlocked {
 		if p.Contains(ip) {
 			return p, true
+		}
+	}
+	if v4, ok := embeddedIPv4(ip); ok {
+		for _, p := range alwaysBlocked {
+			if p.Contains(v4) {
+				return netip.PrefixFrom(ip, 128), true
+			}
 		}
 	}
 	return netip.Prefix{}, false

@@ -43,6 +43,49 @@ func TestLoadDefaults(t *testing.T) {
 	}
 }
 
+func TestLoadDNSPublicResolver(t *testing.T) {
+	wantDefault := []string{
+		"https://cloudflare-dns.com/dns-query",
+		"https://dns.google/dns-query",
+		"1.1.1.1:53",
+		"8.8.8.8:53",
+	}
+	format := func(cfg Config) []string {
+		out := make([]string, len(cfg.DNSPublicResolvers))
+		for i, r := range cfg.DNSPublicResolvers {
+			out[i] = r.String()
+		}
+		return out
+	}
+	for _, tt := range []struct {
+		name string
+		val  string
+		set  bool
+		want []string
+	}{
+		{"unset", "", false, wantDefault},
+		{"empty", "", true, wantDefault},
+		{"whitespace", "   ", true, wantDefault},
+		{"off", "off", true, []string{}},
+		{"OFF", "OFF", true, []string{}},
+		{"custom", "9.9.9.10,tls://dns10.quad9.net", true, []string{"9.9.9.10:53", "tls://dns10.quad9.net:853"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			m := map[string]string{"NODE_NAME": "n1"}
+			if tt.set {
+				m["DNS_PUBLIC_RESOLVER"] = tt.val
+			}
+			cfg, err := Load(env(m))
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got := format(cfg); !slices.Equal(got, tt.want) {
+				t.Fatalf("DNSPublicResolvers = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // ADR 0031: AUDIT_RETENTION is a duration of at least 24 hours.
 func TestLoadAuditRetention(t *testing.T) {
 	cfg, err := Load(env(map[string]string{"NODE_NAME": "n1", "AUDIT_RETENTION": "720h"}))
@@ -116,6 +159,9 @@ func TestLoadInvalid(t *testing.T) {
 		{"raw retention too short", map[string]string{"RETENTION_RAW_DAYS": "2"}, "RETENTION_RAW_DAYS"},
 		{"hourly retention not a number", map[string]string{"RETENTION_HOURLY_DAYS": "1y"}, "RETENTION_HOURLY_DAYS"},
 		{"daily retention negative", map[string]string{"RETENTION_DAILY_DAYS": "-1"}, "RETENTION_DAILY_DAYS"},
+		{"private public resolver", map[string]string{"DNS_PUBLIC_RESOLVER": "9.9.9.9,10.0.0.53"}, "DNS_PUBLIC_RESOLVER"},
+		{"off mixed with resolver", map[string]string{"DNS_PUBLIC_RESOLVER": "off,1.1.1.1"}, "DNS_PUBLIC_RESOLVER"},
+		{"comma only public resolver", map[string]string{"DNS_PUBLIC_RESOLVER": ","}, "DNS_PUBLIC_RESOLVER"},
 		{"ssrf protection", map[string]string{"SSRF_PROTECTION": "maybe"}, "SSRF_PROTECTION"},
 		{"alert attempts not a number", map[string]string{"ALERT_MAX_ATTEMPTS": "many"}, "ALERT_MAX_ATTEMPTS"},
 		{"alert attempts zero", map[string]string{"ALERT_MAX_ATTEMPTS": "0"}, "ALERT_MAX_ATTEMPTS"},
@@ -220,6 +266,31 @@ func TestCORSOrigins(t *testing.T) {
 	for _, bad := range []string{"*", "example.com", "ftp://example.com", "https://example.com/app", "https://u:p@example.com", "https://example.com?x=1"} {
 		if _, err := Load(env(map[string]string{"NODE_NAME": "n1", "CORS_ORIGINS": bad})); err == nil || !strings.Contains(err.Error(), "CORS_ORIGINS") {
 			t.Errorf("CORS_ORIGINS=%q: want error, got %v", bad, err)
+		}
+	}
+}
+
+func TestTrustedProxies(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"NODE_NAME": "n1"}))
+	if err != nil || len(cfg.TrustedProxies) != 0 {
+		t.Fatalf("default TrustedProxies = %v, %v; want empty", cfg.TrustedProxies, err)
+	}
+	cfg, err = Load(env(map[string]string{
+		"NODE_NAME":       "n1",
+		"TRUSTED_PROXIES": " 127.0.0.1 , 10.0.0.5/8 , ::1 , 2001:db8::1/64 ",
+	}))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.TrustedProxies) != 4 {
+		t.Fatalf("got %d prefixes, want 4: %v", len(cfg.TrustedProxies), cfg.TrustedProxies)
+	}
+	if got := cfg.TrustedProxies[1].String(); got != "10.0.0.0/8" {
+		t.Errorf("CIDR not masked: got %s, want 10.0.0.0/8", got)
+	}
+	for _, bad := range []string{"not-an-ip", "fe80::1%eth0", "10.0.0.0/99"} {
+		if _, err := Load(env(map[string]string{"NODE_NAME": "n1", "TRUSTED_PROXIES": bad})); err == nil || !strings.Contains(err.Error(), "TRUSTED_PROXIES") {
+			t.Errorf("TRUSTED_PROXIES=%q: want error, got %v", bad, err)
 		}
 	}
 }
@@ -1177,5 +1248,49 @@ func TestProbePolicySettings(t *testing.T) {
 				t.Errorf("Load error = %v, want one naming %s", err, tt.key)
 			}
 		})
+	}
+}
+
+func TestRetentionIncidentsDays(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"NODE_NAME": "n1"}))
+	if err != nil || cfg.RetentionIncidents != 0 {
+		t.Fatalf("default RetentionIncidents = %v, %v; want 0", cfg.RetentionIncidents, err)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "n1", "RETENTION_INCIDENTS_DAYS": "90"}))
+	if err != nil || cfg.RetentionIncidents != 90*24*time.Hour {
+		t.Fatalf("RETENTION_INCIDENTS_DAYS=90: %v, %v", cfg.RetentionIncidents, err)
+	}
+	if _, err := Load(env(map[string]string{"NODE_NAME": "n1", "RETENTION_INCIDENTS_DAYS": "-1"})); err == nil || !strings.Contains(err.Error(), "RETENTION_INCIDENTS_DAYS") {
+		t.Fatalf("negative RETENTION_INCIDENTS_DAYS: err = %v", err)
+	}
+}
+
+func TestProbeModeAndAllowVoters(t *testing.T) {
+	cfg, err := Load(env(map[string]string{"NODE_NAME": "p1"}))
+	if err != nil {
+		t.Fatalf("default Load: %v", err)
+	}
+	if cfg.ProbeMode != ProbeModePrivate || cfg.ProbeAllowVotersSeeds || cfg.ProbeAllowVoters != nil {
+		t.Fatalf("defaults = mode=%q seeds=%v voters=%v", cfg.ProbeMode, cfg.ProbeAllowVotersSeeds, cfg.ProbeAllowVoters)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "p1", "PROBE_MODE": "public", "PROBE_ALLOW_VOTERS": "seeds"}))
+	if err != nil || cfg.ProbeMode != ProbeModePublic || !cfg.ProbeAllowVotersSeeds {
+		t.Fatalf("public+seeds = %v %v %v", cfg.ProbeMode, cfg.ProbeAllowVotersSeeds, err)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "p1", "PROBE_ALLOW_VOTERS": "10.0.0.0/8:9443"}))
+	if err != nil || cfg.ProbeAllowVoters == nil || cfg.ProbeAllowVoters.String() != "10.0.0.0/8:9443" {
+		t.Fatalf("targets = %v %v", cfg.ProbeAllowVoters, err)
+	}
+	cfg, err = Load(env(map[string]string{"NODE_NAME": "p1", "PROBE_ALLOW_VOTERS": "any"}))
+	if err != nil || cfg.ProbeAllowVoters == nil || !cfg.ProbeAllowVoters.Any() {
+		t.Fatalf("any = %v %v", cfg.ProbeAllowVoters, err)
+	}
+	for _, tt := range []struct{ k, v string }{
+		{"PROBE_MODE", "hybrid"},
+		{"PROBE_ALLOW_VOTERS", "not-a-cidr"},
+	} {
+		if _, err := Load(env(map[string]string{"NODE_NAME": "p1", tt.k: tt.v})); err == nil || !strings.Contains(err.Error(), tt.k) {
+			t.Errorf("%s=%q: err = %v", tt.k, tt.v, err)
+		}
 	}
 }

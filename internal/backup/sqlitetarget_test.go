@@ -34,9 +34,9 @@ var tgtSeedAStmts = []string{
 		created_ms, updated_ms, last_login_ms)
 		VALUES ('t-a', 'u-1', 'alice', 'Alice', 'hash-1', 'admin', 0, 3, 40, 41, 42)`,
 	`INSERT INTO notification_channels (tenant_id, id, name, kind, url_enc, webhook_method,
-		webhook_headers_json, webhook_template, events_json, is_default, state, last_error, revision,
+		webhook_headers_json, webhook_template, webhook_secrets_json, events_json, is_default, state, last_error, revision,
 		created_ms, updated_ms)
-		VALUES ('t-a', 'ch-1', 'Mail', 'webhook', 'enc:v1:k1:AAAA', 'POST', '{}', '', '["down"]', 1, 'ok', '', 1, 50, 51)`,
+		VALUES ('t-a', 'ch-1', 'Mail', 'webhook', 'enc:v1:k1:AAAA', 'POST', '{}', '', '{}', '["down"]', 1, 'ok', '', 1, 50, 51)`,
 	`INSERT INTO monitors (tenant_id, id, name, description, type, config_json, interval_s, timeout_s,
 		retries, recovery_threshold, resend_interval_min, assignment_json, consensus_policy, paused,
 		revision, created_ms, updated_ms, secrets_json)
@@ -52,6 +52,8 @@ var tgtSeedAStmts = []string{
 	`INSERT INTO status_pages (tenant_id, id, slug, published, document_json, revision, created_ms, updated_ms)
 		VALUES ('t-a', 'sp-1', 'main-status', 1, '{"title":"Main","description":"All systems","language":"en",` +
 		`"timezone":"Europe/Berlin","groups":[{"name":"Web","entries":[{"monitorId":"m-1","name":"Shop"}]}]}', 2, 62, 63)`,
+	`INSERT INTO status_page_slug_tombstones (slug, owner_tenant_id, deleted_ms, expires_ms)
+		VALUES ('old-status', 't-a', 64, 65)`,
 	`INSERT INTO api_tokens (id, tenant_id, scope, name, role, secret_hash, created_ms, expires_ms,
 		created_by_kind, created_by_id, created_by_name)
 		VALUES ('tok-1', 't-a', 'tenant', 'ci', 'viewer', 'sha256-hex', 70, 0, 'user', 'u-1', 'alice')`,

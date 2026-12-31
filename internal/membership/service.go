@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -25,6 +27,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/pki"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
@@ -83,6 +86,8 @@ type Service struct {
 	// KEKFingerprint is sent to joining voters, so a voter with an external
 	// key can check it uses the same one.
 	KEKFingerprint string
+	// KEKFingerprints are all loaded master keys, reported in GetStatus.
+	KEKFingerprints []string
 	// DialLeader returns a client for the leader at address (mTLS as voter).
 	DialLeader func(address string) (pb.ClusterServiceClient, func(), error)
 	Log        *slog.Logger
@@ -104,6 +109,43 @@ type Service struct {
 	RestoreSpoolDir string
 	// Rotator runs the actions of RotateCA; nil disables it.
 	Rotator *CARotator
+
+	// renewLimiter is a pointer so tests may shallow-copy Service without
+	// triggering copylocks.
+	renewLimiter *ratelimit.Limiter
+}
+
+// renewInitMu guards lazy initialization of Service.renewLimiter.
+var renewInitMu sync.Mutex
+
+func (s *Service) allowRenew(ctx context.Context, nodeID string) bool {
+	renewInitMu.Lock()
+	if s.renewLimiter == nil {
+		s.renewLimiter = &ratelimit.Limiter{
+			Rate:  1.0 / 3600,
+			Burst: 3,
+			Limit: 10_000,
+			Now:   s.now,
+		}
+	}
+	lim := s.renewLimiter
+	renewInitMu.Unlock()
+	key := nodeID
+	if s.State != nil {
+		if cas, err := s.State.ListClusterCAs(ctx); err == nil && len(cas) > 0 {
+			var b strings.Builder
+			b.WriteString(nodeID)
+			for _, ca := range cas {
+				b.WriteByte('|')
+				b.WriteString(string(ca.State))
+				b.WriteByte(':')
+				b.WriteString(ca.Fingerprint)
+			}
+			key = b.String()
+		}
+	}
+	ok, _ := lim.Allow(key)
+	return ok
 }
 
 // OwnSignals are the signals of this node that GetStatus reports (ADR 0025).
@@ -146,12 +188,18 @@ var _ pb.ClusterServiceServer = (*Service)(nil)
 
 // Join enrolls a node with a join token (FA-CLU-03, FA-PKI-02).
 func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinResponse, error) {
+	if err := validateJoinRequestSizes(req); err != nil {
+		return nil, err
+	}
 	info := req.GetNode()
 	// A member with a valid certificate may move its own address without a
 	// token (FA-CLU-10). Never forwarded: the leader must see the moving
 	// node's own certificate, so it calls the leader directly.
 	if peer, ok := clusternet.Peer(ctx); ok && req.GetTokenId() == "" {
 		return s.handleSelfAddressMove(ctx, peer, info)
+	}
+	if req.GetTokenId() == "" {
+		return nil, status.Error(codes.PermissionDenied, "join token required")
 	}
 	if !s.Node.IsLeader() {
 		return s.forwardJoin(ctx, req)
@@ -160,8 +208,19 @@ func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinRespon
 		return nil, status.Error(codes.InvalidArgument, "node ID must be a UUID")
 	}
 	wantVoter := info.GetRole() != pb.NodeInfo_ROLE_PROBE
+	tokenRole, err := s.validateJoinToken(ctx, req, info)
+	if err != nil {
+		return nil, err
+	}
+	if (tokenRole == pki.RoleVoter) != wantVoter {
+		return nil, status.Error(codes.PermissionDenied, "the join token is for another role")
+	}
 	if wantVoter {
 		if err := s.validateVoterJoin(ctx, info); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := s.checkProbeNodeIDAvailable(info.GetId()); err != nil {
 			return nil, err
 		}
 	}
@@ -181,6 +240,9 @@ func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinRespon
 			return nil, err
 		}
 	} else {
+		if err := s.checkProbeNodeIDAvailable(info.GetId()); err != nil {
+			return nil, err
+		}
 		if err := s.enrollProbe(ctx, info, issued, resp); err != nil {
 			return nil, err
 		}
@@ -189,12 +251,70 @@ func (s *Service) Join(ctx context.Context, req *pb.JoinRequest) (*pb.JoinRespon
 	return resp, nil
 }
 
+func validateJoinRequestSizes(req *pb.JoinRequest) error {
+	if len(req.GetTokenId()) > 128 || len(req.GetTokenSecret()) > 256 || len(req.GetCsrDer()) > 16384 {
+		return status.Error(codes.InvalidArgument, "join request field exceeds maximum size")
+	}
+	info := req.GetNode()
+	if len(info.GetId()) > 64 || len(info.GetAdvertiseAddr()) > 256 || len(info.GetName()) > 256 ||
+		len(info.GetIncarnation()) > 64 || len(info.GetRegion()) > 64 || len(info.GetVersion()) > 64 {
+		return status.Error(codes.InvalidArgument, "node info field exceeds maximum size")
+	}
+	if len(info.GetLabels()) > 32 || len(info.GetCapabilities()) > 32 {
+		return status.Error(codes.InvalidArgument, "node info has too many entries")
+	}
+	for k, v := range info.GetLabels() {
+		if len(k) > 128 || len(v) > 128 {
+			return status.Error(codes.InvalidArgument, "node label exceeds maximum size")
+		}
+	}
+	for _, c := range info.GetCapabilities() {
+		if len(c) > 64 {
+			return status.Error(codes.InvalidArgument, "node capability exceeds maximum size")
+		}
+	}
+	return nil
+}
+
 func (s *Service) handleSelfAddressMove(ctx context.Context, peer pki.Identity, info *pb.NodeInfo) (*pb.JoinResponse, error) {
+	if md, ok := metadata.FromIncomingContext(ctx); ok && len(md.Get(forwardedKey)) > 0 {
+		return nil, status.Error(codes.PermissionDenied, "address move cannot be forwarded")
+	}
 	if !s.Node.IsLeader() {
 		_, leaderID := s.Node.Leader()
 		return nil, status.Errorf(codes.FailedPrecondition, errNotLeaderFormat, leaderID)
 	}
 	return s.updateAddress(ctx, peer, info)
+}
+
+func (s *Service) validateJoinToken(ctx context.Context, req *pb.JoinRequest, info *pb.NodeInfo) (pki.Role, error) {
+	bundle, _, err := s.Authority.Bundle(ctx)
+	if err != nil {
+		return "", status.Error(codes.Unavailable, "cluster CA is not ready")
+	}
+	token := pki.JoinToken{ID: req.GetTokenId(), Secret: req.GetTokenSecret(), Fingerprint: pki.Fingerprint(bundle[0])}
+	role, err := s.Authority.ValidateJoinToken(ctx, token.String())
+	switch {
+	case errors.Is(err, clusterpki.ErrInvalidToken):
+		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId())
+		return "", status.Error(codes.PermissionDenied, "invalid join token")
+	case err != nil:
+		return "", status.Error(codes.Unavailable, err.Error())
+	}
+	return role, nil
+}
+
+func (s *Service) checkProbeNodeIDAvailable(nodeID string) error {
+	members, _, err := s.Node.Members()
+	if err != nil {
+		return status.Error(codes.Unavailable, err.Error())
+	}
+	for _, m := range members {
+		if m.ID == nodeID {
+			return status.Error(codes.AlreadyExists, "node ID belongs to a cluster member")
+		}
+	}
+	return nil
 }
 
 func (s *Service) validateVoterJoin(ctx context.Context, info *pb.NodeInfo) error {
@@ -209,9 +329,28 @@ func (s *Service) validateVoterJoin(ctx context.Context, info *pb.NodeInfo) erro
 	} else if err != nil {
 		return status.Error(codes.Unavailable, err.Error())
 	}
+	if err := s.checkMasterKeySettled(ctx); err != nil {
+		return err
+	}
 	// Before the token is spent: a binary that cannot apply the cluster's
 	// command level must not become a voter (ADR 0018).
 	return s.checkJoinLevel(ctx, info)
+}
+
+// checkMasterKeySettled rejects a join while the data keys are still wrapped
+// with the previous master key: the new voter would get, or be compared with,
+// a key that cannot read them (ADR 0049).
+func (s *Service) checkMasterKeySettled(ctx context.Context) error {
+	keys, err := s.State.ListSecretKeys(ctx)
+	if err != nil {
+		return status.Error(codes.Unavailable, "data keys are not readable")
+	}
+	for _, k := range keys {
+		if k.KEKFingerprint != s.KEKFingerprint {
+			return status.Error(codes.Unavailable, `a master key rotation is in progress: run "pulsequorum admin rotate-kek" first`)
+		}
+	}
+	return nil
 }
 
 func (s *Service) redeemJoinToken(ctx context.Context, req *pb.JoinRequest, info *pb.NodeInfo) (clusterpki.Issued, error) {
@@ -223,7 +362,7 @@ func (s *Service) redeemJoinToken(ctx context.Context, req *pb.JoinRequest, info
 	issued, err := s.Authority.Redeem(ctx, token.String(), info.GetId(), req.GetCsrDer())
 	switch {
 	case errors.Is(err, clusterpki.ErrInvalidToken):
-		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId(), "address", info.GetAdvertiseAddr())
+		s.Log.Warn("join rejected: invalid token", "node_id", info.GetId())
 		return clusterpki.Issued{}, status.Error(codes.PermissionDenied, "invalid join token")
 	case errors.Is(err, clusterpki.ErrTokenNotSpent):
 		return clusterpki.Issued{}, status.Error(codes.Unavailable, err.Error())
@@ -349,11 +488,14 @@ func (s *Service) updateAddress(ctx context.Context, peer pki.Identity, info *pb
 const errNoLeaderAvailable = "no leader available, retry"
 
 func (s *Service) forwardJoin(ctx context.Context, req *pb.JoinRequest) (*pb.JoinResponse, error) {
+	if req.GetTokenId() == "" {
+		return nil, status.Error(codes.PermissionDenied, "join token required")
+	}
 	if md, ok := metadata.FromIncomingContext(ctx); ok && len(md.Get(forwardedKey)) > 0 {
 		return nil, status.Error(codes.Unavailable, errNoLeaderAvailable)
 	}
 	addr, _ := s.Node.Leader()
-	if addr == "" {
+	if addr == "" || s.DialLeader == nil {
 		return nil, status.Error(codes.Unavailable, errNoLeaderAvailable)
 	}
 	client, done, err := s.DialLeader(addr)
@@ -383,6 +525,9 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 			addr, _ := s.Node.Leader()
 			return nil, status.Errorf(codes.FailedPrecondition, errNotLeaderFormat, addr)
 		}
+		if err := s.stillMember(ctx, peer); err != nil {
+			return nil, err
+		}
 		target = pki.Identity{
 			ClusterID: peer.ClusterID,
 			Role:      pki.RoleProbe,
@@ -408,13 +553,27 @@ func (s *Service) RenewCertificate(ctx context.Context, req *pb.RenewCertificate
 	if err := s.stillMember(ctx, target); err != nil {
 		return nil, err
 	}
+	if !s.allowRenew(ctx, target.NodeID) {
+		return nil, status.Error(codes.ResourceExhausted, "certificate renewal rate limit exceeded")
+	}
 	issued, err := s.Authority.Renew(ctx, target, current, req.GetCsrDer())
+	if errors.Is(err, clusterpki.ErrRenewalLimitExceeded) {
+		return nil, status.Error(codes.ResourceExhausted, err.Error())
+	}
 	if errors.Is(err, clusterpki.ErrUntrustedLeaf) {
 		s.Log.Warn("certificate renewal rejected during the CA rotation", "node_id", target.NodeID)
 		return nil, status.Error(codes.PermissionDenied, err.Error())
 	}
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
+	}
+	// Re-check membership/revocation after issuing so a concurrent removal
+	// cannot leave an unrevoked freshly issued certificate (audit #143).
+	if err := s.stillMember(ctx, target); err != nil {
+		if revErr := s.Authority.Revoke(ctx, issued.Leaf); revErr != nil {
+			s.Log.Warn("revoking certificate issued during removal race failed", "node_id", target.NodeID, "err", revErr)
+		}
+		return nil, err
 	}
 	return &pb.RenewCertificateResponse{CertificateChainDer: issued.ChainDER, CaBundleDer: issued.BundleDER}, nil
 }
@@ -509,7 +668,7 @@ func (s *Service) GetStatus(ctx context.Context, _ *pb.GetStatusRequest) (*pb.Ge
 		LastLogIndex: st.LastLogIndex, LastContactMs: st.LastContactMs, LeaderId: st.LeaderID,
 		LeaderAddress: st.LeaderAddress, WallClockUnixMs: s.now().UnixMilli(),
 		SelfCheckConfigured: sc.Configured, SelfCheckFailed: sc.Failed, SelfCheckAtMs: sc.AtMs,
-		SsrfProtection: proto.Bool(s.SSRFProtection),
+		SsrfProtection: proto.Bool(s.SSRFProtection), KekFingerprints: s.KEKFingerprints,
 	}
 	s.Own.fill(out)
 	if s.Own.MetricsImportPending != nil {
@@ -561,6 +720,10 @@ func (s *Service) now() time.Time {
 // admin; requested_by is for the log only. It only calls removeLocal: a
 // follower answers FAILED_PRECONDITION and never forwards again.
 func (s *Service) RemoveNode(ctx context.Context, req *pb.RemoveNodeRequest) (*pb.RemoveNodeResponse, error) {
+	peer, ok := clusternet.Peer(ctx)
+	if !ok {
+		return nil, status.Error(codes.Unauthenticated, "client certificate required")
+	}
 	nodeID := req.GetNodeId()
 	if nodeID == "" {
 		return nil, status.Error(codes.InvalidArgument, "node ID is required")
@@ -569,9 +732,16 @@ func (s *Service) RemoveNode(ctx context.Context, req *pb.RemoveNodeRequest) (*p
 		_, leaderID := s.Node.Leader()
 		return nil, status.Errorf(codes.FailedPrecondition, errNotLeaderFormat, leaderID)
 	}
+	if err := s.stillMember(ctx, peer); err != nil {
+		return nil, err
+	}
 	s.Log.Info("cluster node removal forwarded", "node_id", nodeID, "requested_by", req.GetRequestedBy())
 
-	removal, err := s.Manager.removeLocal(ctx, nodeID)
+	actor := req.GetActor()
+	if actor == nil && req.GetRequestedBy() != "" {
+		actor = userActor(req.GetRequestedBy())
+	}
+	removal, err := s.Manager.removeLocal(ctx, nodeID, actor)
 	var code string
 	switch {
 	case err == nil:

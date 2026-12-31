@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -216,6 +217,9 @@ type Options struct {
 	ProbeDebounceInterval time.Duration
 	ProbeHealthInterval   time.Duration
 	OnProbeRejected       func(reason string)
+	// OnVoterRemoved runs on the leader right after a voter is removed and
+	// revoked (used to rotate JWT signing keys immediately, audit #10).
+	OnVoterRemoved func(ctx context.Context, nodeID string)
 }
 
 // Host is the running cluster side of a voter.
@@ -267,6 +271,9 @@ type Host struct {
 	dataDir          string
 	sec              clusternet.Security
 	log              *slog.Logger
+	onVoterRemovedMu sync.RWMutex
+	onVoterRemoved   func(ctx context.Context, nodeID string)
+	closing          atomic.Bool
 	wg               sync.WaitGroup
 
 	// leaderMu guards the cached connection to the current leader, which
@@ -292,54 +299,20 @@ func newRaftTransport(layer raft.StreamLayer) *raft.NetworkTransport {
 
 // Start opens the cluster port and starts Raft on it with mTLS.
 func Start(ctx context.Context, opts Options) (*Host, error) {
-	clock := opts.Clock
-	if clock == nil {
-		clock = time.Now
-	}
-	h := &Host{
-		Cert:             opts.Prepared.Cert,
-		ssrfProtection:   opts.SSRFProtection,
-		Revocations:      &clusterpki.Revocations{},
-		Authority:        &clusterpki.Authority{State: opts.State, Keyring: opts.Keyring, Now: clock},
-		log:              opts.Log,
-		advertise:        opts.Advertise,
-		dataDir:          opts.DataDir,
-		state:            opts.State,
-		self:             selfNode(opts),
-		clock:            clock,
-		clockInterval:    opts.ClockInterval,
-		revocationReload: positiveOr(opts.RevocationReload, RevocationReload),
-		stopGrace:        positiveOr(opts.StopGrace, grpcStopGrace),
-	}
-	if h.clockInterval <= 0 {
-		h.clockInterval = clockSampleInterval
-	}
-	if _, err := cluster.NormalizePublicOrigin(opts.PublicURL); opts.PublicURL != "" && err != nil {
-		h.log.Warn("PUBLIC_URL is not a plain origin; client failover will not list this voter", "err", err)
-	}
-	h.Cert.Now = clock
+	h, clock := newHost(opts)
 	if err := h.Revocations.Reload(ctx, opts.State); err != nil {
 		return nil, err
 	}
-	verifier := &pki.Verifier{
-		Roots:         h.roots,
-		ClusterIDFunc: h.clusterID,
-		Revoked:       h.Revocations.Revoked,
-		RevokedNode:   h.Revocations.RevokedNode,
-		Accept:        func(leaf *x509.Certificate) error { return h.Authority.AcceptLeaf(context.Background(), leaf) },
-		Now:           clock,
-	}
-	h.sec = clusternet.Security{Holder: &h.Cert.Holder, Verifier: verifier, Conns: &clusternet.ConnTracker{}}
+	h.sec = clusternet.Security{Holder: &h.Cert.Holder, Verifier: h.newVerifier(clock), Conns: &clusternet.ConnTracker{}}
 	mux, err := clusternet.Listen(opts.ListenAddr, opts.Advertise, h.sec, opts.Log)
 	if err != nil {
 		return nil, err
 	}
 	h.mux = mux
 
-	transport := newRaftTransport(mux.RaftLayer())
 	node, err := cluster.Start(ctx, cluster.Config{
 		NodeID: opts.NodeID, Advertise: opts.Advertise, DataDir: opts.DataDir, Timeout: opts.Timeout,
-		Transport: transport, Join: opts.Prepared.Joining, Logger: opts.Log,
+		Transport: newRaftTransport(mux.RaftLayer()), Join: opts.Prepared.Joining, Logger: opts.Log,
 		Forwarder:         &membership.Forwarder{Client: h.leaderClientFor},
 		LeaderCommitIndex: h.leaderCommitIndex,
 		RaftLogLevel:      opts.RaftLogLevel,
@@ -351,70 +324,15 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		_ = mux.Close()
 		return nil, err
 	}
-	h.Node = node
-	h.Authority.Cluster = node
-	h.Manager = &membership.Manager{Raft: node, State: opts.State, Status: h.status, DialLeader: h.dial, Log: opts.Log,
-		PromotePoll: opts.PromotePoll}
-	h.Health = &membership.HealthWatcher{Node: node, State: opts.State, Log: opts.Log, Now: clock,
-		Threshold: opts.HealthThreshold}
-	h.Level = &membership.LevelWatcher{Node: node, State: opts.State, Log: opts.Log}
-	h.CARotator = &membership.CARotator{
-		Raft: node, State: opts.State, Authority: h.Authority, Status: h.status, Self: h.ownStatus,
-		Sessions: h.ProbeSessions, Log: opts.Log, Now: clock,
-		Interval: opts.CARotationInterval, Dwell: opts.CARotationDwell, RetireWait: opts.CARetireWait,
-	}
-	h.Authority.JoinReady = h.CARotator.JoinReady
-	node.OnHeartbeat(h.Health.Observe)
-	h.Replication = replication.New(replication.Options{
-		NodeID:              opts.NodeID,
-		Metrics:             opts.Metrics,
-		Peers:               h.replicationPeers,
-		Dial:                func(address string) (*grpc.ClientConn, error) { return clusternet.DialVoter(address, h.sec) },
-		Log:                 opts.Log,
-		AntiEntropyInterval: opts.ReplicationInterval,
-		Now:                 clock,
-		OnStored:            opts.OnHeartbeatsStored,
-	})
-	// A peer that resumes heartbeats or joins the configuration gets an
-	// immediate anti-entropy pass (ADR 0012 B6). Followers do not see these
-	// observations; their push streams reconnect instead.
-	node.OnPeerResumed(h.Replication.Trigger)
+	h.attachServices(opts, node, clock)
 
-	h.ProbeGW = probegw.New(probegw.Options{
-		NodeID:           opts.NodeID,
-		State:            opts.State,
-		Metrics:          opts.Metrics,
-		Cluster:          node,
-		SubscribeChanges: node.FSM().SubscribeChanges,
-		Bundle:           h.Authority.Bundle,
-		Assigner:         opts.ProbeAssigner,
-		Keyring:          opts.ProbeKeyring,
-		SSRFProtection:   opts.SSRFProtection,
-		OnStored:         opts.OnHeartbeatsStored,
-		Publish:          h.Replication.Publish,
-		OnRejected:       opts.OnProbeRejected,
-		Clock:            clock,
-		TickInterval:     opts.ProbeTickInterval,
-		DebounceInterval: opts.ProbeDebounceInterval,
-		BufferMaxAge:     opts.ProbeBufferMaxAge,
-		Log:              opts.Log,
-	})
-	h.ProbeHealth = &membership.ProbeHealthWatcher{
-		Node:     node,
-		State:    opts.State,
-		Sessions: h.ProbeSessions,
-		Log:      opts.Log,
-		Now:      clock,
-		Interval: opts.ProbeHealthInterval,
-	}
-
-	h.grpc = grpc.NewServer(clusternet.ServerOptions(membership.Access)...)
+	h.grpc = grpc.NewServer(clusternet.ServerOptions(membership.Access, clusternet.WithRevokedCheck(h.Revocations.IsLeafRevoked))...)
 	// The restore (ADR 0038, 4) runs on the voter only; the incoming file is
 	// spooled into the data directory.
 	restorer := &backup.Restorer{Node: node, State: opts.State, KEK: opts.KEK, Log: opts.Log, DataDir: opts.DataDir}
 	h.service = &membership.Service{
 		Node: node, State: opts.State, Authority: h.Authority, Manager: h.Manager,
-		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, DialLeader: h.dial, Log: opts.Log, Clock: clock,
+		KEK: opts.KEK, KEKFingerprint: opts.KEK.Fingerprint, KEKFingerprints: opts.KEK.Fingerprints(), DialLeader: h.dial, Log: opts.Log, Clock: clock,
 		SelfCheck: opts.SelfCheck, Own: h.ownSignals(opts), SSRFProtection: opts.SSRFProtection,
 		Restore: restorer.Restore, RestoreSpoolDir: opts.DataDir, Rotator: h.CARotator,
 	}
@@ -424,14 +342,45 @@ func Start(ctx context.Context, opts Options) (*Host, error) {
 		NodeID: opts.NodeID, Metrics: opts.Metrics, Triggers: h.Replication, OnStored: opts.OnHeartbeatsStored, Log: opts.Log,
 	})
 	pb.RegisterProbeServiceServer(h.grpc, h.ProbeGW)
-	h.wg.Go(func() {
-		if err := mux.Serve(); err != nil {
-			opts.Log.Error("cluster port stopped", "err", err)
-		}
-	})
-	h.wg.Go(func() { _ = h.grpc.Serve(mux.GRPCListener()) })
+	h.serveMuxAndGRPC(opts, mux)
 	opts.Log.Info("cluster port listening", "addr", mux.Addr().String(), "advertise", opts.Advertise, "joining", opts.Prepared.Joining)
 	return h, nil
+}
+
+func (h *Host) serveMuxAndGRPC(opts Options, mux *clusternet.Mux) {
+	h.wg.Go(func() {
+		if err := mux.Serve(); err != nil && !h.closing.Load() {
+			opts.Log.Error("cluster port stopped", "err", err)
+			if opts.OnFatal != nil {
+				opts.OnFatal(err)
+			}
+		}
+	})
+	h.wg.Go(func() {
+		if err := h.grpc.Serve(mux.GRPCListener()); err != nil && !errors.Is(err, grpc.ErrServerStopped) && !h.closing.Load() {
+			opts.Log.Error("cluster gRPC server stopped", "err", err)
+			if opts.OnFatal != nil {
+				opts.OnFatal(err)
+			}
+		}
+	})
+}
+
+// SetOnVoterRemoved sets the callback invoked on the leader after a voter is
+// removed and revoked (audit #10).
+func (h *Host) SetOnVoterRemoved(fn func(ctx context.Context, nodeID string)) {
+	h.onVoterRemovedMu.Lock()
+	h.onVoterRemoved = fn
+	h.onVoterRemovedMu.Unlock()
+}
+
+func (h *Host) notifyVoterRemoved(ctx context.Context, nodeID string) {
+	h.onVoterRemovedMu.RLock()
+	fn := h.onVoterRemoved
+	h.onVoterRemovedMu.RUnlock()
+	if fn != nil {
+		fn(ctx, nodeID)
+	}
 }
 
 // Addr is the bound cluster port address.
@@ -654,6 +603,7 @@ func (h *Host) issuer() clusterpki.IssueFunc {
 
 // Close stops gRPC, Raft and the cluster port.
 func (h *Host) Close() error {
+	h.closing.Store(true)
 	h.stopGRPC()
 	err := h.Node.Shutdown()
 	_ = h.mux.Close()
@@ -780,4 +730,113 @@ func positiveOr(d, def time.Duration) time.Duration {
 		return d
 	}
 	return def
+}
+
+func newHost(opts Options) (*Host, func() time.Time) {
+	clock := opts.Clock
+	if clock == nil {
+		clock = time.Now
+	}
+	h := &Host{
+		Cert:             opts.Prepared.Cert,
+		ssrfProtection:   opts.SSRFProtection,
+		Revocations:      &clusterpki.Revocations{},
+		Authority:        &clusterpki.Authority{State: opts.State, Keyring: opts.Keyring, Now: clock},
+		log:              opts.Log,
+		onVoterRemoved:   opts.OnVoterRemoved,
+		advertise:        opts.Advertise,
+		dataDir:          opts.DataDir,
+		state:            opts.State,
+		self:             selfNode(opts),
+		clock:            clock,
+		clockInterval:    opts.ClockInterval,
+		revocationReload: positiveOr(opts.RevocationReload, RevocationReload),
+		stopGrace:        positiveOr(opts.StopGrace, grpcStopGrace),
+	}
+	if h.clockInterval <= 0 {
+		h.clockInterval = clockSampleInterval
+	}
+	if _, err := cluster.NormalizePublicOrigin(opts.PublicURL); opts.PublicURL != "" && err != nil {
+		h.log.Warn("PUBLIC_URL is not a plain origin; client failover will not list this voter", "err", err)
+	}
+	h.Cert.Now = clock
+	return h, clock
+}
+
+func (h *Host) newVerifier(clock func() time.Time) *pki.Verifier {
+	return &pki.Verifier{
+		Roots:         h.roots,
+		ClusterIDFunc: h.clusterID,
+		Revoked:       h.Revocations.Revoked,
+		RevokedNode:   h.Revocations.RevokedNode,
+		Accept:        func(leaf *x509.Certificate) error { return h.Authority.AcceptLeaf(context.Background(), leaf) },
+		Now:           clock,
+	}
+}
+
+func (h *Host) attachServices(opts Options, node *cluster.Node, clock func() time.Time) {
+	h.Node = node
+	h.Authority.Cluster = node
+	h.Manager = &membership.Manager{Raft: node, State: opts.State, Status: h.status, DialLeader: h.dial, Log: opts.Log,
+		PromotePoll: opts.PromotePoll, OnVoterRemoved: h.notifyVoterRemoved}
+	h.Health = &membership.HealthWatcher{Node: node, State: opts.State, Log: opts.Log, Now: clock,
+		Threshold: opts.HealthThreshold}
+	h.Level = &membership.LevelWatcher{Node: node, State: opts.State, Log: opts.Log}
+	h.CARotator = &membership.CARotator{
+		Raft: node, State: opts.State, Authority: h.Authority, Status: h.status, Self: h.ownStatus,
+		Sessions: h.ProbeSessions, Log: opts.Log, Now: clock,
+		Interval: opts.CARotationInterval, Dwell: opts.CARotationDwell, RetireWait: opts.CARetireWait,
+	}
+	h.Authority.JoinReady = h.CARotator.JoinReady
+	node.OnHeartbeat(h.Health.Observe)
+	h.Replication = replication.New(replication.Options{
+		NodeID:              opts.NodeID,
+		Metrics:             opts.Metrics,
+		Peers:               h.replicationPeers,
+		Dial:                func(address string) (*grpc.ClientConn, error) { return clusternet.DialVoter(address, h.sec) },
+		Log:                 opts.Log,
+		AntiEntropyInterval: opts.ReplicationInterval,
+		Now:                 clock,
+		OnStored:            opts.OnHeartbeatsStored,
+		IsRevokedNode:       h.isRevokedNode,
+	})
+	// A peer that resumes heartbeats or joins the configuration gets an
+	// immediate anti-entropy pass (ADR 0012 B6). Followers do not see these
+	// observations; their push streams reconnect instead.
+	node.OnPeerResumed(h.Replication.Trigger)
+	h.ProbeGW = probegw.New(probegw.Options{
+		NodeID:           opts.NodeID,
+		State:            opts.State,
+		Metrics:          opts.Metrics,
+		Cluster:          node,
+		SubscribeChanges: node.FSM().SubscribeChanges,
+		Bundle:           h.Authority.Bundle,
+		Assigner:         opts.ProbeAssigner,
+		Keyring:          opts.ProbeKeyring,
+		SSRFProtection:   opts.SSRFProtection,
+		OnStored:         opts.OnHeartbeatsStored,
+		Publish:          h.Replication.Publish,
+		OnRejected:       opts.OnProbeRejected,
+		Clock:            clock,
+		TickInterval:     opts.ProbeTickInterval,
+		DebounceInterval: opts.ProbeDebounceInterval,
+		BufferMaxAge:     opts.ProbeBufferMaxAge,
+		Log:              opts.Log,
+	})
+	h.ProbeHealth = &membership.ProbeHealthWatcher{
+		Node:     node,
+		State:    opts.State,
+		Sessions: h.ProbeSessions,
+		Log:      opts.Log,
+		Now:      clock,
+		Interval: opts.ProbeHealthInterval,
+	}
+}
+
+func (h *Host) isRevokedNode(_ context.Context, nodeID string) bool {
+	if h.Revocations == nil {
+		return false
+	}
+	_, ok := h.Revocations.RevokedNode(nodeID)
+	return ok
 }

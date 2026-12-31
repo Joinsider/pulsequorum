@@ -30,6 +30,7 @@ The list is fixed in code (`checker.BlockPrivate`, `internal/checker/dialer.go`)
 | `10.0.0.0/8`      | private                                                |
 | `100.64.0.0/10`   | carrier-grade NAT                                      |
 | `127.0.0.0/8`     | loopback                                               |
+| `168.63.129.16/32` | cloud platform service (Azure WireServer)             |
 | `169.254.0.0/16`  | link-local, incl. cloud metadata (`169.254.169.254`)   |
 | `172.16.0.0/12`   | private                                                |
 | `192.0.0.0/24`    | IETF protocol assignments                              |
@@ -85,7 +86,28 @@ A DNS check resolves the name via a resolver. With active protection:
 - Every A and AAAA answer (also via CNAME chains) is checked against the blocked ranges, regardless of which resolver was queried.
 - If an answer lies in a blocked range, the result is **DOWN** with the error class `ssrf_blocked`. The message and details then contain **no** addresses, only the reason (for example `answer in a blocked range: private`).
 - If no resolver is specified, the system resolver is shown as `system`.
-- Other query types (TXT, MX, NS, etc.) remain unchanged. MX and NS targets are names, not addresses.
+- Other record types (TXT, MX, NS, CNAME, etc.) are never looked up through the system resolver, because their answers can describe the operator's network (ADR 0049). They need a public resolver: either the field "resolver" of the monitor or `DNS_PUBLIC_RESOLVER` on the node.
+
+`DNS_PUBLIC_RESOLVER` is a comma-separated list. By default, when unset or empty, it is:
+
+`https://cloudflare-dns.com/dns-query,https://dns.google/dns-query,1.1.1.1,8.8.8.8`
+
+The node tries the entries in order, sharing the monitor timeout across remaining servers so slow DoH endpoints do not starve the UDP/TCP fallbacks:
+
+| Example | Transport |
+|---|---|
+| `9.9.9.9` or `udp://9.9.9.9:53` | UDP, with TCP for large answers |
+| `tcp://9.9.9.9` | TCP |
+| `tls://dns.quad9.net` | DNS over TLS, port 853 |
+| `https://dns.quad9.net/dns-query` | DNS over HTTPS (RFC 8484) |
+
+Private addresses are refused at startup and when connecting. Set `DNS_PUBLIC_RESOLVER=off` on voters **and** public probes if outbound queries to third-party public DNS providers are not allowed. With `off`, saving such a monitor without a resolver returns 422, and existing ones go **DOWN** with the message "SSRF protection is on: set a public resolver …".
+
+**Before updating to the version with command level 17:** when protection is on, existing DNS monitors for other record types without a resolver automatically use the built-in Cloudflare and Google DoH endpoints (with `1.1.1.1` and `8.8.8.8` as fallbacks). Ensure voters and public probes allow outbound HTTPS (443) or DNS (53) to those resolvers, override `DNS_PUBLIC_RESOLVER` with your preferred public resolvers, or set `DNS_PUBLIC_RESOLVER=off` to forbid third-party DNS egress. Private probes with `SSRF_PROTECTION=off` keep using their local resolver.
+
+### DNS over TLS and DNS over HTTPS
+
+A monitor can query its resolver over `dot` (IP address or name, default port 853) or `doh` (an `https` URL). The certificate is always checked against the name or address of the resolver. Connections go through the same address check as all other targets, a DNS over HTTPS server cannot redirect the query, and answers above 64 KiB are refused. The API accepts these transports once every voter reports the capability `dns-dot-doh`; older probes report such monitors as a configuration error until they are updated.
 
 The query itself, that is, the name the tenant asks for, is not a target and is not blocked.
 
@@ -109,7 +131,7 @@ The protection knows only the blocked ranges. It does not detect whether a publi
 - **Authentication instead of IP trust:** protect services that should be reached only by nodes with a token or mTLS. Communication between the voters (Raft, gRPC) already uses mTLS.
 - **Protect metrics:** bind `/metrics` only to private interfaces (`METRICS_ADDR` set to an internal address), or protect it with `METRICS_TOKEN` or `METRICS_TOKEN_FILE`.
 - **Filter egress:** restrict the outgoing traffic of the nodes at the network level, for example with a host firewall or security groups. A node needs only the target ports that the checks actually use. Internal networks and metadata addresses must be blocked there as well.
-- **Error messages (open point):** the message of a failed check may contain the node's local address on read errors. This is not yet fixed. Tenants see these messages; for sensitive networks, do not use the node addresses on public interfaces, and set up the egress filter (above).
+- **Error messages:** local node addresses, resolver addresses, and SSRF-blocked target addresses are stripped from tenant-visible check error messages and `ssrf_blocked` details. For sensitive networks, still avoid exposing node addresses unnecessarily and set up the egress filter (above).
 
 ## 7. Error patterns
 

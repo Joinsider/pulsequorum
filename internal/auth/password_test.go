@@ -4,10 +4,12 @@
 package auth
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHashVerifyRoundTrip(t *testing.T) {
@@ -27,6 +29,28 @@ func TestHashVerifyRoundTrip(t *testing.T) {
 	ok, _, err = VerifyPassword("correct horse batterY", h)
 	if err != nil || ok {
 		t.Errorf("VerifyPassword(wrong) = %v, %v; want false, nil", ok, err)
+	}
+}
+
+func TestArgon2SemaphoreReturnsBusyWhenSaturated(t *testing.T) {
+	prevTimeout := argon2AcquireTimeout
+	argon2AcquireTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { argon2AcquireTimeout = prevTimeout })
+
+	for range cap(argon2Sem) {
+		argon2Sem <- struct{}{}
+	}
+	t.Cleanup(func() {
+		for range cap(argon2Sem) {
+			<-argon2Sem
+		}
+	})
+
+	if _, err := HashPasswordContext(context.Background(), "correct horse battery"); !errors.Is(err, ErrPasswordBusy) {
+		t.Fatalf("HashPasswordContext = %v, want ErrPasswordBusy", err)
+	}
+	if _, _, err := VerifyPasswordContext(context.Background(), "correct horse battery", dummyHash); !errors.Is(err, ErrPasswordBusy) {
+		t.Fatalf("VerifyPasswordContext = %v, want ErrPasswordBusy", err)
 	}
 }
 

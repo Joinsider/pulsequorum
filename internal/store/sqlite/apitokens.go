@@ -11,6 +11,17 @@ import (
 	"github.com/joinsider/pulsequorum/internal/store/sqlite/statedb"
 )
 
+// GetAPIToken returns the API token of the tenant or ErrNotFound (ADR 0031).
+func (s *StateStore) GetAPIToken(ctx context.Context, tenantID, id string) (store.APIToken, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	r, err := s.q.GetAPIToken(ctx, statedb.GetAPITokenParams{TenantID: tenantID, ID: id})
+	if err != nil {
+		return store.APIToken{}, mapErr(err)
+	}
+	return apiTokenFromRow(r), nil
+}
+
 // GetAPITokenBySecretHash returns the API token with the secret hash or ErrNotFound (ADR 0031).
 func (s *StateStore) GetAPITokenBySecretHash(ctx context.Context, secretHash string) (store.APIToken, error) {
 	s.mu.RLock()
@@ -86,6 +97,11 @@ func (t *stateTx) DeleteAPIToken(ctx context.Context, tenantID, id string) error
 		return store.ErrNotFound
 	}
 	return nil
+}
+
+// DeleteTenantAPITokens removes all API tokens of tenantID.
+func (t *stateTx) DeleteTenantAPITokens(ctx context.Context, tenantID string) error {
+	return mapErr(t.q.DeleteTenantAPITokens(ctx, tenantID))
 }
 
 // PruneAPITokens deletes the API tokens that expired before beforeMs.

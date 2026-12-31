@@ -24,6 +24,11 @@ func (m *MetricsStore) PurgeTenant(ctx context.Context, tenantID string, batchSi
 		return 0, errors.New("purge tenant: batch size must be positive")
 	}
 	limit := int64(batchSize)
+	m.seriesTxMu.Lock()
+	defer m.seriesTxMu.Unlock()
+	// Always drop cached series IDs for the tenant even if the write stops mid-way
+	// so subsequent writes re-check inside the transaction (audit #151).
+	defer m.series.forget(tenantID)
 	var total int64
 	err := m.write(ctx, "purge tenant", func(q *metricsdb.Queries) error {
 		var err error
@@ -33,8 +38,6 @@ func (m *MetricsStore) PurgeTenant(ctx context.Context, tenantID string, batchSi
 	if err != nil {
 		return 0, err
 	}
-	// Cached series IDs of the tenant may point at deleted rows; drop them.
-	m.series.forget(tenantID)
 	return total, nil
 }
 

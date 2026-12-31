@@ -49,8 +49,8 @@ type ControllerOptions struct {
 type Controller struct {
 	opts ControllerOptions
 
-	mu      sync.RWMutex
-	windows []compiledWindow
+	mu              sync.RWMutex
+	windowsByTenant map[string][]compiledWindow
 
 	// refreshMu serializes Refresh and guards warned.
 	refreshMu sync.Mutex
@@ -128,7 +128,7 @@ func (c *Controller) Refresh(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list maintenance windows: %w", err)
 	}
-	compiled := make([]compiledWindow, 0, len(all))
+	compiled := make(map[string][]compiledWindow)
 	invalid := make(map[warnKey]bool)
 	for _, w := range all {
 		if !w.Active {
@@ -143,11 +143,11 @@ func (c *Controller) Refresh(ctx context.Context) error {
 			invalid[key] = true
 			continue
 		}
-		compiled = append(compiled, compiledWindow{window: w, schedule: s})
+		compiled[w.TenantID] = append(compiled[w.TenantID], compiledWindow{window: w, schedule: s})
 	}
 	c.warned = invalid
 	c.mu.Lock()
-	c.windows = compiled
+	c.windowsByTenant = compiled
 	c.mu.Unlock()
 	return nil
 }
@@ -157,7 +157,7 @@ func (c *Controller) Refresh(ctx context.Context) error {
 func (c *Controller) InMaintenance(m store.Monitor, at time.Time) bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	for _, cw := range c.windows {
+	for _, cw := range c.windowsByTenant[m.TenantID] {
 		if !cw.window.Covers(m) {
 			continue
 		}
@@ -179,7 +179,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 	}
 	now := c.opts.Now()
 	c.mu.RLock()
-	windows := c.windows // Refresh replaces the slice, so it is never modified in place
+	windowsByTenant := c.windowsByTenant // Refresh replaces the map, so it is never modified in place
 	c.mu.RUnlock()
 
 	for _, m := range monitors {
@@ -189,7 +189,7 @@ func (c *Controller) Reconcile(ctx context.Context) error {
 		if m.State.Status == store.StatusPaused {
 			continue
 		}
-		c.reconcileMonitor(ctx, m, now, windows)
+		c.reconcileMonitor(ctx, m, now, windowsByTenant[m.TenantID])
 	}
 	return nil
 }

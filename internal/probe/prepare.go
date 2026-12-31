@@ -22,18 +22,20 @@ import (
 
 // PrepareOptions configure probe identity loading and initial cluster join.
 type PrepareOptions struct {
-	DataDir      string
-	NodeID       string
-	Name         string
-	Seeds        []string
-	Token        string
-	Region       string
-	Labels       map[string]string
-	Capabilities []string
-	Version      string
-	Incarnation  string
-	Log          *slog.Logger
-	Clock        func() time.Time
+	DataDir       string
+	NodeID        string
+	Name          string
+	Seeds         []string
+	Token         string
+	Region        string
+	Labels        map[string]string
+	Capabilities  []string
+	Version       string
+	Incarnation   string
+	Log           *slog.Logger
+	Clock         func() time.Time
+	ExpectPrivate *bool
+	LearnedFilter func(string) bool
 }
 
 // Prepare loads the probe's certificate and voter list, joining the cluster on
@@ -46,6 +48,9 @@ func Prepare(ctx context.Context, opts PrepareOptions) (*clusterpki.NodeCert, *V
 	voters, err := NewVoterList(opts.DataDir, opts.Seeds, nil)
 	if err != nil {
 		return nil, nil, fmt.Errorf("probe voters: %w", err)
+	}
+	if opts.LearnedFilter != nil {
+		voters.SetLearnedFilter(opts.LearnedFilter)
 	}
 	cert := &clusterpki.NodeCert{DataDir: opts.DataDir, NodeID: opts.NodeID, Now: opts.Clock}
 	if err := cert.Load(); err != nil {
@@ -67,19 +72,20 @@ func Prepare(ctx context.Context, opts PrepareOptions) (*clusterpki.NodeCert, *V
 
 	log.Info("joining cluster as probe", "seeds", candidates, "node_id", opts.NodeID)
 	joined, err := membership.Join(ctx, membership.JoinOptions{
-		Seeds:        candidates,
-		Token:        opts.Token,
-		NodeID:       opts.NodeID,
-		Name:         opts.Name,
-		Role:         pki.RoleProbe,
-		Region:       opts.Region,
-		Labels:       opts.Labels,
-		Capabilities: opts.Capabilities,
-		Version:      opts.Version,
-		Incarnation:  opts.Incarnation,
-		Cert:         cert,
-		Log:          log,
-		Clock:        opts.Clock,
+		Seeds:         candidates,
+		Token:         opts.Token,
+		NodeID:        opts.NodeID,
+		Name:          opts.Name,
+		Role:          pki.RoleProbe,
+		Region:        opts.Region,
+		Labels:        opts.Labels,
+		Capabilities:  opts.Capabilities,
+		Version:       opts.Version,
+		Incarnation:   opts.Incarnation,
+		Cert:          cert,
+		Log:           log,
+		Clock:         opts.Clock,
+		ExpectPrivate: opts.ExpectPrivate,
 	})
 	if err != nil {
 		return nil, nil, err

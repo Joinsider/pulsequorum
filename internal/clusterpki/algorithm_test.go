@@ -65,6 +65,14 @@ func TestNodeFollowsTheAlgorithmOfTheActiveCA(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// Model Phase 1 trust propagation before activation (clusterhost/cawatch.go).
+		bundle, _, err := e.auth.Bundle(e.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := nc.StoreBundle(bundle); err != nil {
+			t.Fatal(err)
+		}
 		e.apply(t, cluster.NewActivateClusterCA(uuid.NewString(), testActor, fp))
 		if err := nc.Reissue(e.ctx, e.auth.Algorithm, issue); err != nil {
 			t.Fatalf("reissue with %s: %v", alg, err)

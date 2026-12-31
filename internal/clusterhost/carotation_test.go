@@ -361,8 +361,23 @@ func TestCARotationEmergency(t *testing.T) {
 	if _, err := attacker.GetStatus(ctx, &pb.GetStatusRequest{}); err != nil {
 		t.Fatalf("the forged certificate must work before the rotation: %v", err)
 	}
+	// Pre-seed a poisoned issued_certs record (as a leaked CA key holder could
+	// have attempted before emergency rotation). It must be pruned when the
+	// emergency rotation begins (X-69fa1731b2).
+	poisonedSerial := pki.SerialString(forgedLeaf)
+	poisonRes, err := leader.host.Node.Apply(ctx, cluster.NewRecordIssuedCertificateWithFingerprint(
+		"poison-"+poisonedSerial, poisonedSerial, voters[1].id, old.Fingerprint,
+		forgedLeaf.NotAfter.UnixMilli(), pki.LeafFingerprint(forgedLeaf),
+	))
+	if err != nil || poisonRes.Err != nil {
+		t.Fatalf("seed poisoned issued cert: err=%v cmdErr=%v", err, poisonRes.Err)
+	}
 
 	mustRotateCA(ctx, t, leader, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
+
+	if _, err := leader.state.GetIssuedCert(ctx, poisonedSerial); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("poisoned issued cert %s still present after emergency rotation start: %v", poisonedSerial, err)
+	}
 
 	eventually(t, "forged connection to be cut", 10*time.Second, func() bool {
 		callCtx, cancel := context.WithTimeout(ctx, time.Second)

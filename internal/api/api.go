@@ -15,6 +15,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/joinsider/pulsequorum/internal/alert"
@@ -27,6 +29,7 @@ import (
 	"github.com/joinsider/pulsequorum/internal/degraded"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
 	"github.com/joinsider/pulsequorum/internal/publicnodes"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 	"github.com/joinsider/pulsequorum/internal/replication"
 	"github.com/joinsider/pulsequorum/internal/statuspage"
 	"github.com/joinsider/pulsequorum/internal/store"
@@ -84,6 +87,8 @@ type Deps struct {
 	// SSRFPolicy checks the destination hosts of saved monitors; nil when
 	// SSRF protection is off (ADR 0030).
 	SSRFPolicy checker.AddressPolicy
+	// DNSPublicResolver reports whether DNS_PUBLIC_RESOLVER is set (ADR 0049).
+	DNSPublicResolver bool
 	// CheckEnv runs on-demand checks (POST /monitors/{id}/test).
 	CheckEnv *checker.Env
 	NodeID   string
@@ -127,6 +132,16 @@ type Handlers struct {
 	statusPages *statuspage.Service
 	// schemas caches the secret paths of each monitor type (ADR 0015).
 	schemas *configsecret.Schemas
+	// testChannelLimiter and testChannelSem guard synchronous channel tests.
+	testChannelLimiter *ratelimit.Limiter
+	testChannelSem     chan struct{}
+	// testMonitorLimiter, testMonitorSem, and testMonitorActive guard on-demand monitor tests.
+	testMonitorLimiter    *ratelimit.Limiter
+	testMonitorSem        chan struct{}
+	testMonitorMu         sync.Mutex
+	testMonitorActive     map[string]int
+	writePrincipalLimiter *ratelimit.Limiter
+	writeTenantLimiter    *ratelimit.Limiter
 }
 
 var _ gen.StrictServerInterface = (*Handlers)(nil)
@@ -146,6 +161,45 @@ const (
 	problemTitleUnprocessableEntity = "Unprocessable Entity"
 	problemTitleServiceUnavailable  = "Service Unavailable"
 )
+
+// statusTrackingWriter records whether response headers or body bytes have
+// already been written, so ResponseErrorHandlerFunc can abort broken streams
+// instead of appending a JSON problem document to a 200 download.
+type statusTrackingWriter struct {
+	http.ResponseWriter
+	wroteHeader bool
+}
+
+func (w *statusTrackingWriter) WriteHeader(code int) {
+	w.wroteHeader = true
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusTrackingWriter) Write(p []byte) (int, error) {
+	w.wroteHeader = true
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *statusTrackingWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *statusTrackingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// sanitizeLogValue removes line breaks from request-derived values before logging (CWE-117).
+func sanitizeLogValue(s string) string {
+	s = strings.ReplaceAll(s, "\n", "")
+	s = strings.ReplaceAll(s, "\r", "")
+	return s
+}
+
+func trackResponseStarted(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(&statusTrackingWriter{ResponseWriter: w}, r)
+	})
+}
 
 func (p *Problem) Error() string { return fmt.Sprintf("%d %s: %s", p.Status, p.Title, p.Detail) }
 
@@ -167,13 +221,30 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 		panic(err)
 	}
 	h := &Handlers{cfg: cfg, deps: deps, log: log, uptime: &uptime.Service{State: deps.State, Metrics: deps.Metrics},
-		statusPages: &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
-		schemas:     &configsecret.Schemas{Registry: deps.Registry}}
-	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
-		RequestErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
-		},
+		statusPages:           &statuspage.Service{State: deps.State, Metrics: deps.Metrics, Stale: deps.Stale, Now: deps.Now},
+		schemas:               &configsecret.Schemas{Registry: deps.Registry},
+		testChannelLimiter:    &ratelimit.Limiter{Rate: 0.2, Burst: 5, Limit: 4096, Now: deps.Now},
+		testChannelSem:        make(chan struct{}, 8),
+		testMonitorLimiter:    &ratelimit.Limiter{Rate: 1.0, Burst: 10, Limit: 4096, Now: deps.Now},
+		testMonitorSem:        make(chan struct{}, 8),
+		testMonitorActive:     make(map[string]int),
+		writePrincipalLimiter: &ratelimit.Limiter{Rate: 15, Burst: 300, Limit: 20_000, Now: deps.Now},
+		writeTenantLimiter:    &ratelimit.Limiter{Rate: 30, Burst: 500, Limit: 20_000, Now: deps.Now}}
+	writeRequestErr := func(w http.ResponseWriter, _ *http.Request, err error) {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			WriteProblem(w, http.StatusRequestEntityTooLarge, "Payload Too Large", "request body exceeds maximum allowed size")
+			return
+		}
+		WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
+	}
+	strict := gen.NewStrictHandlerWithOptions(h, []gen.StrictMiddlewareFunc{h.rateLimitWrites, backupWriteDeadline, authenticate(public, tokenOps, deps.Authenticator)}, gen.StrictHTTPServerOptions{
+		RequestErrorHandlerFunc: writeRequestErr,
 		ResponseErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
+			if st, ok := w.(*statusTrackingWriter); ok && st.wroteHeader {
+				log.Error("api streaming response failed after headers sent", "method", sanitizeLogValue(r.Method), "path", sanitizeLogValue(r.URL.Path), "err", err)
+				panic(http.ErrAbortHandler)
+			}
 			var p *Problem
 			switch {
 			case errors.As(err, &p):
@@ -181,7 +252,7 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 			case errors.Is(err, ErrNotImplemented):
 				WriteProblem(w, http.StatusNotImplemented, "Not Implemented", r.Method+" "+r.URL.Path+" is not implemented yet")
 			default:
-				log.Error("api handler failed", "method", r.Method, "path", r.URL.Path, "err", err)
+				log.Error("api handler failed", "method", sanitizeLogValue(r.Method), "path", sanitizeLogValue(r.URL.Path), "err", err)
 				WriteProblem(w, http.StatusInternalServerError, "Internal Server Error", "")
 			}
 		},
@@ -193,11 +264,10 @@ func Register(mux *http.ServeMux, cfg config.Config, log *slog.Logger, deps Deps
 	mux.HandleFunc("POST "+PushPathPrefix+"{token}", h.servePush)
 	mux.HandleFunc("GET "+StatusPagePathPrefix+"{slug}", h.serveStatusPage)
 	gen.HandlerWithOptions(strict, gen.StdHTTPServerOptions{
-		BaseURL:    BaseURL,
-		BaseRouter: mux,
-		ErrorHandlerFunc: func(w http.ResponseWriter, _ *http.Request, err error) {
-			WriteProblem(w, http.StatusBadRequest, problemTitleBadRequest, err.Error())
-		},
+		BaseURL:          BaseURL,
+		BaseRouter:       mux,
+		Middlewares:      []gen.MiddlewareFunc{trackResponseStarted},
+		ErrorHandlerFunc: writeRequestErr,
 	})
 }
 

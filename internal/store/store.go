@@ -186,17 +186,18 @@ type NotificationChannel struct {
 	Name     string
 	Kind     string
 	// URLEnc is the Shoutrrr URL or the webhook URL, encrypted.
-	URLEnc          string
-	WebhookMethod   string
-	WebhookHeaders  map[string]string // name → encrypted value
-	WebhookTemplate string
-	Events          []string
-	IsDefault       bool
-	State           string
-	LastError       string
-	Revision        uint64
-	CreatedMs       int64
-	UpdatedMs       int64
+	URLEnc                 string
+	WebhookMethod          string
+	WebhookHeaders         map[string]string // name → encrypted value
+	WebhookTemplate        string
+	WebhookTemplateSecrets map[string]string // name → encrypted value (ADR 0049)
+	Events                 []string
+	IsDefault              bool
+	State                  string
+	LastError              string
+	Revision               uint64
+	CreatedMs              int64
+	UpdatedMs              int64
 }
 
 // Subscribes reports whether the channel wants the event.
@@ -560,6 +561,9 @@ type State interface {
 	ListChannels(ctx context.Context, tenantID string) ([]NotificationChannel, error)
 	// DueAlerts returns pending deliveries of all tenants due at nowMs.
 	DueAlerts(ctx context.Context, nowMs int64, limit int) ([]AlertDelivery, error)
+	// DueAlertsFair returns pending deliveries of non-suspended tenants due at
+	// nowMs, capped at perChannel entries per channel and interleaved fairly.
+	DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]AlertDelivery, error)
 	GetAlert(ctx context.Context, alertKey, channelID string) (AlertDelivery, error)
 	GetMaintenanceWindow(ctx context.Context, tenantID, id string) (MaintenanceWindow, error)
 	// ListMaintenanceWindows returns the tenant's windows ordered by name, ID.
@@ -587,6 +591,8 @@ type State interface {
 	ListSigningKeys(ctx context.Context) ([]SigningKey, error)
 	// GetSession returns the refresh token with the hash or ErrNotFound.
 	GetSession(ctx context.Context, tokenHash string) (Session, error)
+	// IsSessionFamilyRevoked reports whether any row of familyID was revoked.
+	IsSessionFamilyRevoked(ctx context.Context, familyID string) (bool, error)
 	// ListUnrevokedSessionUsers returns the users that hold a refresh token
 	// that is not revoked, ordered by tenant and user (ADR 0032).
 	ListUnrevokedSessionUsers(ctx context.Context) ([]SessionUser, error)
@@ -647,6 +653,8 @@ type State interface {
 	// ListNodeIncarnations returns the last known incarnations ordered by node ID (ADR 0025).
 	ListNodeIncarnations(ctx context.Context) ([]NodeIncarnation, error)
 
+	// GetAPIToken returns the API token of the tenant or ErrNotFound (ADR 0031).
+	GetAPIToken(ctx context.Context, tenantID, id string) (APIToken, error)
 	// GetAPITokenBySecretHash returns the API token with the hash or
 	// ErrNotFound (ADR 0031).
 	GetAPITokenBySecretHash(ctx context.Context, secretHash string) (APIToken, error)
@@ -721,12 +729,16 @@ type StateTx interface {
 	// if missing). Monitor IDs are normalized; created time is kept on replace.
 	PutMaintenanceWindow(ctx context.Context, w MaintenanceWindow, expectedRevision uint64) error
 	DeleteMaintenanceWindow(ctx context.Context, tenantID, id string) error
+	// CountTenantMaintenanceWindows returns the number of maintenance windows of the tenant.
+	CountTenantMaintenanceWindows(ctx context.Context, tenantID string) (int, error)
 
 	// GetStatusPage returns a status page of the tenant, or ErrNotFound.
 	GetStatusPage(ctx context.Context, tenantID, id string) (StatusPage, error)
 	// GetStatusPageBySlug returns the page with the slug across all tenants, or
 	// ErrNotFound. Used to reject a slug that another page already has.
 	GetStatusPageBySlug(ctx context.Context, slug string) (StatusPage, error)
+	// ListStatusPages returns the tenant's status pages ordered by title and ID.
+	ListStatusPages(ctx context.Context, tenantID string) ([]StatusPage, error)
 	// PutStatusPage creates the page if expectedRevision is 0, otherwise it
 	// replaces the document of the page at that revision (ErrConflict on mismatch,
 	// ErrNotFound if missing). A new page is unpublished; a replacement never
@@ -737,6 +749,16 @@ type StateTx interface {
 	SetStatusPagePublished(ctx context.Context, tenantID, id string, published bool, updatedMs int64, expectedRevision uint64) error
 	// DeleteStatusPage deletes the page or returns ErrNotFound.
 	DeleteStatusPage(ctx context.Context, tenantID, id string) error
+	// GetStatusPageSlugTombstone returns a slug tombstone or ErrNotFound (ADR 0049).
+	GetStatusPageSlugTombstone(ctx context.Context, slug string) (StatusPageSlugTombstone, error)
+	// PutStatusPageSlugTombstone records or replaces a slug tombstone (ADR 0049).
+	PutStatusPageSlugTombstone(ctx context.Context, tb StatusPageSlugTombstone) error
+	// DeleteStatusPageSlugTombstone deletes a slug tombstone if present.
+	DeleteStatusPageSlugTombstone(ctx context.Context, slug string) error
+	// TrimStatusPageSlugTombstones keeps only the newest tombstones of a tenant.
+	TrimStatusPageSlugTombstones(ctx context.Context, ownerTenantID string, keep int) error
+	// PruneStatusPageSlugTombstones removes tombstones whose ExpiresMs <= nowMs.
+	PruneStatusPageSlugTombstones(ctx context.Context, nowMs int64) error
 
 	// GetMonitorState returns the stored state or ErrNotFound.
 	GetMonitorState(ctx context.Context, tenantID, monitorID string) (MonitorState, error)
@@ -759,6 +781,10 @@ type StateTx interface {
 	OpenIncident(ctx context.Context, inc Incident) error
 	// ResolveIncident ends the open incident of a monitor, if there is one.
 	ResolveIncident(ctx context.Context, tenantID, monitorID string, resolvedMs int64) error
+	// PruneIncidents deletes resolved incidents with ResolvedMs before beforeMs (ADR 0049).
+	PruneIncidents(ctx context.Context, beforeMs int64) error
+	// TrimMonitorIncidents keeps only the newest keep resolved incidents of a monitor (ADR 0049).
+	TrimMonitorIncidents(ctx context.Context, tenantID, monitorID string, keep int) error
 	// ReplaceStatusHistory deletes the changes of a monitor in [fromMs, toMs)
 	// and stores entries instead (FA-UPT-07, ADR 0024). An entry outside the
 	// interval is an error.
@@ -778,6 +804,10 @@ type StateTx interface {
 	// LastIssuedAt returns the stored command time, 0 if none (ADR 0024).
 	LastIssuedAt(ctx context.Context) (int64, error)
 
+	// ListSigningKeys returns all signing keys ordered by creation time and KID.
+	ListSigningKeys(ctx context.Context) ([]SigningKey, error)
+	// ListSecretKeys returns all data encryption keys ordered by creation.
+	ListSecretKeys(ctx context.Context) ([]SecretKey, error)
 	// PutSecretKey creates a DEK or updates its wrapping or retirement; the
 	// creation time of an existing key is kept.
 	PutSecretKey(ctx context.Context, k SecretKey) error
@@ -798,6 +828,11 @@ type StateTx interface {
 	PutIssuedCert(ctx context.Context, c IssuedCert) error
 	// PruneIssuedCerts deletes the certificates that expired before beforeMs.
 	PruneIssuedCerts(ctx context.Context, beforeMs int64) error
+	// PruneIssuedCertsByCAExcept removes issued_certs for caFingerprint except
+	// keepSerials during an emergency CA rotation (ADR 0049).
+	PruneIssuedCertsByCAExcept(ctx context.Context, caFingerprint string, keepSerials []string) error
+	// MaxIssuedCertNotAfter returns the latest NotAfterMs recorded for nodeID, or 0.
+	MaxIssuedCertNotAfter(ctx context.Context, nodeID string) (int64, error)
 	// SetPushToken sets or replaces the push token of a monitor and keeps its
 	// last push (ADR 0045). An unknown monitor is an error.
 	SetPushToken(ctx context.Context, tenantID, monitorID, tokenHash string, tokenMs int64) error
@@ -806,6 +841,11 @@ type StateTx interface {
 	RecordPush(ctx context.Context, p Push) (bool, error)
 	// DeleteUnusedJoinTokens deletes every join token that was not redeemed.
 	DeleteUnusedJoinTokens(ctx context.Context) error
+	// DeleteOpenJoinTokensByCreator deletes unused join tokens created by userID (ADR 0049).
+	DeleteOpenJoinTokensByCreator(ctx context.Context, userID string) error
+	// CountUnregisteredRedeemedTenantJoinTokens counts unexpired redeemed probe
+	// tokens of tenantID whose node is not yet in nodes (ADR 0049).
+	CountUnregisteredRedeemedTenantJoinTokens(ctx context.Context, tenantID string, nowMs int64) (int, error)
 	// InsertJoinToken stores a join token; a duplicate ID is ErrConflict.
 	InsertJoinToken(ctx context.Context, t JoinToken) error
 	// MarkJoinTokenUsed records the first redemption of a token. A token that
@@ -820,8 +860,10 @@ type StateTx interface {
 	// PruneRevokedCerts deletes the entries whose certificate expired before beforeMs.
 	PruneRevokedCerts(ctx context.Context, beforeMs int64) error
 	// PutRevokedNode records a revoked node. A repeated revocation keeps the
-	// later RevokedMs.
+	// later RevokedMs and NotAfterMs.
 	PutRevokedNode(ctx context.Context, n RevokedNode) error
+	// PruneRevokedNodes deletes expired probe revocations whose NotAfterMs <= beforeMs (ADR 0049).
+	PruneRevokedNodes(ctx context.Context, beforeMs int64) error
 	// GetRevokedNode returns the revocation of a node or ErrNotFound.
 	GetRevokedNode(ctx context.Context, nodeID string) (RevokedNode, error)
 	// GetNode returns a registered node or ErrNotFound.
@@ -845,6 +887,8 @@ type StateTx interface {
 	PutUser(ctx context.Context, u User, expectedRevision uint64) error
 	// DeleteUser deletes the user and, by cascade, its sessions.
 	DeleteUser(ctx context.Context, tenantID, id string) error
+	// DeleteUserAtRevision deletes the user only if its revision matches (ADR 0049).
+	DeleteUserAtRevision(ctx context.Context, tenantID, id string, expectedRevision uint64) error
 	// SetLastLogin records the time of the last successful login.
 	SetLastLogin(ctx context.Context, tenantID, userID string, ms int64) error
 	// CountEnabledUsersWithRole returns how many enabled users of the tenant
@@ -854,6 +898,9 @@ type StateTx interface {
 	// PutSigningKey creates a signing key or updates its retirement and private
 	// key ciphertext; the creation time and public key of an existing key are kept.
 	PutSigningKey(ctx context.Context, k SigningKey) error
+	// RevokeAllSigningKeys immediately retires all signing keys with no
+	// verification overlap (RetiredMs = 1) (ADR 0049).
+	RevokeAllSigningKeys(ctx context.Context) error
 
 	// GetSession returns the refresh token with the hash or ErrNotFound.
 	GetSession(ctx context.Context, tokenHash string) (Session, error)
@@ -882,6 +929,8 @@ type StateTx interface {
 	CountAPITokens(ctx context.Context, tenantID string) (int, error)
 	// DeleteAPIToken removes the API token; ErrNotFound if it does not exist.
 	DeleteAPIToken(ctx context.Context, tenantID, id string) error
+	// DeleteTenantAPITokens removes all API tokens of tenantID (ADR 0049).
+	DeleteTenantAPITokens(ctx context.Context, tenantID string) error
 	// PruneAPITokens deletes the API tokens that expired before beforeMs.
 	PruneAPITokens(ctx context.Context, beforeMs int64) error
 	// InsertAudit appends audit entries. (Index, Sub) is unique.
@@ -973,6 +1022,8 @@ type Push struct {
 	// Down is true if the sender reported a failure.
 	Down    bool
 	Message string
+	// TokenHash pins the push to the token it arrived on at Command Level 17 (ADR 0049).
+	TokenHash string
 }
 
 // IssuedCert is a node certificate the cluster has issued (ADR 0039).
@@ -982,6 +1033,8 @@ type IssuedCert struct {
 	CAFingerprint string
 	NotAfterMs    int64
 	IssuedMs      int64
+	// CertFingerprint is the lowercase hex SHA-256 of the leaf DER (ADR 0049).
+	CertFingerprint string
 }
 
 // JoinToken is a one-time credential that lets a node join (FA-PKI-02). Only
@@ -991,12 +1044,16 @@ type JoinToken struct {
 	SecretHash string
 	Role       string
 	// TenantID is only set for probe tokens of a private tenant.
-	TenantID  string
-	ExpiresMs int64
-	CreatedMs int64
-	UsedMs    int64
-	UsedBy    string
+	TenantID        string
+	ExpiresMs       int64
+	CreatedMs       int64
+	UsedMs          int64
+	UsedBy          string
+	CreatedByUserID string
 }
+
+// Open reports whether the token can still be redeemed at nowMs.
+func (t JoinToken) Open(nowMs int64) bool { return t.UsedMs == 0 && t.ExpiresMs > nowMs }
 
 // RevokedCert is a node certificate that must no longer be accepted (FA-PKI-04).
 type RevokedCert struct {
@@ -1009,8 +1066,19 @@ type RevokedCert struct {
 // RevokedNode is a node whose certificates issued before RevokedMs must no
 // longer be accepted (FA-PKI-04).
 type RevokedNode struct {
-	NodeID    string
-	RevokedMs int64
+	NodeID     string
+	RevokedMs  int64
+	NotAfterMs int64
+	Role       string
+}
+
+// StatusPageSlugTombstone reserves a deleted or renamed published status-page
+// slug for its owning tenant until ExpiresMs (ADR 0049).
+type StatusPageSlugTombstone struct {
+	Slug          string
+	OwnerTenantID string
+	DeletedMs     int64
+	ExpiresMs     int64
 }
 
 // Node roles in the registry.
@@ -1307,10 +1375,22 @@ type Replicated interface {
 
 	// StreamPositions returns the position of every stream known locally.
 	StreamPositions(ctx context.Context) ([]StreamPosition, error)
+	// StreamPosition returns the stored position of one stream, and whether it exists.
+	StreamPosition(ctx context.Context, nodeID, incarnation string) (uint64, bool, error)
+	// NodeStreamPositions returns the positions of all known incarnations of one node.
+	NodeStreamPositions(ctx context.Context, nodeID string) ([]StreamPosition, error)
+	// DeleteStreamPosition removes a stream position entry.
+	DeleteStreamPosition(ctx context.Context, nodeID, incarnation string) error
+	// StreamHasHeartbeats reports whether any heartbeat rows remain for the stream.
+	StreamHasHeartbeats(ctx context.Context, nodeID, incarnation string) (bool, error)
 	// AdvanceStreamPosition raises a stream's position to seq; a lower seq is
 	// ignored. Anti-entropy calls it after storing a page fetched from a peer
 	// whose position covers it.
 	AdvanceStreamPosition(ctx context.Context, pos StreamPosition) error
+	// StreamSeqsAfter returns up to limit seqs of one stream with
+	// afterSeq < seq <= untilSeq in ascending order, and whether more follow.
+	// untilSeq 0 means no upper bound.
+	StreamSeqsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]uint64, bool, error)
 	// HeartbeatsAfter returns up to limit heartbeats of one stream with
 	// afterSeq < seq <= untilSeq in seq order, and whether more follow.
 	HeartbeatsAfter(ctx context.Context, nodeID, incarnation string, afterSeq, untilSeq uint64, limit int) ([]Heartbeat, bool, error)

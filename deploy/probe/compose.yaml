@@ -33,6 +33,11 @@ services:
       PROBE_ACK_RETAIN: 10m
       # Session idle timeout after missing voter ticks (keepalive = 30s, tick = 5s):
       PROBE_SESSION_TIMEOUT: 15s
+      # Local probe mode (ADR 0049): defaults to "private" (tenant-bound); set
+      # "public" explicitly for operator-run public probes.
+      PROBE_MODE: private
+      # Learned voter failover restriction (ADR 0049): "seeds", CIDR[:port], or "any".
+      # PROBE_ALLOW_VOTERS: "seeds"
       # Local policy of the probe (ADR 0044, docs/operations/probe.md, section "Local probe policy").
       # REQUIRED for private probes (probe joined with a tenant certificate): without this
       # variable the probe exits with an error after joining and keeps its certificate.
@@ -52,6 +57,7 @@ services:
       LOG_FORMAT: json           # json | text
       # ICMP_MODE: auto          # auto | privileged | unprivileged | off (docs/operations/icmp.md)
       # SSRF_PROTECTION: auto    # auto | on | off
+      # DNS_PUBLIC_RESOLVER: "off"  # public probes default: Cloudflare & Google DoH, fallback 1.1.1.1/8.8.8.8 (docs/operations/ssrf.md)
     # Read-only root filesystem (ADR 0044). Writable paths: /data (volume below) and /tmp (tmpfs).
     read_only: true
     tmpfs:

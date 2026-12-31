@@ -1041,6 +1041,24 @@ paths:
 
   # --- Private probes (ADR 0035, FA-PRB-05) ----------------------------------
   /probes/join-tokens:
+    get:
+      tags: [probes]
+      operationId: listPrivateProbeJoinTokens
+      summary: List the open join tokens of the caller's tenant
+      description: |
+        Tenant admins only (interactive logins, never API tokens). Returns the
+        tokens that were neither used nor have expired. The secret is not
+        stored and never returned (ADR 0049).
+      responses:
+        "200":
+          description: Open join tokens, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OpenJoinToken" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [probes]
       operationId: createPrivateProbeJoinToken
@@ -1067,6 +1085,23 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "422": { $ref: "#/components/responses/ValidationError" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+  /probes/join-tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/JoinTokenId"
+    delete:
+      tags: [probes]
+      operationId: revokePrivateProbeJoinToken
+      summary: Revoke an open join token of the caller's tenant
+      description: |
+        Tenant admins only (interactive logins, never API tokens). Tokens of
+        other tenants and used or expired tokens answer 404.
+      responses:
+        "204": { description: Token revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /probes:
     get:
@@ -1108,7 +1143,43 @@ paths:
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   # --- Cluster administration (FA-CLU-08, FA-PKI-02) ----------------------------
+  /admin/join-tokens/{tokenId}:
+    parameters:
+      - $ref: "#/components/parameters/JoinTokenId"
+    delete:
+      tags: [cluster]
+      operationId: revokeJoinToken
+      summary: Revoke an open join token
+      description: |
+        Platform admins only. Covers voter tokens and the probe tokens of all
+        tenants. Used and expired tokens answer 404; to undo a join, remove the
+        node.
+      responses:
+        "204": { description: Token revoked }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "503": { $ref: "#/components/responses/ServiceUnavailable" }
   /admin/join-tokens:
+    get:
+      tags: [cluster]
+      operationId: listJoinTokens
+      summary: List all open join tokens
+      description: |
+        Platform admins only. Returns the tokens of the cluster and of all
+        tenants that were neither used nor have expired. The secret is not
+        stored and never returned (ADR 0049).
+      responses:
+        "200":
+          description: Open join tokens, oldest first
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/OpenJoinToken" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
     post:
       tags: [cluster]
       operationId: createJoinToken
@@ -1664,6 +1735,11 @@ components:
       schema: { type: string }
 
   parameters:
+    JoinTokenId:
+      name: tokenId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 128 }
     MonitorId:
       name: monitorId
       in: path
@@ -2004,9 +2080,11 @@ components:
             Type-specific configuration, validated against the type's JSON schema.
             Fields marked `writeOnly` in that schema are secrets (ADR 0015): they are
             stored encrypted and returned as `***`. On update, `***` or an omitted
-            field keeps the stored secret (same type only), a new value replaces it
-            and an empty string removes it. `***` without a stored secret is a 422.
-            Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042).
+            field keeps the stored secret only when the monitor type and destination
+            URL origin (scheme, host, port) are unchanged (otherwise 422); a new value
+            replaces it and an empty string removes it. `***` without a stored secret is a 422.
+            Private keys of client certificates (`clientCertificate.privateKey`) are secrets too (ADR 0042),
+            and so are the values for `${{Name}}` in the body of HTTP monitors (`bodySecrets`, ADR 0049).
         intervalSeconds: { type: integer, minimum: 20, maximum: 86400, default: 60 }
         timeoutSeconds:
           type: integer
@@ -2181,12 +2259,25 @@ components:
         headers:
           type: object
           additionalProperties: { type: string }
-          description: Stored encrypted; values are masked on read
+          description: Stored encrypted; values are masked on read. Keeping `***` on update requires an unchanged webhook URL origin (scheme, host, port), otherwise 422.
         bodyTemplate:
           type: string
           description: |
             JSON template with placeholders such as {{monitor.name}}, {{status}},
             {{confirmed}}. Values are JSON-encoded on insertion (FA-ALR-07).
+            Stored unencrypted and readable by all tenant roles (including
+            viewers); put credentials in templateSecrets.
+            ${{Name}} inserts the entry of templateSecrets with that name.
+        templateSecrets:
+          type: object
+          maxProperties: 20
+          additionalProperties: { type: string, minLength: 1, maxLength: 4096 }
+          description: |
+            Secrets for ${{Name}} in bodyTemplate (ADR 0049). A name starts with a
+            letter or _ and has up to 64 letters, digits, _ and -. Stored encrypted;
+            values are masked on read. Keeping `***` on update requires an unchanged
+            webhook URL origin, otherwise 422; an entry that is left out is deleted.
+            Requires command level 17.
     NotificationChannelInput:
       type: object
       required: [name, kind]
@@ -2592,6 +2683,18 @@ components:
         expiresAt: { type: string, format: date-time }
         role: { type: string, enum: [voter, probe] }
         tenantId: { type: string }
+    OpenJoinToken:
+      type: object
+      required: [id, role, createdAt, expiresAt]
+      properties:
+        id: { type: string }
+        role: { type: string, enum: [voter, probe] }
+        tenantId: { type: string, description: "Tenant of a private probe token" }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        createdBy:
+          type: string
+          description: "ID of the user who created the token; absent for tokens from before command level 17"
     ClusterNode:
       type: object
       required: [id, address, voter, leader, self]

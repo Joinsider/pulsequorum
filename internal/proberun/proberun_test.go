@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -261,10 +263,45 @@ func TestRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cfg := probeEnv(t, seed, token, "probe-public", nil)
+		cfg := probeEnv(t, seed, token, "probe-public", map[string]string{"PROBE_MODE": "public"})
 		pr := startProbe(ctx, t, cfg)
 		waitReady(t, pr, cfg.HTTPAddr, 30*time.Second)
 		stopProbe(t, pr)
+	})
+
+	t.Run("private probe rejects tenantless join token before installing cert", func(t *testing.T) {
+		token, _, err := voter.Authority.CreateJoinToken(ctx, pki.RoleProbe, "", 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := probeEnv(t, seed, token, "probe-private-mismatch", map[string]string{
+			"PROBE_ALLOW_TARGETS": "10.0.0.0/8:443",
+		})
+		runCtx, runCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer runCancel()
+		err = Run(runCtx, cfg, probeLogger(t))
+		if err == nil || !strings.Contains(err.Error(), "PROBE_MODE") {
+			t.Fatalf("Run error = %v, want PROBE_MODE mismatch error", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(cfg.DataDir, "tls", "node-cert.pem")); !os.IsNotExist(statErr) {
+			t.Fatalf("certificate should not be persisted on mode mismatch, statErr = %v", statErr)
+		}
+	})
+
+	t.Run("public probe rejects tenant-bound join token", func(t *testing.T) {
+		createTenant(ctx, t, voter, "tenant-pub-mismatch")
+		actor := &pb.Actor{Kind: pb.Actor_KIND_USER, Id: "u-admin", Name: "Admin"}
+		token, _, err := voter.Authority.CreateJoinTokenFor(ctx, pki.RoleProbe, "tenant-pub-mismatch", time.Hour, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg := probeEnv(t, seed, token, "probe-public-mismatch", map[string]string{"PROBE_MODE": "public"})
+		runCtx, runCancel := context.WithTimeout(ctx, 30*time.Second)
+		defer runCancel()
+		err = Run(runCtx, cfg, probeLogger(t))
+		if err == nil || !strings.Contains(err.Error(), "PROBE_MODE") {
+			t.Fatalf("Run error = %v, want PROBE_MODE mismatch error", err)
+		}
 	})
 
 	t.Run("private probe without PROBE_ALLOW_TARGETS is refused", func(t *testing.T) {
@@ -310,6 +347,7 @@ func TestRun(t *testing.T) {
 			t.Fatal(err)
 		}
 		cfg := probeEnv(t, seed, token, "probe-bad-types", map[string]string{
+			"PROBE_MODE":                "public",
 			"PROBE_ALLOW_MONITOR_TYPES": "http,nosuchtype",
 		})
 
@@ -323,4 +361,53 @@ func TestRun(t *testing.T) {
 			t.Fatalf("Run error = %q, want it to mention PROBE_ALLOW_MONITOR_TYPES", err)
 		}
 	})
+}
+
+func TestPinProbeIdentityRejectsTenantChange(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	ca, err := pki.NewCA("cluster-1", pki.DefaultAlgorithm, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	probeID := uuid.NewString()
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := pki.NewCSR(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privLeaf, err := ca.Issue(csr, pki.Identity{ClusterID: "cluster-1", NodeID: probeID, Role: pki.RoleProbe, TenantID: "t1"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := pinProbeIdentity(dir, privLeaf)
+	if err != nil || id.TenantID != "t1" {
+		t.Fatalf("first pinProbeIdentity = %+v, %v", id, err)
+	}
+	// Repeating with the same identity succeeds.
+	if _, err := pinProbeIdentity(dir, privLeaf); err != nil {
+		t.Fatalf("same identity pinProbeIdentity failed: %v", err)
+	}
+	// A public probe certificate (empty tenant) must be rejected.
+	pubLeaf, err := ca.Issue(csr, pki.Identity{ClusterID: "cluster-1", NodeID: probeID, Role: pki.RoleProbe, TenantID: ""}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pinProbeIdentity(dir, pubLeaf); err == nil || !strings.Contains(err.Error(), "identity changed") {
+		t.Fatalf("changed tenant pinProbeIdentity = %v, want identity changed error", err)
+	}
+}
+
+func TestVoterPolicyLoopbackSeedDeniesLearnedVoters(t *testing.T) {
+	cfg := config.Config{ClusterSeeds: []string{"127.0.0.1:9443"}, ProbeMode: config.ProbeModePrivate}
+	filter, policy := voterPolicy(cfg, true)
+	if filter == nil || filter("93.184.216.34:9443") || filter("10.0.0.2:9443") {
+		t.Fatalf("expected DenyAllLearnedFilter for private probe with loopback seed")
+	}
+	if policy == nil {
+		t.Fatalf("expected non-nil DenyAllAddressPolicy for private probe with loopback seed")
+	}
 }

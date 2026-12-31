@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"slices"
 
@@ -121,6 +122,56 @@ func withHTTP(ctx context.Context, w http.ResponseWriter, r *http.Request) conte
 func httpFrom(ctx context.Context) (http.ResponseWriter, *http.Request, bool) {
 	p, ok := ctx.Value(httpKey{}).(httpPair)
 	return p.w, p.r, ok
+}
+
+func (h *Handlers) checkWriteLimit(p auth.Principal, cost int) error {
+	if cost <= 0 {
+		return nil
+	}
+	if h.writePrincipalLimiter != nil {
+		if ok, ra := h.writePrincipalLimiter.AllowN(p.TenantID+":"+p.UserID, cost); !ok {
+			return &Problem{
+				Status:     http.StatusTooManyRequests,
+				Title:      "Too Many Requests",
+				Detail:     "write rate limit exceeded",
+				RetryAfter: max(1, int(math.Ceil(ra.Seconds()))),
+			}
+		}
+	}
+	if h.writeTenantLimiter != nil {
+		if ok, ra := h.writeTenantLimiter.AllowN(p.TenantID, cost); !ok {
+			return &Problem{
+				Status:     http.StatusTooManyRequests,
+				Title:      "Too Many Requests",
+				Detail:     "tenant write rate limit exceeded",
+				RetryAfter: max(1, int(math.Ceil(ra.Seconds()))),
+			}
+		}
+	}
+	return nil
+}
+
+// rateLimitWrites bounds authenticated mutating operations per principal and
+// per tenant so replicated writes and audit entries cannot be flooded (audit #79).
+func (h *Handlers) rateLimitWrites(next gen.StrictHandlerFunc, operationID string) gen.StrictHandlerFunc {
+	switch lowerFirst(operationID) {
+	case "createStreamTicket", "testMonitor", "testNotificationChannel", "testSystemChannel":
+		return next
+	}
+	return func(ctx context.Context, w http.ResponseWriter, r *http.Request, request any) (any, error) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			return next(ctx, w, r, request)
+		}
+		p, ok := auth.FromContext(ctx)
+		if !ok {
+			return next(ctx, w, r, request)
+		}
+		if err := h.checkWriteLimit(p, 1); err != nil {
+			return nil, err
+		}
+		return next(ctx, w, r, request)
+	}
 }
 
 func lowerFirst(s string) string {

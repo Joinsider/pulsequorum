@@ -336,6 +336,12 @@ func applyClusterPayload(ctx context.Context, tx store.StateTx, cmd *pb.Command)
 	case *pb.Command_RecordIssuedCertificate:
 		res, err := applyRecordIssuedCertificate(ctx, tx, cmd, p.RecordIssuedCertificate)
 		return res, true, err
+	case *pb.Command_RotateSecretKeys:
+		res, err := applyRotateSecretKeys(ctx, tx, cmd, p.RotateSecretKeys)
+		return res, true, err
+	case *pb.Command_ReencryptSecrets:
+		res, err := applyReencryptSecrets(ctx, tx, cmd, p.ReencryptSecrets)
+		return res, true, err
 	default:
 		return nil, false, nil
 	}
@@ -587,6 +593,24 @@ func applyPutMaintenanceEntity(ctx context.Context, tx store.StateTx, cmd *pb.Co
 	if err != nil {
 		return nil, err
 	}
+	if put.GetExpectedRevision() == 0 {
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel {
+			n, err := tx.CountTenantMaintenanceWindows(ctx, cmd.GetTenantId())
+			if err != nil {
+				return nil, storeError(err)
+			}
+			if n >= MaxMaintenanceWindowsPerTenant {
+				return nil, &CommandError{
+					Code:    CodeLimitExceeded,
+					Message: fmt.Sprintf("maintenance window limit reached: at most %d windows per tenant", MaxMaintenanceWindowsPerTenant),
+				}
+			}
+		}
+	}
 	if err := tx.PutMaintenanceWindow(ctx, w, put.GetExpectedRevision()); err != nil {
 		return nil, storeError(err)
 	}
@@ -600,6 +624,9 @@ func applyPutSecretKeyEntity(ctx context.Context, tx store.StateTx, put *pb.PutE
 	}
 	if len(doc.WrappedDEK) == 0 || doc.KEKFingerprint == "" {
 		return nil, invalid("secret key without wrapped key or master key fingerprint")
+	}
+	if err := checkMasterKey(ctx, tx, doc.KEKFingerprint); err != nil {
+		return nil, err
 	}
 	err := tx.PutSecretKey(ctx, store.SecretKey{
 		KeyID: put.GetId(), WrappedDEK: doc.WrappedDEK, KEKFingerprint: doc.KEKFingerprint,
@@ -622,9 +649,9 @@ func applyDelete(ctx context.Context, tx store.StateTx, cmd *pb.Command, del *pb
 		}
 		return json.Marshal(PutResult{ID: del.GetId()})
 	case pb.EntityKind_ENTITY_KIND_USER:
-		return applyDeleteUser(ctx, tx, cmd, del.GetId())
+		return applyDeleteUser(ctx, tx, cmd, del.GetId(), del.GetExpectedRevision())
 	case pb.EntityKind_ENTITY_KIND_JOIN_TOKEN:
-		return applyDeleteJoinToken(ctx, tx, del.GetId())
+		return applyDeleteJoinToken(ctx, tx, cmd.GetTenantId(), del.GetId())
 	case pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL:
 		if err := tx.DeleteChannel(ctx, cmd.GetTenantId(), del.GetId()); err != nil {
 			return nil, storeError(err)
@@ -694,6 +721,15 @@ func applySetMonitorState(ctx context.Context, tx store.StateTx, cmd *pb.Command
 	if cur.Status == store.StatusDown {
 		if err := tx.ResolveIncident(ctx, tenantID, monitorID, since); err != nil {
 			return nil, storeError(err)
+		}
+		level, err := currentCommandLevel(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if level >= HardeningCommandLevel {
+			if err := tx.TrimMonitorIncidents(ctx, tenantID, monitorID, MaxResolvedIncidentsPerMonitor); err != nil {
+				return nil, storeError(err)
+			}
 		}
 	}
 	if to == store.StatusDown {

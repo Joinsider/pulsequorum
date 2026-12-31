@@ -93,7 +93,7 @@
       "url": "URL",
       "method": "Methode",
       "body": "Body-Vorlage (optional)",
-      "bodyHint": "JSON mit Platzhaltern wie {{monitor.name}} und {{status}}.",
+      "bodyHint": "JSON mit Platzhaltern wie {{ example }} und {{ status }}.",
       "headers": "Header",
       "headersHint": "Gespeicherte Header-Werte sind verborgen. Lass einen Wert unverändert, um ihn zu behalten.",
       "headerKey": "Name",

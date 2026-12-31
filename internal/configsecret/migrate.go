@@ -97,24 +97,50 @@ func Migrate(ctx context.Context, opts MigrationOptions) (int, error) {
 	return count, errors.Join(errs...)
 }
 
+const maxMigrationConflictRetries = 3
+
+var errMigrationConflict = errors.New("concurrent modification during secret migration")
+
 func migrateMonitor(ctx context.Context, opts MigrationOptions, m store.Monitor) (bool, error) {
-	paths, err := opts.Schemas.Paths(m.Type)
+	cur := m
+	for attempt := 0; attempt <= maxMigrationConflictRetries; attempt++ {
+		migrated, retry, err := attemptMigrateMonitor(ctx, opts, cur)
+		if !retry {
+			return migrated, err
+		}
+		if attempt == maxMigrationConflictRetries {
+			return false, errMigrationConflict
+		}
+		reloaded, gerr := opts.State.GetMonitor(ctx, cur.TenantID, cur.ID)
+		if errors.Is(gerr, store.ErrNotFound) {
+			return false, nil
+		}
+		if gerr != nil {
+			return false, gerr
+		}
+		cur = reloaded
+	}
+	return false, errMigrationConflict
+}
+
+func attemptMigrateMonitor(ctx context.Context, opts MigrationOptions, cur store.Monitor) (migrated, retry bool, err error) {
+	paths, err := opts.Schemas.Paths(cur.Type)
 	if err != nil || len(paths) == 0 {
-		return false, err
+		return false, false, err
 	}
-	plain, err := HasPlaintext(paths, m.Config)
+	plain, err := HasPlaintext(paths, cur.Config)
 	if err != nil || !plain {
-		return false, err
+		return false, false, err
 	}
-	config, sec, err := Split(opts.Keyring, paths, m.ID, m.Config, m.Secrets)
+	config, sec, err := Split(opts.Keyring, paths, cur.ID, cur.Config, cur.Secrets)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	doc := cluster.MonitorDocumentFrom(m)
+	doc := cluster.MonitorDocumentFrom(cur)
 	doc.Config, doc.Secrets = config, sec
-	cmd, err := cluster.NewPutMonitor(uuid.NewString(), m.TenantID, m.ID, doc, m.Revision)
+	cmd, err := cluster.NewPutMonitor(uuid.NewString(), cur.TenantID, cur.ID, doc, cur.Revision)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	res, err := opts.Cluster.Apply(ctx, cmd)
 	if err == nil {
@@ -122,7 +148,7 @@ func migrateMonitor(ctx context.Context, opts MigrationOptions, m store.Monitor)
 	}
 	var cmdErr *cluster.CommandError
 	if errors.As(err, &cmdErr) && cmdErr.Code == cluster.CodeConflict {
-		return false, nil // changed concurrently; the next pass sees the new revision
+		return false, true, nil
 	}
-	return err == nil, err
+	return err == nil, false, err
 }

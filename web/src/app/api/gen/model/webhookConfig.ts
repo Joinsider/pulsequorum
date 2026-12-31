@@ -12,15 +12,27 @@
  */
 import type { WebhookConfigHeaders } from './webhookConfigHeaders';
 import type { WebhookConfigMethod } from './webhookConfigMethod';
+import type { WebhookConfigTemplateSecrets } from './webhookConfigTemplateSecrets';
 
 export interface WebhookConfig {
   url: string;
   method?: WebhookConfigMethod;
-  /** Stored encrypted; values are masked on read */
+  /** Stored encrypted; values are masked on read. Keeping `***` on update requires an unchanged webhook URL origin (scheme, host, port), otherwise 422. */
   headers?: WebhookConfigHeaders;
   /**
      * JSON template with placeholders such as {{monitor.name}}, {{status}},
      * {{confirmed}}. Values are JSON-encoded on insertion (FA-ALR-07).
+     * Stored unencrypted and readable by all tenant roles (including
+     * viewers); put credentials in templateSecrets.
+     * ${{Name}} inserts the entry of templateSecrets with that name.
      */
   bodyTemplate?: string;
+  /**
+     * Secrets for ${{Name}} in bodyTemplate (ADR 0049). A name starts with a
+     * letter or _ and has up to 64 letters, digits, _ and -. Stored encrypted;
+     * values are masked on read. Keeping `***` on update requires an unchanged
+     * webhook URL origin, otherwise 422; an entry that is left out is deleted.
+     * Requires command level 17.
+     */
+  templateSecrets?: WebhookConfigTemplateSecrets;
 }

@@ -17,6 +17,7 @@ This document describes how voters are added to a running cluster, removed, and 
    - The token is only shown at creation (response with `Cache-Control: no-store`). The cluster only stores a hash of the secret; it cannot be retrieved again later.
    - By default it is valid for 1 hour, at most 24 hours.
    - It is single-use: after the first successful join, it is consumed.
+   - Open tokens can be listed with `GET /api/v1/admin/join-tokens` and revoked with `DELETE /api/v1/admin/join-tokens/{tokenId}`, or on a voter with `pulsequorum admin join-tokens list` and `pulsequorum admin join-tokens revoke <id>` (`--all` revokes every open token). Revoke a token that is no longer needed or was sent to the wrong place. A used token cannot be revoked; remove the node instead.
    - The token contains the fingerprint of the cluster CA. The new node checks this before it sends any data, and trusts only a CA with this fingerprint.
 
 2. **Start the new node** with the address of an existing voter and the token:

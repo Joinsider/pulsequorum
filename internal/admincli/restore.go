@@ -69,7 +69,7 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 	}
 	printRestorePlan(env.Stdout, summary)
 	if summary.Header.AuthMode != string(cfg.AuthMode) {
-		_, _ = fmt.Fprintf(env.Stderr, "warning: the backup was made with AUTH_MODE=%s, this node runs with AUTH_MODE=%s; "+
+		_, _ = fmt.Fprintf(env.Stderr, "warning: the backup was made with AUTH_MODE=%q, this node runs with AUTH_MODE=%s; "+
 			"restore keeps the tenant-organisation bindings, so the new cluster must use the same AUTH_MODE and issuer\n",
 			summary.Header.AuthMode, cfg.AuthMode)
 	}
@@ -123,7 +123,7 @@ func runRestore(ctx context.Context, cfg config.Config, args []string, env Env) 
 		return mapRestoreError(err)
 	}
 	logger.Info("restore applied", "backup_id", resp.GetBackupId(), "applied_index", resp.GetAppliedIndex())
-	printRestoreResult(env.Stdout, resp, summary.Header.Scope.Metrics, opts.in)
+	printRestoreResult(env.Stdout, resp, summary.Header.Scope.Metrics, summary.PublishedStatusPages, opts.in)
 	return nil
 }
 
@@ -236,13 +236,13 @@ func readLimitedFile(path string, limit int64) ([]byte, error) {
 // printRestorePlan prints the verified content of a backup (the dry run).
 func printRestorePlan(w io.Writer, s backup.Summary) {
 	h := s.Header
-	_, _ = fmt.Fprintf(w, "backup_id:       %s\n", h.BackupID)
+	_, _ = fmt.Fprintf(w, "backup_id:       %q\n", h.BackupID)
 	_, _ = fmt.Fprintf(w, "created:         %s\n", time.UnixMilli(h.CreatedMs).UTC().Format(time.RFC3339))
-	_, _ = fmt.Fprintf(w, "source node:     %s\n", h.SourceNode)
+	_, _ = fmt.Fprintf(w, "source node:     %q\n", h.SourceNode)
 	_, _ = fmt.Fprintf(w, "applied index:   %d\n", h.AppliedIndex)
 	_, _ = fmt.Fprintf(w, "command level:   %d\n", h.CommandLevel)
-	_, _ = fmt.Fprintf(w, "auth mode:       %s\n", h.AuthMode)
-	_, _ = fmt.Fprintf(w, "program version: %s\n", h.ProgramVersion)
+	_, _ = fmt.Fprintf(w, "auth mode:       %q\n", h.AuthMode)
+	_, _ = fmt.Fprintf(w, "program version: %q\n", h.ProgramVersion)
 	if h.Scope.Metrics {
 		from := "all"
 		if h.Scope.MetricsFromMs > 0 {
@@ -255,17 +255,23 @@ func printRestorePlan(w io.Writer, s backup.Summary) {
 	_, _ = fmt.Fprintf(w, "cutoff:          %s\n", time.UnixMilli(h.Scope.CutoffMs).UTC().Format(time.RFC3339))
 	_, _ = fmt.Fprintln(w, "records:")
 	printCounts(w, s.Counts)
+	if s.PublishedStatusPages > 0 {
+		_, _ = fmt.Fprintf(w, "warning: %d status page(s) in this backup are published and will become public after restore\n", s.PublishedStatusPages)
+	}
 }
 
 // printRestoreResult reports the restore and the steps that follow it.
-func printRestoreResult(w io.Writer, resp *pb.RestoreBackupResponse, metrics bool, file string) {
-	_, _ = fmt.Fprintf(w, "restored backup %s from %s (source node %s, applied index %d)\n",
+func printRestoreResult(w io.Writer, resp *pb.RestoreBackupResponse, metrics bool, publishedStatusPages int64, file string) {
+	_, _ = fmt.Fprintf(w, "restored backup %q from %q (source node %q, applied index %d)\n",
 		resp.GetBackupId(), file, resp.GetSourceNode(), resp.GetAppliedIndex())
 	printCounts(w, resp.GetCounts())
 	_, _ = fmt.Fprintln(w, "\nnext steps:")
 	_, _ = fmt.Fprintln(w, "  - join the other voters to this cluster with a new join token")
 	if metrics {
-		_, _ = fmt.Fprintf(w, "  - on each voter run: pulsequorum admin restore-metrics --in %s\n", file)
+		_, _ = fmt.Fprintf(w, "  - on each voter run: pulsequorum admin restore-metrics --in %q\n", file)
+	}
+	if publishedStatusPages > 0 {
+		_, _ = fmt.Fprintf(w, "  - %d restored status page(s) are published publicly; review or unpublish any withdrawn after the backup\n", publishedStatusPages)
 	}
 	_, _ = fmt.Fprintln(w, "  - all users must sign in again: refresh sessions and signing keys are not restored")
 	_, _ = fmt.Fprintln(w, "  - API tokens stay valid")

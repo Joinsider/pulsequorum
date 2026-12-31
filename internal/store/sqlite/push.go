@@ -26,6 +26,7 @@ func (t *stateTx) RecordPush(ctx context.Context, p store.Push) (bool, error) {
 		LastMessage: p.Message,
 		TenantID:    p.TenantID,
 		MonitorID:   p.MonitorID,
+		TokenHash:   p.TokenHash,
 	})
 	return n > 0, mapErr(err)
 }

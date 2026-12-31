@@ -76,7 +76,7 @@ func TestEndToEnd(t *testing.T) {
 
 	cmd, err := cluster.NewPutMonitor("create-1", cluster.DefaultTenantID, "mon-1", cluster.MonitorDocument{
 		Name: "target", Type: "http", Config: json.RawMessage(`{"url":"` + target.URL + `"}`),
-		IntervalSeconds: 20, TimeoutSeconds: 10, Assignment: store.Assignment{Mode: "all"}, ConsensusPolicy: "majority",
+		IntervalSeconds: 60, TimeoutSeconds: 48, Assignment: store.Assignment{Mode: "all"}, ConsensusPolicy: "majority",
 	}, 0)
 	if err != nil {
 		t.Fatal(err)

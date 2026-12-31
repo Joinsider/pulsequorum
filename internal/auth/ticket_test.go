@@ -74,3 +74,44 @@ func TestTicketsLimit(t *testing.T) {
 		t.Errorf("expired tickets not purged: %v", err)
 	}
 }
+
+func TestTicketsPerPrincipalEviction(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	tk := NewTickets()
+	tk.Limit = 4
+	tk.PerPrincipalLimit = 2
+	tk.Now = func() time.Time { return now }
+
+	p1 := Principal{UserID: "u1", TenantID: "t1"}
+	p2 := Principal{UserID: "u2", TenantID: "t2"}
+
+	t1, _, err := tk.Issue(p1, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	t2, _, err := tk.Issue(p1, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	t3, _, err := tk.Issue(p1, time.Time{})
+	if err != nil {
+		t.Fatalf("third ticket for same principal failed: %v", err)
+	}
+	// Oldest ticket for p1 was evicted; t2 and t3 remain valid.
+	if _, err := tk.Redeem(t1); !errors.Is(err, ErrInvalidTicket) {
+		t.Errorf("oldest evicted ticket redeemed: %v", err)
+	}
+	if _, err := tk.Redeem(t2); err != nil {
+		t.Errorf("t2 redeem failed: %v", err)
+	}
+	if _, err := tk.Redeem(t3); err != nil {
+		t.Errorf("t3 redeem failed: %v", err)
+	}
+
+	// Another principal is unaffected and gets its own tickets.
+	if _, _, err := tk.Issue(p2, time.Time{}); err != nil {
+		t.Fatalf("other principal blocked: %v", err)
+	}
+}

@@ -76,8 +76,8 @@ func (r *seriesResolver) id(ctx context.Context, tenantID, monitorID, nodeID str
 		return 0, errors.New("series: empty tenant or monitor ID")
 	}
 	k := seriesKey{tenantID, monitorID, nodeID}
-	if id, ok := r.cache.get(k); ok {
-		return id, nil
+	if id, ok, err := r.verifyCached(ctx, k); err != nil || ok {
+		return id, err
 	}
 	if id, ok := r.created[k]; ok {
 		return id, nil
@@ -89,16 +89,42 @@ func (r *seriesResolver) id(ctx context.Context, tenantID, monitorID, nodeID str
 	if err != nil {
 		return 0, fmt.Errorf("series: %w", mapErr(err))
 	}
+	r.recordCreated(k, id)
+	return id, nil
+}
+
+// verifyCached confirms a cached series row still belongs to k inside this
+// write transaction so a purge race can never reuse a deleted or reassigned ID (audit #151).
+func (r *seriesResolver) verifyCached(ctx context.Context, k seriesKey) (int64, bool, error) {
+	id, ok := r.cache.get(k)
+	if !ok {
+		return 0, false, nil
+	}
+	cur, err := r.q.GetSeries(ctx, metricsdb.GetSeriesParams{TenantID: k.tenant, MonitorID: k.monitor, NodeID: k.node})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("series: %w", mapErr(err))
+	}
+	if cur != id {
+		r.recordCreated(k, cur)
+	}
+	return cur, true, nil
+}
+
+func (r *seriesResolver) recordCreated(k seriesKey, id int64) {
 	if r.created == nil {
 		r.created = map[seriesKey]int64{}
 	}
 	r.created[k] = id
-	return id, nil
 }
 
 // writeSeries runs fn in a write transaction with a series resolver and
 // publishes the series it created to the cache after the commit.
 func (m *MetricsStore) writeSeries(ctx context.Context, what string, fn func(q *metricsdb.Queries, series *seriesResolver) error) error {
+	m.seriesTxMu.Lock()
+	defer m.seriesTxMu.Unlock()
 	var res *seriesResolver
 	err := m.write(ctx, what, func(q *metricsdb.Queries) error {
 		res = &seriesResolver{cache: &m.series, q: q}

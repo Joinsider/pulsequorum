@@ -36,6 +36,9 @@ const (
 	deviationWindow = 5 * time.Minute
 	// minDeviationSlots is the number of compared slots needed for a deviation signal.
 	minDeviationSlots = 10
+	// minOtherTenantDeviationSlots is the minimum slots from remaining tenants
+	// when excluding the single worst tenant in a multi-tenant cluster.
+	minOtherTenantDeviationSlots = minDeviationSlots / 2
 	// referenceFreshness bounds the age of a self-check round that counts as a signal.
 	referenceFreshness = 90 * time.Second
 	// confirmRounds is the number of consecutive assessments with a signal before a node is impaired.
@@ -313,11 +316,21 @@ func (a *Assessor) signals(now time.Time, voters []store.Node) map[string]signal
 		switch {
 		case ref:
 			out[n.ID] = signal{on: true, reason: reasonReference}
-		case d.Slots >= minDeviationSlots && float64(d.Down) >= a.opts.FailRatio*float64(d.Slots):
+		case deviationTriggered(d, a.opts.FailRatio):
 			out[n.ID] = signal{on: true, reason: reasonDeviation}
 		}
 	}
 	return out
+}
+
+func deviationTriggered(d aggregator.DeviationStats, failRatio float64) bool {
+	if d.Slots < minDeviationSlots {
+		return false
+	}
+	if d.MultiTenant {
+		return d.OtherSlots >= minOtherTenantDeviationSlots && float64(d.OtherDown) >= failRatio*float64(d.OtherSlots)
+	}
+	return float64(d.Down) >= failRatio*float64(d.Slots)
 }
 
 // selfAge is the age of this node's own self-check round at now.

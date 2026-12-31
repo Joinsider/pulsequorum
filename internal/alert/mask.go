@@ -10,7 +10,14 @@ import (
 )
 
 // Query parameters shown unmasked: they name recipients, not credentials.
-var publicParams = []string{"chats", "channel", "channels", "to", "from", "fromaddress", "toaddresses", "title", "priority", "tags", "devices", "events", "rooms", "host", "port"}
+var publicParams = []string{"chats", "channel", "channels", "to", "from", "fromaddress", "toaddresses", "title", "priority", "tags", "devices", "events", "rooms", "port"}
+
+// isPublicHostScheme reports whether the URL host names a server rather than
+// holding a credential or API key (non-urlHostServices Shoutrrr schemes).
+func isPublicHostScheme(rawScheme string) bool {
+	scheme, _, _ := strings.Cut(strings.ToLower(rawScheme), "+")
+	return scheme == "http" || scheme == "https" || urlHostServices[scheme]
+}
 
 // Mask replaces secrets in display, logs and API responses; in an update
 // it means "keep the stored value".
@@ -28,28 +35,40 @@ func MaskURL(raw string) string {
 	if u.User != nil {
 		out += Mask + "@"
 	}
-	out += u.Host
+	if u.Host != "" {
+		out += maskedHost(u.Scheme, u.Host)
+	}
 	if strings.Trim(u.Path, "/") != "" || u.Opaque != "" {
 		out += "/" + Mask
 	}
 	if len(u.RawQuery) > 0 {
-		q := u.Query()
-		keys := make([]string, 0, len(q))
-		for k := range q {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		parts := make([]string, 0, len(keys))
-		for _, k := range keys {
-			v := Mask
-			if slices.Contains(publicParams, strings.ToLower(k)) {
-				v = q.Get(k)
-			}
-			parts = append(parts, k+"="+v)
-		}
-		out += "?" + strings.Join(parts, "&")
+		out += "?" + maskQuery(u.Query())
 	}
 	return out
+}
+
+func maskedHost(scheme, host string) string {
+	if isPublicHostScheme(scheme) {
+		return host
+	}
+	return Mask
+}
+
+func maskQuery(q url.Values) string {
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		v := Mask
+		if slices.Contains(publicParams, strings.ToLower(k)) {
+			v = q.Get(k)
+		}
+		parts = append(parts, k+"="+v)
+	}
+	return strings.Join(parts, "&")
 }
 
 // secretParts returns the parts of a URL that may be credentials: the whole
@@ -66,6 +85,9 @@ func secretParts(raw string) []string {
 		if p, ok := u.User.Password(); ok {
 			parts = append(parts, p)
 		}
+	}
+	if u.Host != "" && !isPublicHostScheme(u.Scheme) {
+		parts = append(parts, u.Host, u.Hostname())
 	}
 	parts = append(parts, strings.Split(u.Path, "/")...)
 	for _, vs := range u.Query() {

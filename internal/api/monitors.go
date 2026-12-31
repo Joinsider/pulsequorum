@@ -225,7 +225,14 @@ func (h *Handlers) CreateMonitor(ctx context.Context, req gen.CreateMonitorReque
 		return nil, err
 	}
 	m, err := h.create(ctx, p, requestID(p.TenantID, req.Params.IdempotencyKey), "", func(id string) (cluster.MonitorDocument, error) {
-		return h.sealSecrets(doc, id, nil)
+		sealed, err := h.sealSecrets(doc, id, nil, false)
+		if err != nil {
+			return cluster.MonitorDocument{}, err
+		}
+		if err := checkMonitorDocumentSize(sealed); err != nil {
+			return cluster.MonitorDocument{}, err
+		}
+		return sealed, nil
 	})
 	if err != nil {
 		return nil, err
@@ -285,10 +292,23 @@ func (h *Handlers) UpdateMonitor(ctx context.Context, req gen.UpdateMonitorReque
 		return nil, err
 	}
 	var previous configsecret.Secrets
+	originChanged := false
 	if current.Type == doc.Type {
-		previous = current.Secrets // a type change drops all stored secrets
+		sameOrigin := true
+		oldOrigin, hasOrigin, oldErr := h.deps.Registry.SecretOrigin(current.Type, current.Config)
+		newOrigin, _, newErr := h.deps.Registry.SecretOrigin(doc.Type, doc.Config)
+		if hasOrigin && (oldErr != nil || newErr != nil || oldOrigin != newOrigin) {
+			sameOrigin = false
+			originChanged = true
+		}
+		if sameOrigin {
+			previous = current.Secrets // a type or origin change drops all stored secrets
+		}
 	}
-	if doc, err = h.sealSecrets(doc, current.ID, previous); err != nil {
+	if doc, err = h.sealSecrets(doc, current.ID, previous, originChanged); err != nil {
+		return nil, err
+	}
+	if err := checkMonitorDocumentSize(doc); err != nil {
 		return nil, err
 	}
 	if err := h.validateResolved(ctx, doc, current.ID); err != nil {
@@ -427,7 +447,13 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 	if err != nil {
 		return nil, &Problem{Status: http.StatusUnprocessableEntity, Title: "Unprocessable Entity", Detail: err.Error()}
 	}
-	checkCtx, cancel := context.WithTimeout(ctx, time.Duration(m.TimeoutSeconds)*time.Second)
+	release, err := h.acquireTestMonitorSlot(p.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	timeout := min(max(m.TimeoutSeconds, 1), maxTimeoutSeconds)
+	checkCtx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
 	defer cancel()
 	cfg, err := configsecret.ResolveMonitor(ctx, h.keyring(), m)
 	if err != nil {
@@ -438,7 +464,56 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 	if res.Status == checker.StatusNone {
 		return nil, &Problem{Status: http.StatusConflict, Title: "Conflict", Detail: res.Message}
 	}
+	res.Message = checker.SanitizeMessage(res.Message)
 	return gen.TestMonitor200JSONResponse(toAPICheckResult(res, h.deps.NodeID, started)), nil
+}
+
+const (
+	maxConcurrentMonitorTestsPerTenant = 2
+	problemTitleTooManyRequests        = "Too Many Requests"
+)
+
+func (h *Handlers) acquireTestMonitorSlot(tenantID string) (func(), error) {
+	if h.testMonitorLimiter != nil {
+		if ok, retryAfter := h.testMonitorLimiter.Allow(tenantID); !ok {
+			secs := max(1, int((retryAfter+time.Second-1)/time.Second))
+			return nil, &Problem{Status: http.StatusTooManyRequests, Title: problemTitleTooManyRequests,
+				Detail: "too many monitor test requests", RetryAfter: secs}
+		}
+	}
+	if h.testMonitorSem != nil {
+		select {
+		case h.testMonitorSem <- struct{}{}:
+		default:
+			return nil, &Problem{Status: http.StatusTooManyRequests, Title: problemTitleTooManyRequests,
+				Detail: "too many concurrent monitor tests", RetryAfter: 1}
+		}
+	}
+	h.testMonitorMu.Lock()
+	if h.testMonitorActive == nil {
+		h.testMonitorActive = make(map[string]int)
+	}
+	if h.testMonitorActive[tenantID] >= maxConcurrentMonitorTestsPerTenant {
+		h.testMonitorMu.Unlock()
+		if h.testMonitorSem != nil {
+			<-h.testMonitorSem
+		}
+		return nil, &Problem{Status: http.StatusTooManyRequests, Title: problemTitleTooManyRequests,
+			Detail: "too many concurrent monitor tests for this tenant", RetryAfter: 1}
+	}
+	h.testMonitorActive[tenantID]++
+	h.testMonitorMu.Unlock()
+	return func() {
+		h.testMonitorMu.Lock()
+		h.testMonitorActive[tenantID]--
+		if h.testMonitorActive[tenantID] <= 0 {
+			delete(h.testMonitorActive, tenantID)
+		}
+		h.testMonitorMu.Unlock()
+		if h.testMonitorSem != nil {
+			<-h.testMonitorSem
+		}
+	}, nil
 }
 
 // ListHeartbeats returns raw heartbeats of a monitor, oldest first.
@@ -589,8 +664,8 @@ func validateMonitorTiming(in *gen.MonitorInput, doc *cluster.MonitorDocument, a
 	doc.TimeoutSeconds = min(doc.IntervalSeconds*8/10, maxTimeoutSeconds)
 	if in.TimeoutSeconds != nil {
 		doc.TimeoutSeconds = *in.TimeoutSeconds
-		if doc.TimeoutSeconds < 1 || doc.TimeoutSeconds*10 > doc.IntervalSeconds*8 {
-			add("/timeoutSeconds", "must be at least 1 and at most 80 % of the interval")
+		if doc.TimeoutSeconds < 1 || doc.TimeoutSeconds > maxTimeoutSeconds || doc.TimeoutSeconds*10 > doc.IntervalSeconds*8 {
+			add("/timeoutSeconds", fmt.Sprintf("must be between 1 and %d and at most 80 %% of the interval", maxTimeoutSeconds))
 		}
 	}
 	checkOptionalRange(in.Retries, &doc.Retries, 0, 10, "/retries", "must be between 0 and 10", add)
@@ -613,6 +688,24 @@ func checkOptionalRange(val, dst *int, lo, hi int, field, msg string, add func(s
 	}
 }
 
+const (
+	maxAssignedNodes       = 100
+	maxMonitorChannels     = 50
+	maxTenantDocumentBytes = 512 << 10
+)
+
+func checkMonitorDocumentSize(doc cluster.MonitorDocument) error {
+	encoded, err := json.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	if len(encoded) > maxTenantDocumentBytes {
+		return &Problem{Status: http.StatusUnprocessableEntity, Title: problemTitleValidationFailed,
+			Detail: "monitor configuration exceeds maximum allowed size"}
+	}
+	return nil
+}
+
 func (h *Handlers) validateMonitorAssignment(ctx context.Context, tenantID string, in *gen.Assignment, add func(string, string)) (store.Assignment, error) {
 	a := store.Assignment{Mode: string(gen.AssignmentModeAll)}
 	if in == nil {
@@ -632,6 +725,8 @@ func (h *Handlers) validateMonitorAssignment(ctx context.Context, tenantID strin
 		add("/assignment/count", "required for mode count")
 	case a.Mode == string(gen.AssignmentModeNodes) && len(a.Nodes) == 0:
 		add("/assignment/nodes", "required for mode nodes")
+	case a.Mode == string(gen.AssignmentModeNodes) && len(a.Nodes) > maxAssignedNodes:
+		add("/assignment/nodes", fmt.Sprintf("at most %d nodes", maxAssignedNodes))
 	case a.Mode == string(gen.AssignmentModeNodes):
 		if err := h.validateAssignedNodes(ctx, tenantID, a.Nodes, add); err != nil {
 			return store.Assignment{}, err
@@ -644,8 +739,15 @@ func (h *Handlers) validateMonitorAssignment(ctx context.Context, tenantID strin
 // Only voters, public probes, and private probes owned by tenantID are admitted;
 // foreign private probes return the same "unknown node" error as nonexistent IDs.
 // Without a registry (single voter before its first registration) any node ID is
-// accepted (ADR 0017).
+// accepted (ADR 0017). Duplicate node IDs are always rejected.
 func (h *Handlers) validateAssignedNodes(ctx context.Context, tenantID string, nodeIDs []string, add func(string, string)) error {
+	seen := make(map[string]bool, len(nodeIDs))
+	for i, id := range nodeIDs {
+		if seen[id] {
+			add(fmt.Sprintf("/assignment/nodes/%d", i), "duplicate node")
+		}
+		seen[id] = true
+	}
 	registry, err := h.deps.State.ListNodes(ctx)
 	if err != nil {
 		return err
@@ -745,6 +847,9 @@ func (h *Handlers) validateMonitorConfig(ctx context.Context, tenantID, monType 
 			return nil, err
 		}
 		if !privateOnly {
+			if !h.deps.DNSPublicResolver && h.deps.Registry.NeedsPublicResolver(monType, cfg) {
+				add("/config/resolver", "SSRF protection is on: this record type needs a public resolver")
+			}
 			if err := h.deps.Registry.ValidateTargets(monType, cfg, h.deps.SSRFPolicy); err != nil {
 				if err := appendValidationFields(err, add); err != nil {
 					return nil, err
@@ -787,6 +892,10 @@ func (h *Handlers) monitorChannels(ctx context.Context, tenantID string, ids *[]
 			}
 		}
 		return out, nil
+	}
+	if len(*ids) > maxMonitorChannels {
+		add("/notificationChannelIds", fmt.Sprintf("at most %d notification channels", maxMonitorChannels))
+		return nil, nil
 	}
 	out := make([]string, 0, len(*ids))
 	seen := make(map[string]bool, len(*ids))

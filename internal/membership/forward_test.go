@@ -5,8 +5,10 @@ package membership
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
+	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -14,19 +16,63 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/pki"
+	"github.com/joinsider/pulsequorum/internal/store"
 )
+
+type memberListState struct {
+	store.State
+	revoked []store.RevokedNode
+	nodes   []store.Node
+}
+
+func (s memberListState) ListRevokedNodes(context.Context) ([]store.RevokedNode, error) {
+	return s.revoked, nil
+}
+
+func (s memberListState) ListNodes(context.Context) ([]store.Node, error) {
+	return s.nodes, nil
+}
+
+func voterPeerLeaf(t *testing.T, nodeID string) *x509.Certificate {
+	t.Helper()
+	ca, err := pki.NewCA("00000000-0000-4000-8000-000000000001", pki.DefaultAlgorithm, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := pki.NewKey(pki.DefaultAlgorithm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	csr, err := pki.NewCSR(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaf, err := ca.Issue(csr, pki.Identity{ClusterID: ca.ClusterID(), NodeID: nodeID, Role: pki.RoleVoter}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return leaf
+}
 
 // fakeNode is a leader or follower whose ApplyLocal returns a canned result.
 type fakeNode struct {
-	Node   // not used by the tested paths
-	leader bool
-	res    cluster.ApplyResult
-	err    error
-	called bool
+	Node    // not used by the tested paths
+	leader  bool
+	members []cluster.Member
+	res     cluster.ApplyResult
+	err     error
+	called  bool
 }
 
 func (f *fakeNode) IsLeader() bool               { return f.leader }
 func (f *fakeNode) Leader() (address, id string) { return "10.0.0.1:8443", "node-1" }
+func (f *fakeNode) Members() ([]cluster.Member, uint64, error) {
+	if f.members == nil {
+		return []cluster.Member{{ID: "voter-1", Address: "10.0.0.2:8443", Voter: true}}, 1, nil
+	}
+	return f.members, 1, nil
+}
 func (f *fakeNode) ApplyLocal(context.Context, *pb.Command) (cluster.ApplyResult, error) {
 	f.called = true
 	return f.res, f.err
@@ -68,11 +114,12 @@ func TestServiceApply(t *testing.T) {
 		{name: "fsm halted", req: &pb.ApplyRequest{Command: cmd}, leader: true, localErr: cluster.ErrFSMHalted, wantCode: codes.Internal, wantCalled: true},
 		{name: "other error", req: &pb.ApplyRequest{Command: cmd}, leader: true, localErr: errors.New("boom"), wantCode: codes.Unknown, wantCalled: true},
 	}
+	voterCtx := peerCtxWithCert(context.Background(), voterPeerLeaf(t, "voter-1"))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			node := &fakeNode{leader: tc.leader, res: tc.res, err: tc.localErr}
-			s := &Service{Node: node}
-			resp, err := s.Apply(context.Background(), tc.req)
+			s := &Service{Node: node, State: memberListState{}}
+			resp, err := s.Apply(voterCtx, tc.req)
 			if got := status.Code(err); got != tc.wantCode {
 				t.Fatalf("code = %v, want %v (err %v)", got, tc.wantCode, err)
 			}
@@ -90,6 +137,45 @@ func TestServiceApply(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("missing peer returns Unauthenticated", func(t *testing.T) {
+		node := &fakeNode{leader: true}
+		s := &Service{Node: node, State: memberListState{}}
+		if _, err := s.Apply(context.Background(), &pb.ApplyRequest{Command: cmd}); status.Code(err) != codes.Unauthenticated {
+			t.Fatalf("code = %v, want Unauthenticated", status.Code(err))
+		}
+		if node.called {
+			t.Fatal("ApplyLocal called without peer")
+		}
+	})
+
+	t.Run("revoked or non-member voter returns PermissionDenied", func(t *testing.T) {
+		node := &fakeNode{leader: true}
+		sRev := &Service{Node: node, State: memberListState{revoked: []store.RevokedNode{{NodeID: "voter-1"}}}}
+		if _, err := sRev.Apply(voterCtx, &pb.ApplyRequest{Command: cmd}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("revoked code = %v, want PermissionDenied", status.Code(err))
+		}
+		nonMemberCtx := peerCtxWithCert(context.Background(), voterPeerLeaf(t, "removed-voter"))
+		sMem := &Service{Node: node, State: memberListState{}}
+		if _, err := sMem.Apply(nonMemberCtx, &pb.ApplyRequest{Command: cmd}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("non-member code = %v, want PermissionDenied", status.Code(err))
+		}
+		if node.called {
+			t.Fatal("ApplyLocal called for revoked/non-member voter")
+		}
+	})
+
+	t.Run("forwarded RecordIssuedCertificate returns PermissionDenied", func(t *testing.T) {
+		node := &fakeNode{leader: true}
+		s := &Service{Node: node, State: memberListState{}}
+		recCmd := cluster.NewRecordIssuedCertificate("r-rec", "aa01", "voter-1", "fp", 99999)
+		if _, err := s.Apply(voterCtx, &pb.ApplyRequest{Command: recCmd}); status.Code(err) != codes.PermissionDenied {
+			t.Fatalf("code = %v, want PermissionDenied", status.Code(err))
+		}
+		if node.called {
+			t.Fatal("ApplyLocal called for forwarded RecordIssuedCertificate")
+		}
+	})
 }
 
 func TestForwarderForward(t *testing.T) {

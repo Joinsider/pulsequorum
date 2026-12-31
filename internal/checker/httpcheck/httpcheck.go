@@ -15,11 +15,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptrace"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/joinsider/pulsequorum/internal/checker"
+	"github.com/joinsider/pulsequorum/internal/placeholder"
 )
 
 // Type is the monitor type key.
@@ -38,6 +42,7 @@ type Checker struct {
 var _ checker.Checker = (*Checker)(nil)
 var _ checker.TargetLister = (*Checker)(nil)
 var _ checker.ClusterCapabilityRequirer = (*Checker)(nil)
+var _ checker.SecretOriginLister = (*Checker)(nil)
 
 func init() { checker.Default.Register(&Checker{}) }
 
@@ -57,55 +62,38 @@ func (*Checker) Validate(cfg json.RawMessage) error { return validate(cfg) }
 // keep-alive, so a failing connection setup is never hidden by a reused
 // connection (FA-CHK-11, PF-13).
 func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessage) checker.Result {
-	start := time.Now()
 	cfg, err := parse(raw)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
 	}
+	res := c.check(ctx, env, cfg)
+	res.Message = cfg.redact(res.Message)
+	return res
+}
+
+func (c *Checker) check(ctx context.Context, env *checker.Env, cfg *Config) checker.Result {
+	start := time.Now()
 	ranges, err := parseStatusRanges(cfg.ExpectedStatus)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+		return internalErrorResult(err)
 	}
-
-	// The client certificate is parsed per check and lives only in this call
-	// (ADR 0042, section 8).
-	certs := &clientCertSession{host: urlHost(cfg.URL)}
-	var certWarning string
-	if cc := cfg.ClientCertificate; cc != nil {
-		cert, err := loadClientCertificate(cc)
-		if err != nil {
-			return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
-		}
-		if certWarning, err = clientCertValidity(cert.Leaf, c.clock(env), *cfg.TLSExpiryWarningDays); err != nil {
-			return checker.Down(err, 0, nil)
-		}
-		certs.cert = cert
+	certs, certWarning, failRes := c.prepareClientCert(env, cfg)
+	if failRes != nil {
+		return *failRes
 	}
-
 	obs := &observer{start: start, now: func() time.Time { return c.clock(env) }}
 	transport := c.transport(env, cfg, obs, certs)
 	defer transport.CloseIdleConnections()
 
 	redirects := 0
 	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(_ *http.Request, via []*http.Request) error {
-			if !*cfg.FollowRedirects {
-				return http.ErrUseLastResponse
-			}
-			if len(via) > cfg.MaxRedirects {
-				return &checker.AssertionError{Msg: fmt.Sprintf("stopped after %d redirects", cfg.MaxRedirects)}
-			}
-			redirects = len(via)
-			return nil
-		},
+		Transport:     transport,
+		CheckRedirect: redirectGuard(cfg, &redirects),
 	}
-
 	req, err := c.request(httptrace.WithClientTrace(ctx, obs.trace()), env, cfg)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: err.Error(), ErrorClass: checker.ClassInternal}
+		return internalErrorResult(err)
 	}
-
 	resp, err := client.Do(req)
 	if err != nil {
 		details := obs.details(nil, redirects)
@@ -113,6 +101,13 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 		return checker.Down(certs.explain(err), ms(time.Since(start)), details)
 	}
 	defer func() { _ = resp.Body.Close() }()
+
+	budget := min(max(cfg.MaxBodyBytes, 1), maxMaxBodyBytes)
+	releaseBudget, err := acquireBodyBudget(ctx, budget)
+	if err != nil {
+		return checker.Down(err, ms(time.Since(start)), obs.details(nil, redirects))
+	}
+	defer releaseBudget()
 
 	body, truncated, err := readBody(resp.Body, cfg.MaxBodyBytes)
 	latency := ms(time.Since(start))
@@ -124,12 +119,85 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 	if err != nil {
 		return checker.Down(certs.explain(err), latency, details)
 	}
-
 	if err := evaluate(cfg, ranges, resp.StatusCode, body, latency); err != nil {
 		return checker.Down(err, latency, details)
 	}
+	res := checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: formatHTTPStatus(resp.StatusCode), Details: details}
+	c.applyExpiryWarnings(&res, env, cfg, obs, certWarning)
+	return res
+}
 
-	res := checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: resp.Status, Details: details}
+func internalErrorResult(err error) checker.Result {
+	return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
+}
+
+func (c *Checker) prepareClientCert(env *checker.Env, cfg *Config) (*clientCertSession, string, *checker.Result) {
+	// The client certificate is parsed per check and lives only in this call
+	// (ADR 0042, section 8).
+	certs := &clientCertSession{host: urlHost(cfg.URL)}
+	if cfg.ClientCertificate == nil {
+		return certs, "", nil
+	}
+	cert, err := loadClientCertificate(cfg.ClientCertificate)
+	if err != nil {
+		res := internalErrorResult(err)
+		return nil, "", &res
+	}
+	warning, err := clientCertValidity(cert.Leaf, c.clock(env), *cfg.TLSExpiryWarningDays)
+	if err != nil {
+		res := checker.Down(err, 0, nil)
+		return nil, "", &res
+	}
+	certs.cert = cert
+	return certs, warning, nil
+}
+
+func redirectGuard(cfg *Config, redirects *int) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if !*cfg.FollowRedirects {
+			return http.ErrUseLastResponse
+		}
+		if len(via) > cfg.MaxRedirects {
+			return &checker.AssertionError{Msg: fmt.Sprintf("stopped after %d redirects", cfg.MaxRedirects)}
+		}
+		if len(via) > 0 && isCrossOriginOrDowngrade(via, req.URL) {
+			if err := stripOrRefuseRedirect(req, cfg); err != nil {
+				return err
+			}
+		}
+		*redirects = len(via)
+		return nil
+	}
+}
+
+func isCrossOriginOrDowngrade(via []*http.Request, next *url.URL) bool {
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(next.Scheme, "https") {
+			return true
+		}
+	}
+	return !sameRedirectOrigin(via[0].URL, next)
+}
+
+func stripOrRefuseRedirect(req *http.Request, cfg *Config) error {
+	// 307 and 308 send the body again (ADR 0049).
+	if len(cfg.BodySecrets) > 0 {
+		return &checker.AssertionError{Msg: "refusing the redirect to another origin because the body contains secrets"}
+	}
+	req.Header.Del("Authorization")
+	req.Header.Del("Proxy-Authorization")
+	req.Header.Del("Cookie")
+	for name := range cfg.Headers {
+		if strings.EqualFold(name, "Host") {
+			req.Host = ""
+			continue
+		}
+		req.Header.Del(name)
+	}
+	return nil
+}
+
+func (c *Checker) applyExpiryWarnings(res *checker.Result, env *checker.Env, cfg *Config, obs *observer, certWarning string) {
 	if info := obs.tlsInfo(); info != nil && *cfg.TLSExpiryWarningDays > 0 {
 		left := info.notAfter.Sub(c.clock(env)).Hours() / 24
 		if left < float64(*cfg.TLSExpiryWarningDays) {
@@ -137,14 +205,14 @@ func (c *Checker) Check(ctx context.Context, env *checker.Env, raw json.RawMessa
 			res.Message = fmt.Sprintf("TLS certificate expires in %.0f days (%s)", left, info.notAfter.UTC().Format(time.DateOnly))
 		}
 	}
-	if certWarning != "" {
-		if res.Status == checker.StatusDegraded {
-			res.Message += "; " + certWarning
-		} else {
-			res.Status, res.Message = checker.StatusDegraded, certWarning
-		}
+	if certWarning == "" {
+		return
 	}
-	return res
+	if res.Status == checker.StatusDegraded {
+		res.Message += "; " + certWarning
+		return
+	}
+	res.Status, res.Message = checker.StatusDegraded, certWarning
 }
 
 // addDetails adds the non-secret facts of the configured client certificate
@@ -154,8 +222,8 @@ func (s *clientCertSession) addDetails(d map[string]any) {
 		return
 	}
 	leaf := s.cert.Leaf
-	d["clientCertSubject"] = leaf.Subject.String()
-	d["clientCertIssuer"] = leaf.Issuer.String()
+	d["clientCertSubject"] = checker.SanitizeString(leaf.Subject.String(), 512)
+	d["clientCertIssuer"] = checker.SanitizeString(leaf.Issuer.String(), 512)
 	d["clientCertNotAfter"] = leaf.NotAfter.UTC().Format(time.RFC3339)
 	d["clientCertSent"] = s.wasSent()
 }
@@ -262,7 +330,11 @@ func (c *Checker) handshake(ctx context.Context, raw net.Conn, host string, cfg 
 func (c *Checker) request(ctx context.Context, env *checker.Env, cfg *Config) (*http.Request, error) {
 	var body io.Reader
 	if cfg.Body != "" {
-		body = strings.NewReader(cfg.Body)
+		text, err := placeholder.Expand(cfg.Body, cfg.BodySecrets)
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		body = strings.NewReader(text)
 	}
 	req, err := http.NewRequestWithContext(ctx, cfg.Method, cfg.URL, body)
 	if err != nil {
@@ -330,6 +402,41 @@ func (c *Checker) verify(cs tls.ConnectionState, host string, now func() time.Ti
 	return info, err
 }
 
+const maxTotalBodyBytes = 64 << 20
+
+var (
+	bodyBudgetMu     sync.Mutex
+	bodyBudgetUsed   int
+	bodyBudgetNotify = make(chan struct{})
+)
+
+func acquireBodyBudget(ctx context.Context, n int) (func(), error) {
+	for {
+		bodyBudgetMu.Lock()
+		if bodyBudgetUsed+n <= maxTotalBodyBytes {
+			bodyBudgetUsed += n
+			bodyBudgetMu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					bodyBudgetMu.Lock()
+					bodyBudgetUsed -= n
+					close(bodyBudgetNotify)
+					bodyBudgetNotify = make(chan struct{})
+					bodyBudgetMu.Unlock()
+				})
+			}, nil
+		}
+		ch := bodyBudgetNotify
+		bodyBudgetMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ch:
+		}
+	}
+}
+
 func readBody(r io.Reader, limit int) ([]byte, bool, error) {
 	body, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
@@ -364,7 +471,7 @@ func evaluate(cfg *Config, ranges []statusRange, code int, body []byte, latencyM
 			return &checker.AssertionError{Msg: fmt.Sprintf("JSON path %s: %v", j.Path, err)}
 		}
 		if got != j.Expected {
-			return &checker.AssertionError{Msg: fmt.Sprintf("JSON path %s is %q, expected %q", j.Path, truncate(got, 100), j.Expected)}
+			return &checker.AssertionError{Msg: fmt.Sprintf("JSON path %s is %q, expected %q", j.Path, truncate(cfg.redact(got), 100), j.Expected)}
 		}
 	}
 	if cfg.MaxResponseMs > 0 && latencyMs > cfg.MaxResponseMs {
@@ -373,11 +480,56 @@ func evaluate(cfg *Config, ranges []statusRange, code int, body []byte, latencyM
 	return nil
 }
 
+func formatHTTPStatus(code int) string {
+	if text := http.StatusText(code); text != "" {
+		return strconv.Itoa(code) + " " + text
+	}
+	return strconv.Itoa(code)
+}
+
 func truncate(s string, n int) string {
+	s = strings.ToValidUTF8(s, "\uFFFD")
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	cut := 0
+	for i, r := range s {
+		next := i + utf8.RuneLen(r)
+		if next > n {
+			break
+		}
+		cut = next
+	}
+	return s[:cut] + "…"
+}
+
+func effectivePort(u *url.URL) string {
+	if p := u.Port(); p != "" {
+		return p
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http":
+		return "80"
+	case "https":
+		return "443"
+	}
+	return ""
+}
+
+func sameRedirectOrigin(orig, next *url.URL) bool {
+	if orig == nil || next == nil || !strings.EqualFold(orig.Hostname(), next.Hostname()) {
+		return false
+	}
+	origScheme := strings.ToLower(orig.Scheme)
+	nextScheme := strings.ToLower(next.Scheme)
+	if origScheme == "https" && nextScheme != "https" {
+		return false
+	}
+	origPort, nextPort := effectivePort(orig), effectivePort(next)
+	if origScheme == "http" && nextScheme == "https" && origPort == "80" && nextPort == "443" {
+		return true
+	}
+	return origPort == nextPort
 }
 
 func ms(d time.Duration) int { return int(d.Milliseconds()) }
@@ -467,12 +619,12 @@ func (o *observer) details(resp *http.Response, redirects int) map[string]any {
 	}
 	if o.tls != nil {
 		d["tlsExpiresAt"] = o.tls.notAfter.UTC().Format(time.RFC3339)
-		d["tlsSubject"] = o.tls.subject
-		d["tlsIssuer"] = o.tls.issuer
+		d["tlsSubject"] = checker.SanitizeString(o.tls.subject, 512)
+		d["tlsIssuer"] = checker.SanitizeString(o.tls.issuer, 512)
 		d["tlsVersion"] = tls.VersionName(o.tls.version)
 	}
 	if o.tlsErr != nil {
-		d["tlsError"] = o.tlsErr.Error()
+		d["tlsError"] = checker.SanitizeString(o.tlsErr.Error(), 512)
 	}
 	return d
 }

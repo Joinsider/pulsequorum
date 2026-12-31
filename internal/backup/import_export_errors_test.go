@@ -534,3 +534,35 @@ var (
 	_ StateSource   = (*expFakeSource)(nil)
 	_ MetricsSource = (*expFakeMetrics)(nil)
 )
+
+func TestImportRejectsDuplicateAndExcessSecretKeys(t *testing.T) {
+	t.Parallel()
+	k1 := `{"t":"secret_key","v":1,"d":{"key_id":"k1","dek":"` + impDEK + `","created_ms":1,"retired_ms":0}}`
+	data, o := impSealRaw(t, craft(t, impHeader, k1, k1))
+	if _, err := Verify(t.Context(), bytes.NewReader(data), o); err == nil || !strings.Contains(err.Error(), "duplicate secret_key") {
+		t.Fatalf("duplicate key err = %v, want duplicate secret_key", err)
+	}
+
+	lines := make([]string, maxBackupSecretKeys+1)
+	for i := range lines {
+		lines[i] = fmt.Sprintf(`{"t":"secret_key","v":1,"d":{"key_id":"k-%d","dek":"%s","created_ms":1,"retired_ms":0}}`, i, impDEK)
+	}
+	data, o = impSealRaw(t, craft(t, impHeader, lines...))
+	if _, err := Verify(t.Context(), bytes.NewReader(data), o); !errors.Is(err, ErrTooManySecretKeys) {
+		t.Fatalf("excess keys err = %v, want ErrTooManySecretKeys", err)
+	}
+}
+
+func TestVerifyCountsPublishedStatusPages(t *testing.T) {
+	t.Parallel()
+	sp1 := `{"t":"status_page","v":1,"d":{"tenant_id":"t-a","id":"sp-1","slug":"s1","published":true,"document_json":"{}","revision":1,"created_ms":1,"updated_ms":1}}`
+	sp2 := `{"t":"status_page","v":1,"d":{"tenant_id":"t-a","id":"sp-2","slug":"s2","published":false,"document_json":"{}","revision":1,"created_ms":1,"updated_ms":1}}`
+	data, o := impSealRaw(t, craft(t, impHeader, sp1, sp2))
+	sum, err := Verify(t.Context(), bytes.NewReader(data), o)
+	if err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+	if sum.PublishedStatusPages != 1 {
+		t.Errorf("PublishedStatusPages = %d, want 1", sum.PublishedStatusPages)
+	}
+}

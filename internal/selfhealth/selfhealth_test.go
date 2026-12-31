@@ -244,6 +244,27 @@ func TestDecisions(t *testing.T) {
 			rounds: 2,
 			want:   map[string]string{"n2": reasonReference},
 		},
+		{
+			name:   "multi-tenant deviation from one attacker tenant does not exclude voter",
+			nodes:  []string{"n1", "n2", "n3"},
+			dev:    map[string]aggregator.DeviationStats{"n2": {Slots: 16, Down: 10, MultiTenant: true, OtherSlots: 6, OtherDown: 0}},
+			rounds: 3,
+			want:   map[string]string{},
+		},
+		{
+			name:   "multi-tenant deviation confirmed by remaining tenants excludes voter",
+			nodes:  []string{"n1", "n2", "n3"},
+			dev:    map[string]aggregator.DeviationStats{"n2": {Slots: 16, Down: 13, MultiTenant: true, OtherSlots: 6, OtherDown: 3}},
+			rounds: 2,
+			want:   map[string]string{"n2": reasonDeviation},
+		},
+		{
+			name:   "multi-tenant deviation with fewer than 5 other-tenant slots does not exclude voter",
+			nodes:  []string{"n1", "n2", "n3"},
+			dev:    map[string]aggregator.DeviationStats{"n2": {Slots: 14, Down: 14, MultiTenant: true, OtherSlots: 4, OtherDown: 4}},
+			rounds: 3,
+			want:   map[string]string{},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

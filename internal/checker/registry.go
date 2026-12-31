@@ -216,3 +216,30 @@ func (r *Registry) ClusterCapabilities(typ string, cfg json.RawMessage) []string
 	}
 	return nil
 }
+
+// NeedsPublicResolver reports whether cfg of type typ depends on
+// DNS_PUBLIC_RESOLVER while SSRF protection is on (PublicResolverUser).
+func (r *Registry) NeedsPublicResolver(typ string, cfg json.RawMessage) bool {
+	c, err := r.Lookup(typ)
+	if err != nil {
+		return false
+	}
+	u, ok := c.(PublicResolverUser)
+	return ok && u.NeedsPublicResolver(cfg)
+}
+
+// SecretOrigin returns the normalized destination origin to which writeOnly
+// secrets of cfg are bound, if the checker for monType implements
+// SecretOriginLister.
+func (r *Registry) SecretOrigin(monType string, cfg json.RawMessage) (origin string, hasOrigin bool, err error) {
+	c, err := r.Lookup(monType)
+	if err != nil {
+		return "", false, nil
+	}
+	lister, ok := c.(SecretOriginLister)
+	if !ok {
+		return "", false, nil
+	}
+	origin, err = lister.SecretOrigin(cfg)
+	return origin, true, err
+}

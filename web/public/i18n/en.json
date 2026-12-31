@@ -71,5 +71,19 @@
     "back": "Back",
     "create": "Create",
     "close": "Close"
+  },
+  "secretPlaceholders": {
+    "help": {
+      "http": "Write {{ placeholder }} where a secret belongs. Secrets are stored encrypted, never shown again and inserted unchanged.",
+      "webhook": "Write {{ placeholder }} where a secret belongs. Secrets are stored encrypted, never shown again and inserted JSON-encoded."
+    },
+    "stored": "Stored – hidden",
+    "replace": "Replace",
+    "plain": "No secret is entered, so the text is sent unchanged.",
+    "errors": {
+      "tooMany": "Use at most {{ max }} different secret names.",
+      "missing": "Enter a secret for: {{ names }}.",
+      "tooLong": "A secret can be at most {{ max }} bytes long: {{ names }}."
+    }
   }
 }

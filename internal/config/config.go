@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"slices"
@@ -18,7 +19,9 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/joinsider/pulsequorum/internal/checker"
 	"github.com/joinsider/pulsequorum/internal/probepolicy"
+	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/selfcheck"
 	"github.com/joinsider/pulsequorum/internal/tenant"
 )
@@ -31,6 +34,16 @@ type Role string
 const (
 	RoleVoter Role = "voter"
 	RoleProbe Role = "probe"
+)
+
+// ProbeMode declares locally whether a probe joins as a private (tenant-bound)
+// or public probe (ADR 0049, F-52a37f03c5).
+type ProbeMode string
+
+// Supported probe modes (PROBE_MODE).
+const (
+	ProbeModePrivate ProbeMode = "private"
+	ProbeModePublic  ProbeMode = "public"
 )
 
 // AuthMode selects how users authenticate.
@@ -166,6 +179,15 @@ type Config struct {
 	ProbeAllowTypes []string
 	// ProbeResultDetail is full or minimal (PROBE_RESULT_DETAIL, ADR 0044).
 	ProbeResultDetail string
+	// ProbeMode declares locally whether this probe must be private or public
+	// (PROBE_MODE, ADR 0049). Defaults to ProbeModePrivate.
+	ProbeMode ProbeMode
+	// ProbeAllowVotersSeeds restricts learned voter connections strictly to
+	// CLUSTER_SEEDS when PROBE_ALLOW_VOTERS=seeds (ADR 0049).
+	ProbeAllowVotersSeeds bool
+	// ProbeAllowVoters restricts learned voter targets when PROBE_ALLOW_VOTERS
+	// is set to CIDR/IP entries or "any" (ADR 0049).
+	ProbeAllowVoters *probepolicy.Targets
 	// RaftTimeout is the Raft heartbeat and election timeout (ADR 0012 A6).
 	RaftTimeout time.Duration
 	PublicURL   string
@@ -173,15 +195,27 @@ type Config struct {
 	// allowed to call the API from a browser (FA-API-05). The origin of
 	// PublicURL is always included.
 	CORSOrigins []string
+	// TrustedProxies lists reverse proxy IP addresses or CIDRs whose
+	// X-Forwarded-For header is used to determine the client IP for rate
+	// limits and login throttling. Empty trusts no proxy headers.
+	TrustedProxies []netip.Prefix
 	// MasterKey (base64) or MasterKeyFile provide the KEK (ADR 0011). Never log them.
 	MasterKey     string
 	MasterKeyFile string
+	// MasterKeyPrevious or MasterKeyPreviousFile provide the master key that is
+	// being replaced (ADR 0049). Never log them.
+	MasterKeyPrevious     string
+	MasterKeyPreviousFile string
 	// ICMPMode is auto, privileged, unprivileged or off (FA-CHK-31).
 	ICMPMode string
 	// SSRFProtection is auto, on or off (FA-SEC-SSRF); auto enables it in
 	// multi-tenant (Zitadel) mode.
 	SSRFProtection string
-	AuthMode       AuthMode
+	// DNSPublicResolvers answer DNS checks for records other than A and AAAA
+	// while SSRF protection is on (DNS_PUBLIC_RESOLVER, ADR 0049). Defaults to
+	// checker.DefaultPublicDNSResolver; set DNS_PUBLIC_RESOLVER=off to disable.
+	DNSPublicResolvers []checker.DNSResolver
+	AuthMode           AuthMode
 	// AuthModeAlias is set when AUTH_MODE=zitadel was given. The mode is then
 	// AuthOIDC with the zitadel profile; main logs a notice (ADR 0027).
 	AuthModeAlias bool
@@ -193,6 +227,9 @@ type Config struct {
 	RetentionRaw    time.Duration
 	RetentionHourly time.Duration
 	RetentionDaily  time.Duration
+	// RetentionIncidents is how long resolved incidents are kept (RETENTION_INCIDENTS_DAYS,
+	// ADR 0049); 0 keeps them until the per-monitor cap trims older ones.
+	RetentionIncidents time.Duration
 	// AuditRetention is how long audit log entries are kept, in command time
 	// (AUDIT_RETENTION, FA-DAT-01, ADR 0031). At least 24 hours.
 	AuditRetention time.Duration
@@ -327,6 +364,38 @@ func loadURLsAndCORS(get func(string, string) string, cfg *Config) []error {
 		errs = append(errs, err)
 	}
 	errs = append(errs, loadCORSOrigins(get("CORS_ORIGINS", ""), cfg)...)
+	errs = append(errs, loadTrustedProxies(get("TRUSTED_PROXIES", ""), cfg)...)
+	return errs
+}
+
+func loadTrustedProxies(rawList string, cfg *Config) []error {
+	var errs []error
+	for _, raw := range strings.Split(rawList, ",") {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if strings.Contains(raw, "%") {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: IPv6 zone is not allowed in %q", raw))
+			continue
+		}
+		if strings.Contains(raw, "/") {
+			p, err := netip.ParsePrefix(raw)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: invalid CIDR %q", raw))
+				continue
+			}
+			cfg.TrustedProxies = append(cfg.TrustedProxies, p.Masked())
+			continue
+		}
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("TRUSTED_PROXIES: invalid IP address %q", raw))
+			continue
+		}
+		ip = ip.Unmap()
+		cfg.TrustedProxies = append(cfg.TrustedProxies, netip.PrefixFrom(ip, ip.BitLen()))
+	}
 	return errs
 }
 
@@ -380,6 +449,11 @@ func loadSecurity(get func(string, string) string, getenv func(string) string, c
 	if cfg.MasterKey != "" && cfg.MasterKeyFile != "" {
 		errs = append(errs, errors.New("MASTER_KEY and MASTER_KEY_FILE: set only one"))
 	}
+	cfg.MasterKeyPrevious = getenv("MASTER_KEY_PREVIOUS")
+	cfg.MasterKeyPreviousFile = get("MASTER_KEY_PREVIOUS_FILE", "")
+	if cfg.MasterKeyPrevious != "" && cfg.MasterKeyPreviousFile != "" {
+		errs = append(errs, errors.New("MASTER_KEY_PREVIOUS and MASTER_KEY_PREVIOUS_FILE: set only one"))
+	}
 
 	cfg.ICMPMode = get("ICMP_MODE", "auto")
 	switch cfg.ICMPMode {
@@ -394,6 +468,11 @@ func loadSecurity(get func(string, string) string, getenv func(string) string, c
 	default:
 		errs = append(errs, fmt.Errorf("SSRF_PROTECTION: must be auto, on or off, got %q", cfg.SSRFProtection))
 	}
+	resolvers, err := checker.ParsePublicDNSResolvers(get("DNS_PUBLIC_RESOLVER", checker.DefaultPublicDNSResolver))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("DNS_PUBLIC_RESOLVER: %w", err))
+	}
+	cfg.DNSPublicResolvers = resolvers
 	return errs
 }
 
@@ -463,6 +542,9 @@ func loadRetentionAndAlerts(get func(string, string) string, cfg *Config) []erro
 		errs = append(errs, err)
 	}
 	if cfg.RetentionDaily, err = parseDays(get, "RETENTION_DAILY_DAYS", "0", 0); err != nil {
+		errs = append(errs, err)
+	}
+	if cfg.RetentionIncidents, err = parseDays(get, "RETENTION_INCIDENTS_DAYS", "0", 0); err != nil {
 		errs = append(errs, err)
 	}
 
@@ -641,6 +723,25 @@ func loadProbe(get func(string, string) string, getenv func(string) string, cfg 
 	case probepolicy.DetailFull, probepolicy.DetailMinimal:
 	default:
 		errs = append(errs, fmt.Errorf("PROBE_RESULT_DETAIL: must be full or minimal, got %q", cfg.ProbeResultDetail))
+	}
+
+	cfg.ProbeMode = ProbeMode(get("PROBE_MODE", string(ProbeModePrivate)))
+	switch cfg.ProbeMode {
+	case ProbeModePrivate, ProbeModePublic:
+	default:
+		errs = append(errs, fmt.Errorf("PROBE_MODE: must be %q or %q, got %q", ProbeModePrivate, ProbeModePublic, cfg.ProbeMode))
+	}
+
+	votersRaw := get("PROBE_ALLOW_VOTERS", "")
+	if votersRaw == "seeds" {
+		cfg.ProbeAllowVotersSeeds = true
+	} else if votersRaw != "" {
+		vt, err := probepolicy.ParseTargets(votersRaw)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("PROBE_ALLOW_VOTERS: %w", err))
+		} else {
+			cfg.ProbeAllowVoters = vt
+		}
 	}
 
 	return errs
@@ -1128,4 +1229,12 @@ func parseRoleMap(raw string) (map[string]string, error) {
 		m[idp] = role
 	}
 	return m, nil
+}
+
+// MasterKeys returns the configured master keys for secrets.LoadKEKs.
+func (c Config) MasterKeys() secrets.MasterKeys {
+	return secrets.MasterKeys{
+		Key: c.MasterKey, KeyFile: c.MasterKeyFile,
+		Previous: c.MasterKeyPrevious, PreviousFile: c.MasterKeyPreviousFile,
+	}
 }

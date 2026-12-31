@@ -5,12 +5,15 @@ import { describe, expect, it } from 'vitest';
 import {
   buildCron,
   describeCron,
+  formatInstant,
+  formatInterval,
   formatLocalInput,
   isValidCron,
   isValidTimeZone,
   parseLocalInput,
   parseSimpleCron,
   parseTimeOfDay,
+  safeTimeZone,
   utcToLocalInput,
   zonedWallToUtcMs,
 } from './schedule';
@@ -238,5 +241,17 @@ describe('describeCron', () => {
   it('returns null for patterns it does not know, so the raw expression is shown', () => {
     expect(describeCron('*/5 * * * *', translate, weekday)).toBeNull();
     expect(describeCron('garbage', translate, weekday)).toBeNull();
+  });
+});
+
+describe('safeTimeZone', () => {
+  it('falls back to UTC for unknown zones like Local without throwing', () => {
+    expect(safeTimeZone('Local')).toBe('UTC');
+    expect(safeTimeZone('UTC')).toBe('UTC');
+    expect(safeTimeZone(undefined)).toBeUndefined();
+    const ts = Date.UTC(2026, 5, 1, 12, 0);
+    expect(() => formatInstant(ts, 'en-US', 'Local')).not.toThrow();
+    expect(() => formatInterval(ts, ts + 3_600_000, 'en-US', 'Local')).not.toThrow();
+    expect(() => utcToLocalInput(ts, 'Local')).not.toThrow();
   });
 });

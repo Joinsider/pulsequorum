@@ -65,6 +65,13 @@ func TestTCP(t *testing.T) {
 	guarded := &checker.Env{Dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}}
 	if res := run(t, &Checker{}, guarded, map[string]any{"host": host, "port": port}); res.ErrorClass != checker.ClassSSRFBlocked {
 		t.Errorf("blocked target = %s/%s", res.Status, res.ErrorClass)
+	} else {
+		if _, leaked := res.Details["resolvedIp"]; leaked {
+			t.Errorf("blocked TCP result leaked resolvedIp: %v", res.Details)
+		}
+		if res.Message != "dial: blocked by SSRF protection (loopback)" {
+			t.Errorf("blocked TCP message = %q, want redacted loopback message", res.Message)
+		}
 	}
 }
 

@@ -23,6 +23,9 @@ import (
 // DefaultMaxConcurrent is the default limit of simultaneous checks (FA-SCH-07).
 const DefaultMaxConcurrent = 256
 
+// MaxCheckTimeoutSeconds caps the runtime duration of any single check.
+const MaxCheckTimeoutSeconds = 48
+
 // Outcome is one finished check.
 type Outcome struct {
 	Monitor store.Monitor
@@ -64,6 +67,9 @@ type Options struct {
 	Sink          Sink
 	Logger        *slog.Logger
 	MaxConcurrent int
+	// MaxPerTenant caps simultaneous checks for one tenant when multiple
+	// tenants are active. Zero selects a dynamic fair share of MaxConcurrent.
+	MaxPerTenant int
 	// Observer receives check start and finish events; nil disables them.
 	Observer CheckObserver
 	// Unit is the length of one interval second; tests shrink it.
@@ -88,7 +94,12 @@ type Stats struct {
 // Scheduler runs one timer loop per monitor.
 type Scheduler struct {
 	opts Options
-	sem  chan struct{}
+
+	slotMu       sync.Mutex
+	inFlight     int
+	tenantActive map[string]int
+	tenants      int
+	slotNotify   chan struct{}
 
 	mu      sync.Mutex
 	entries map[string]*entry
@@ -119,7 +130,12 @@ func New(opts Options) *Scheduler {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
-	return &Scheduler{opts: opts, sem: make(chan struct{}, opts.MaxConcurrent), entries: map[string]*entry{}}
+	return &Scheduler{
+		opts:         opts,
+		tenantActive: map[string]int{},
+		slotNotify:   make(chan struct{}),
+		entries:      map[string]*entry{},
+	}
 }
 
 // Run starts the scheduler and blocks until ctx ends. It then stops all
@@ -151,7 +167,9 @@ func (s *Scheduler) Sync(monitors []store.Monitor) {
 
 	wanted := activeMonitors(monitors)
 	s.stopObsoleteLocked(wanted)
+	distinct := make(map[string]struct{}, len(wanted))
 	for id, m := range wanted {
+		distinct[m.TenantID] = struct{}{}
 		if _, ok := s.entries[id]; ok {
 			continue
 		}
@@ -161,6 +179,52 @@ func (s *Scheduler) Sync(monitors []store.Monitor) {
 			s.start(e)
 		}
 	}
+	s.slotMu.Lock()
+	s.tenants = len(distinct)
+	close(s.slotNotify)
+	s.slotNotify = make(chan struct{})
+	s.slotMu.Unlock()
+}
+
+func (s *Scheduler) tenantCapLocked() int {
+	if s.opts.MaxPerTenant > 0 {
+		return min(s.opts.MaxPerTenant, s.opts.MaxConcurrent)
+	}
+	if s.tenants <= 1 {
+		return s.opts.MaxConcurrent
+	}
+	return max(1, s.opts.MaxConcurrent/min(s.tenants, 4))
+}
+
+func (s *Scheduler) acquireSlot(ctx context.Context, tenantID string) bool {
+	for {
+		s.slotMu.Lock()
+		if s.inFlight < s.opts.MaxConcurrent && s.tenantActive[tenantID] < s.tenantCapLocked() {
+			s.inFlight++
+			s.tenantActive[tenantID]++
+			s.slotMu.Unlock()
+			return true
+		}
+		ch := s.slotNotify
+		s.slotMu.Unlock()
+		select {
+		case <-ctx.Done():
+			return false
+		case <-ch:
+		}
+	}
+}
+
+func (s *Scheduler) releaseSlot(tenantID string) {
+	s.slotMu.Lock()
+	s.inFlight--
+	s.tenantActive[tenantID]--
+	if s.tenantActive[tenantID] <= 0 {
+		delete(s.tenantActive, tenantID)
+	}
+	close(s.slotNotify)
+	s.slotNotify = make(chan struct{})
+	s.slotMu.Unlock()
 }
 
 func activeMonitors(monitors []store.Monitor) map[string]store.Monitor {
@@ -246,22 +310,21 @@ func (s *Scheduler) run(ctx context.Context, e *entry, scheduled time.Time) {
 	defer s.wg.Done()
 	defer e.busy.Store(false)
 
-	select {
-	case s.sem <- struct{}{}:
-	case <-ctx.Done():
+	m := e.monitor
+	if !s.acquireSlot(ctx, m.TenantID) {
 		return
 	}
-	defer func() { <-s.sem }()
+	defer s.releaseSlot(m.TenantID)
 
 	s.started.Add(1)
 	s.running.Add(1)
 	defer s.running.Add(-1)
 
-	m := e.monitor
 	timeout := time.Duration(m.TimeoutSeconds) * s.opts.Unit
 	if timeout <= 0 {
 		timeout = time.Duration(m.IntervalSeconds) * s.opts.Unit * 8 / 10
 	}
+	timeout = min(timeout, time.Duration(MaxCheckTimeoutSeconds)*s.opts.Unit)
 	checkCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 

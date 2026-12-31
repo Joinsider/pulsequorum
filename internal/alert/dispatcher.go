@@ -9,7 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"math/rand/v2"
+	"runtime/debug"
+	"slices"
+	"sort"
 	"sync"
 	"time"
 
@@ -25,13 +29,27 @@ const (
 	defaultReminderInterval = 30 * time.Second
 	defaultConcurrency      = 4
 	defaultBatchSize        = 50
+	maxDueAlertsLimit       = 5000
+	maxRemindersPerTenant   = 50
+	maxRemindersPerRound    = 200
 	retryBase               = 30 * time.Second
 	retryMax                = time.Hour
 	ackTimeout              = 5 * time.Second
-	// maxSkipExtra bounds how many extra outbox entries a round reads to make
-	// room for the entries of suspended tenants (see DeliverDue).
-	maxSkipExtra = 10_000
 )
+
+// sendWithRecover runs a notification send and turns any panic (for example
+// from a third-party sender library) into a permanent delivery error.
+func sendWithRecover(log *slog.Logger, fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			if log != nil {
+				log.Error("alert delivery panicked", "panic", r, "stack", string(debug.Stack()))
+			}
+			err = &DeliveryError{Permanent: true, Msg: "alert delivery panicked"}
+		}
+	}()
+	return fn()
+}
 
 // Rate limit per channel (ADR 0023, FA-ALR-04): a token bucket that holds
 // rateBurst messages and refills ratePerSecond. Every message takes one token,
@@ -108,9 +126,18 @@ type Dispatcher struct {
 	mu        sync.Mutex
 	reminders map[string]reminderProposal
 
-	// chMu guards channels, the in-memory rate and bundle state per channel.
-	chMu     sync.Mutex
-	channels map[channelKey]*channelState
+	// dispatchMu serializes dispatchDue snapshot-to-start so a concurrent tick
+	// cannot start a channel worker from a stale DueAlertsFair snapshot taken
+	// before an earlier worker finished and cleared busy.
+	dispatchMu sync.Mutex
+
+	// chMu guards channels, busy, tenantActive, and the in-memory rate and bundle state per channel.
+	chMu         sync.Mutex
+	channels     map[channelKey]*channelState
+	busy         map[channelKey]bool
+	tenantActive map[string]int
+	sem          chan struct{}
+	workersWg    sync.WaitGroup
 
 	// skipped is the number of due entries the last round left out because
 	// their tenant is suspended. Only DeliverDue reads and writes it.
@@ -140,6 +167,14 @@ type channelState struct {
 	// windowEnd ends the bundling window that opened with the last send. A
 	// flush of DOWN alerts inside the window does not move it (ADR 0026).
 	windowEnd time.Time
+}
+
+// tokensAt returns the available tokens at now without modifying s.
+func (s *channelState) tokensAt(now time.Time) float64 {
+	if now.After(s.last) {
+		return min(rateBurst, s.tokens+now.Sub(s.last).Seconds()*ratePerSecond)
+	}
+	return s.tokens
 }
 
 // take spends one token if one is available after refilling up to now.
@@ -206,71 +241,106 @@ func NewDispatcher(opts DispatcherOptions) *Dispatcher {
 	}
 	bundler, _ := opts.Sender.(BundleDeliverer)
 	return &Dispatcher{
-		opts:      opts,
-		bundler:   bundler,
-		reminders: make(map[string]reminderProposal),
-		channels:  make(map[channelKey]*channelState),
+		opts:         opts,
+		bundler:      bundler,
+		reminders:    make(map[string]reminderProposal),
+		channels:     make(map[channelKey]*channelState),
+		busy:         make(map[channelKey]bool),
+		tenantActive: make(map[string]int),
+		sem:          make(chan struct{}, opts.Concurrency),
 	}
 }
 
-// Run calls DeliverDue and EnqueueReminders on their intervals while this node
-// is the leader, until ctx ends.
+// Run calls dispatchDue and EnqueueReminders on their intervals while this node
+// is the leader, until ctx ends. Reminders run in a separate goroutine so they
+// never stall alert deliveries, and dispatchDue does not wait for slow channels.
 func (d *Dispatcher) Run(ctx context.Context) {
+	var remWg sync.WaitGroup
+	remWg.Add(1)
+	go func() {
+		defer remWg.Done()
+		remind := time.NewTicker(d.opts.ReminderInterval)
+		defer remind.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-remind.C:
+				if !d.opts.IsLeader() {
+					continue
+				}
+				if err := d.EnqueueReminders(ctx); err != nil && ctx.Err() == nil {
+					d.opts.Logger.Warn("enqueue alert reminders", "error", err)
+				}
+			}
+		}
+	}()
+
 	deliver := time.NewTicker(d.opts.Interval)
 	defer deliver.Stop()
-	remind := time.NewTicker(d.opts.ReminderInterval)
-	defer remind.Stop()
 	for {
 		select {
 		case <-ctx.Done():
+			remWg.Wait()
+			d.workersWg.Wait()
 			return
 		case <-deliver.C:
-			if err := d.DeliverDue(ctx); err != nil && ctx.Err() == nil {
+			if _, err := d.dispatchDue(ctx); err != nil && ctx.Err() == nil {
 				d.opts.Logger.Warn("deliver due alerts", "error", err)
-			}
-		case <-remind.C:
-			if !d.opts.IsLeader() {
-				continue
-			}
-			if err := d.EnqueueReminders(ctx); err != nil && ctx.Err() == nil {
-				d.opts.Logger.Warn("enqueue alert reminders", "error", err)
 			}
 		}
 	}
 }
 
 // DeliverDue sends the outbox entries that are due and records each attempt.
-// It returns after all of them are finished. Entries that the rate limit or a
-// bundling window holds back stay due for a later round.
-//
-// Entries of suspended tenants are not sent (ADR 0029). They stay pending, so
-// the outbox keeps them, and they are read again in the next round. Because
-// they take up slots of the batch, the next round reads as many more entries
-// as this round skipped; otherwise a suspended tenant with many pending entries
-// would starve the other tenants.
+// It waits until the workers started in this round finish.
 func (d *Dispatcher) DeliverDue(ctx context.Context) error {
+	wg, err := d.dispatchDue(ctx)
+	if wg != nil {
+		wg.Wait()
+	}
+	return err
+}
+
+// dispatchDue plans fair, per-channel outbox work and starts non-blocking
+// channel workers, returning a WaitGroup for the workers launched in this round.
+func (d *Dispatcher) dispatchDue(ctx context.Context) (*sync.WaitGroup, error) {
+	d.dispatchMu.Lock()
+	defer d.dispatchMu.Unlock()
 	if !d.isLeader() {
-		return nil
+		return nil, nil
 	}
 	now := d.opts.Now()
-	limit := d.opts.BatchSize + min(d.skipped, maxSkipExtra)
-	due, err := d.opts.State.DueAlerts(ctx, now.UnixMilli(), limit)
+	perChannel := int(rateBurst)
+	d.chMu.Lock()
+	busyAtStart := maps.Clone(d.busy)
+	heldBack := len(busyAtStart)
+	for k, st := range d.channels {
+		if busyAtStart[k] {
+			continue
+		}
+		if now.Before(st.blockedUntil) || now.Before(st.windowEnd) || st.tokensAt(now) < 1 {
+			heldBack++
+		}
+	}
+	d.chMu.Unlock()
+	limit := min(d.opts.BatchSize+heldBack*perChannel, maxDueAlertsLimit)
+	due, err := d.opts.State.DueAlertsFair(ctx, now.UnixMilli(), perChannel, limit)
 	if err != nil {
-		return fmt.Errorf("load due alerts: %w", err)
+		return nil, fmt.Errorf("load due alerts: %w", err)
 	}
 	var suspended map[string]bool
 	if len(due) > 0 {
 		if suspended, err = suspendedTenants(ctx, d.opts.State); err != nil {
-			return fmt.Errorf("load tenants: %w", err)
+			return nil, fmt.Errorf("load tenants: %w", err)
 		}
 	}
-	jobs, skipped := d.plan(ctx, now, due, suspended)
+	jobs, skipped := d.plan(ctx, now, due, suspended, busyAtStart)
 	d.skipped = skipped
 	if skipped > 0 {
 		d.opts.Logger.Debug("alerts of suspended tenants not sent", "count", skipped)
 	}
-	d.run(ctx, jobs)
-	return nil
+	return d.startJobs(ctx, jobs), nil
 }
 
 // suspendedTenants returns the IDs of the suspended tenants. The system tenant
@@ -305,7 +375,7 @@ func (d *Dispatcher) isLeader() bool {
 
 // plan decides which due entries go out in this round, per channel. It also
 // returns how many entries it left out because their tenant is suspended.
-func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertDelivery, suspended map[string]bool) ([]job, int) {
+func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertDelivery, suspended map[string]bool, busyAtStart map[channelKey]bool) ([]job, int) {
 	var keys []channelKey
 	groups := make(map[channelKey][]store.AlertDelivery)
 	skipped := 0
@@ -322,6 +392,9 @@ func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertD
 	}
 	var jobs []job
 	for _, k := range keys {
+		if busyAtStart[k] {
+			continue
+		}
 		ch, err := d.opts.State.GetChannel(ctx, k.tenant, k.channel)
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -337,7 +410,9 @@ func (d *Dispatcher) plan(ctx context.Context, now time.Time, due []store.AlertD
 			continue
 		}
 		d.chMu.Lock()
-		jobs = append(jobs, d.planChannel(now, k, ch, groups[k])...)
+		if !d.busy[k] {
+			jobs = append(jobs, d.planChannel(now, k, ch, groups[k])...)
+		}
 		d.chMu.Unlock()
 	}
 	return jobs, skipped
@@ -399,43 +474,97 @@ func (d *Dispatcher) planBundledChannel(now time.Time, k channelKey, ch store.No
 	return []job{{key: k, ch: ch, entries: due}}
 }
 
-// run sends the planned messages. The messages of one channel go one after
-// the other, so a Retry-After block stops the rest of that channel. Channels
-// run in parallel, up to Concurrency.
-func (d *Dispatcher) run(ctx context.Context, jobs []job) {
+// startJobs launches one worker per idle channel without blocking on slow
+// channels, so one tenant's slow webhook cannot stall other tenants.
+func (d *Dispatcher) startJobs(ctx context.Context, jobs []job) *sync.WaitGroup {
+	order, byChannel, tenantCount := groupJobsByChannel(jobs)
+	tenantCap := dispatcherTenantCap(d.opts.Concurrency, tenantCount)
+	var roundWg sync.WaitGroup
+	for _, k := range order {
+		if ctx.Err() != nil || !d.opts.IsLeader() {
+			break
+		}
+		if !d.claimChannel(k, tenantCap) {
+			continue
+		}
+		d.spawnChannelWorker(ctx, &roundWg, k, byChannel[k])
+	}
+	return &roundWg
+}
+
+func groupJobsByChannel(jobs []job) ([]channelKey, map[channelKey][]job, int) {
 	var order []channelKey
 	byChannel := make(map[channelKey][]job)
+	tenants := make(map[string]bool)
 	for _, j := range jobs {
 		if _, ok := byChannel[j.key]; !ok {
 			order = append(order, j.key)
 		}
 		byChannel[j.key] = append(byChannel[j.key], j)
+		tenants[j.key.tenant] = true
 	}
-	sem := make(chan struct{}, d.opts.Concurrency)
-	var wg sync.WaitGroup
-	for _, k := range order {
-		sem <- struct{}{}
-		// Checked after the slot is free: a node that lost leadership while
-		// the batch was running leaves the rest to the new leader (ADR 0014).
-		if ctx.Err() != nil || !d.opts.IsLeader() {
-			<-sem
-			break
-		}
-		wg.Add(1)
-		go func(list []job) {
-			defer func() {
-				<-sem
-				wg.Done()
-			}()
-			for _, j := range list {
-				if ctx.Err() != nil || !d.opts.IsLeader() || d.blocked(j.key) {
-					return
-				}
-				d.runJob(ctx, j)
+	return order, byChannel, len(tenants)
+}
+
+func dispatcherTenantCap(concurrency, tenantCount int) int {
+	if concurrency <= 1 {
+		return concurrency
+	}
+	if tenantCount > 1 {
+		return max(1, concurrency/2)
+	}
+	return max(1, concurrency-1)
+}
+
+func (d *Dispatcher) claimChannel(k channelKey, tenantCap int) bool {
+	capForTenant := tenantCap
+	if k.tenant == store.SystemTenantID {
+		capForTenant = d.opts.Concurrency
+	}
+	select {
+	case d.sem <- struct{}{}:
+	default:
+		return false
+	}
+	d.chMu.Lock()
+	if d.busy[k] || d.tenantActive[k.tenant] >= capForTenant {
+		d.chMu.Unlock()
+		<-d.sem
+		return false
+	}
+	d.busy[k] = true
+	d.tenantActive[k.tenant]++
+	d.chMu.Unlock()
+	return true
+}
+
+func (d *Dispatcher) spawnChannelWorker(ctx context.Context, roundWg *sync.WaitGroup, k channelKey, list []job) {
+	roundWg.Add(1)
+	d.workersWg.Add(1)
+	go func() {
+		defer func() {
+			d.releaseChannel(k)
+			roundWg.Done()
+			d.workersWg.Done()
+		}()
+		for _, j := range list {
+			if ctx.Err() != nil || !d.opts.IsLeader() || d.blocked(j.key) {
+				return
 			}
-		}(byChannel[k])
+			d.runJob(ctx, j)
+		}
+	}()
+}
+
+func (d *Dispatcher) releaseChannel(k channelKey) {
+	d.chMu.Lock()
+	delete(d.busy, k)
+	d.tenantActive[k.tenant]--
+	if d.tenantActive[k.tenant] <= 0 {
+		delete(d.tenantActive, k.tenant)
 	}
-	wg.Wait()
+	d.chMu.Unlock()
+	<-d.sem
 }
 
 // anyDown reports whether one of the entries is a DOWN alert (ADR 0026). The
@@ -505,9 +634,9 @@ func (d *Dispatcher) runJob(ctx context.Context, j job) {
 	var sendErr error
 	switch {
 	case len(live) == 1:
-		sendErr = d.opts.Sender.Send(ctx, target, payloads[0])
+		sendErr = sendWithRecover(d.opts.Logger, func() error { return d.opts.Sender.Send(ctx, target, payloads[0]) })
 	case d.bundler != nil:
-		sendErr = d.bundler.SendBundle(ctx, target, payloads)
+		sendErr = sendWithRecover(d.opts.Logger, func() error { return d.bundler.SendBundle(ctx, target, payloads) })
 	default:
 		sendErr = &DeliveryError{Permanent: true, Msg: "this sender cannot bundle alerts"}
 	}
@@ -621,6 +750,11 @@ func backoffDelay(attempt int, jitter float64) time.Duration {
 	return time.Duration(float64(base) * (0.8 + 0.4*jitter))
 }
 
+type pendingReminder struct {
+	m store.Monitor
+	n int64
+}
+
 // EnqueueReminders proposes the repeated DOWN alert of every monitor that is
 // still DOWN longer than its resend interval (FA-ALR-02). Each reminder number
 // is proposed once per DOWN period; the FSM ignores duplicates anyway, so
@@ -635,13 +769,19 @@ func (d *Dispatcher) EnqueueReminders(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list tenants: %w", err)
 	}
-	nowMs := d.opts.Now().UnixMilli()
-	periodUnit := time.Minute.Milliseconds()
 
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	next, byTenant, tenantIDs := d.collectPendingReminders(monitors, suspended, d.opts.Now().UnixMilli())
+	errs := d.proposeRemindersRoundRobin(ctx, next, byTenant, tenantIDs)
+	d.reminders = next
+	return errors.Join(errs...)
+}
+
+func (d *Dispatcher) collectPendingReminders(monitors []store.Monitor, suspended map[string]bool, nowMs int64) (map[string]reminderProposal, map[string][]pendingReminder, []string) {
+	periodUnit := time.Minute.Milliseconds()
 	next := make(map[string]reminderProposal)
-	var errs []error
+	byTenant := make(map[string][]pendingReminder)
 	for _, m := range monitors {
 		if m.ResendIntervalMinutes <= 0 || m.State.Status != store.StatusDown || len(m.ChannelIDs) == 0 || suspended[m.TenantID] {
 			continue
@@ -655,17 +795,71 @@ func (d *Dispatcher) EnqueueReminders(ctx context.Context) error {
 			next[m.ID] = prev
 			continue
 		}
-		cmd := cluster.NewEnqueueReminder(m.TenantID, m.ID, m.State.SinceMs, uint32(n)) //nolint:gosec // n is bounded by the age of the DOWN period
-		_, err := d.opts.Cluster.Apply(ctx, cmd)
-		switch {
-		case err == nil, errors.Is(err, store.ErrConflict):
-			// A conflict means the monitor left this DOWN period meanwhile; the
-			// next round forgets it.
-			next[m.ID] = reminderProposal{sinceMs: m.State.SinceMs, n: n}
-		default:
-			errs = append(errs, fmt.Errorf("propose reminder of monitor %s: %w", m.ID, err))
+		byTenant[m.TenantID] = append(byTenant[m.TenantID], pendingReminder{m: m, n: n})
+	}
+	tenantIDs := make([]string, 0, len(byTenant))
+	for tid := range byTenant {
+		tenantIDs = append(tenantIDs, tid)
+		slices.SortFunc(byTenant[tid], comparePendingReminder)
+	}
+	sort.Strings(tenantIDs)
+	return next, byTenant, tenantIDs
+}
+
+func comparePendingReminder(a, b pendingReminder) int {
+	if a.m.State.SinceMs != b.m.State.SinceMs {
+		if a.m.State.SinceMs < b.m.State.SinceMs {
+			return -1
+		}
+		return 1
+	}
+	if a.m.ID < b.m.ID {
+		return -1
+	}
+	if a.m.ID > b.m.ID {
+		return 1
+	}
+	return 0
+}
+
+func (d *Dispatcher) proposeRemindersRoundRobin(ctx context.Context, next map[string]reminderProposal, byTenant map[string][]pendingReminder, tenantIDs []string) []error {
+	var errs []error
+	proposed := 0
+	perTenant := make(map[string]int, len(tenantIDs))
+	for idx := 0; proposed < maxRemindersPerRound; idx++ {
+		progressed, roundErrs := d.proposeReminderSlice(ctx, idx, next, byTenant, tenantIDs, perTenant, &proposed)
+		errs = append(errs, roundErrs...)
+		if !progressed {
+			break
 		}
 	}
-	d.reminders = next
-	return errors.Join(errs...)
+	return errs
+}
+
+func (d *Dispatcher) proposeReminderSlice(ctx context.Context, idx int, next map[string]reminderProposal, byTenant map[string][]pendingReminder, tenantIDs []string, perTenant map[string]int, proposed *int) (bool, []error) {
+	var errs []error
+	progressed := false
+	for _, tid := range tenantIDs {
+		if *proposed >= maxRemindersPerRound {
+			break
+		}
+		list := byTenant[tid]
+		if idx >= len(list) || perTenant[tid] >= maxRemindersPerTenant {
+			continue
+		}
+		progressed = true
+		pr := list[idx]
+		cmd := cluster.NewEnqueueReminder(pr.m.TenantID, pr.m.ID, pr.m.State.SinceMs, uint32(pr.n)) //nolint:gosec // n is bounded by the age of the DOWN period
+		applyCtx, cancel := context.WithTimeout(ctx, ackTimeout)
+		_, err := d.opts.Cluster.Apply(applyCtx, cmd)
+		cancel()
+		*proposed++
+		perTenant[tid]++
+		if err == nil || errors.Is(err, store.ErrConflict) {
+			next[pr.m.ID] = reminderProposal{sinceMs: pr.m.State.SinceMs, n: pr.n}
+			continue
+		}
+		errs = append(errs, fmt.Errorf("propose reminder of monitor %s: %w", pr.m.ID, err))
+	}
+	return progressed, errs
 }

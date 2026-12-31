@@ -193,6 +193,58 @@ func TestUpdateKeepsURLAndHeaders(t *testing.T) {
 	}
 }
 
+func TestUpdateWebhookOriginBinding(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	srv1, _ := newRecorder(t, http.StatusOK)
+	srv2, _ := newRecorder(t, http.StatusOK)
+	ch := createChannel(t, e, admin, webhookBody("hook", srv1.URL+"/a", map[string]string{"Authorization": "Bearer secret"}))
+	id := ch.Id.String()
+
+	// Same origin (only path/query changed): masked header is kept.
+	res := e.do("PUT", channelsPath+"/"+id, admin, map[string]any{
+		"name": "hook", "kind": "webhook", "webhook": map[string]any{
+			"url": srv1.URL + "/b?foo=bar", "method": "POST", "headers": map[string]string{"Authorization": "***"},
+		},
+	})
+	if res.code != http.StatusOK {
+		t.Fatalf("same-origin webhook update = %d %s", res.code, res.body)
+	}
+
+	// Different origin: masked header must be rejected with 422.
+	res = e.do("PUT", channelsPath+"/"+id, admin, map[string]any{
+		"name": "hook", "kind": "webhook", "webhook": map[string]any{
+			"url": srv2.URL + "/b", "method": "POST", "headers": map[string]string{"Authorization": "***"},
+		},
+	})
+	if res.code != http.StatusUnprocessableEntity {
+		t.Fatalf("cross-origin webhook update with mask = %d %s, want 422", res.code, res.body)
+	}
+	if !strings.Contains(string(res.body), "destination URL origin changed") {
+		t.Errorf("expected origin-changed message, got: %s", res.body)
+	}
+
+	// Different origin with new header succeeds.
+	res = e.do("PUT", channelsPath+"/"+id, admin, map[string]any{
+		"name": "hook", "kind": "webhook", "webhook": map[string]any{
+			"url": srv2.URL + "/b", "method": "POST", "headers": map[string]string{"Authorization": "Bearer fresh"},
+		},
+	})
+	if res.code != http.StatusOK {
+		t.Fatalf("cross-origin webhook update with fresh header = %d %s", res.code, res.body)
+	}
+
+	// Oversized webhook bodyTemplate rejected with 422.
+	res = e.do("POST", channelsPath, admin, map[string]any{
+		"name": "big-tpl", "kind": "webhook", "webhook": map[string]any{
+			"url": srv1.URL + "/tpl", "bodyTemplate": `{"x":"` + strings.Repeat("a", maxWebhookTemplateBytes) + `"}`,
+		},
+	})
+	if res.code != http.StatusUnprocessableEntity {
+		t.Fatalf("oversized bodyTemplate = %d %s, want 422", res.code, res.body)
+	}
+}
+
 func TestInvalidChannelInput(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

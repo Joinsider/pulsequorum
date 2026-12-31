@@ -235,8 +235,8 @@ func TestJoinTokenDuplicateAndDelete(t *testing.T) {
 	expectErr(t, create("dup-1"), nil)
 	expectErr(t, create("dup-2"), store.ErrConflict)
 
-	expectErr(t, r.apply(NewDeleteJoinToken("del-1", "dup-tok"), 11_000), nil)
-	expectErr(t, r.apply(NewDeleteJoinToken("del-2", "dup-tok"), 11_100), store.ErrNotFound)
+	expectErr(t, r.apply(NewDeleteJoinToken("del-1", "", "dup-tok"), 11_000), nil)
+	expectErr(t, r.apply(NewDeleteJoinToken("del-2", "", "dup-tok"), 11_100), store.ErrNotFound)
 	if _, err := r.st.GetJoinToken(t.Context(), "dup-tok"); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("deleted token error = %v, want ErrNotFound", err)
 	}
@@ -341,7 +341,7 @@ func TestRedeemRejectsDeletedAndMalformedTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	expectErr(t, r.apply(cmd, 10_000), nil)
-	expectErr(t, r.apply(NewDeleteJoinToken("del-gone", "gone"), 11_000), nil)
+	expectErr(t, r.apply(NewDeleteJoinToken("del-gone", "", "gone"), 11_000), nil)
 	res := r.apply(NewRedeemJoinToken("rd-gone", "gone", pki.HashSecret("gone-secret"), "node-g"), 12_000)
 	expectErr(t, res, ErrInvalidCommand)
 	if res.Err == nil || !strings.HasSuffix(res.Err.Error(), invalidJoinToken) {
@@ -477,7 +477,7 @@ func TestPKICommandsAreDeterministic(t *testing.T) {
 			{NewRedeemJoinToken("pk-redeem", "det-tok", pki.HashSecret(secret), "n1"), 5200},
 			{NewRedeemJoinToken("pk-again", "det-tok", pki.HashSecret(secret), "n2"), 5300},
 			{NewRevokeCertificate("pk-rev", "abc123", "n1", 9000), 5400},
-			{NewDeleteJoinToken("pk-del", "det-tok"), 5500},
+			{NewDeleteJoinToken("pk-del", "", "det-tok"), 5500},
 			{NewRevokeNode("pk-node", "n1"), 5600},
 			{NewRevokeNode("pk-node-again", "n1"), 5700},
 			{NewRevokeNode("pk-node-bad", "n 1"), 5800},

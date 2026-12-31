@@ -74,6 +74,8 @@ func selfSignedNoIdentity(t *testing.T) (*ecdsa.PrivateKey, []byte) {
 		Subject:      pkix.Name{CommonName: "no-identity"},
 		NotBefore:    now.Add(-time.Minute),
 		NotAfter:     now.Add(time.Hour),
+		// It stands for its own CA, so that it passes the signature check.
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
@@ -338,11 +340,22 @@ func TestApplyAssignmentPolicyAndRemovals(t *testing.T) {
 		}
 
 		c.applyAssignment(&pb.SubscribeResponse{RemovedMonitorIds: []string{"m1"}})
-		if policy.remoteSSRF.Load() {
-			t.Errorf("policy remote SSRF = true after the SSRF monitor was removed, want false")
+		if !policy.remoteSSRF.Load() {
+			t.Errorf("policy remote SSRF = false after the last SSRF monitor was removed, want sticky true")
 		}
 		if got := syncer.waitCall(t, time.Second); len(got) != 0 {
 			t.Errorf("Sync after removal = %+v, want no monitors", got)
+		}
+
+		// Once at least one non-SSRF monitor is assigned, remoteSSRF may relax after Sync.
+		c.applyAssignment(&pb.SubscribeResponse{
+			Upserts: []*pb.ProbeMonitor{
+				{Id: "m2", TenantId: "t1", Type: "http", SsrfProtection: false},
+			},
+		})
+		_ = syncer.waitCall(t, time.Second)
+		if policy.remoteSSRF.Load() {
+			t.Errorf("policy remote SSRF = true after non-SSRF monitor assigned, want false")
 		}
 	})
 

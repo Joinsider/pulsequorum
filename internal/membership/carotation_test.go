@@ -32,6 +32,7 @@ type caFixture struct {
 	now     time.Time
 	leader  bool
 	members []cluster.Member
+	revoked []store.RevokedNode
 	// answers maps a Raft address to the status it answers; nil is no answer.
 	answers  map[string]*pb.GetStatusResponse
 	nodes    []store.Node
@@ -70,7 +71,7 @@ func newCAFixture(t *testing.T) *caFixture {
 	for _, id := range []string{caSelf, "v2", "v3"} {
 		f.setStatus(id, f.oldFP, f.oldFP)
 		serial := "serial-" + id
-		f.issued[serial] = store.IssuedCert{Serial: serial, NodeID: id, CAFingerprint: f.oldFP}
+		f.issued[serial] = store.IssuedCert{Serial: serial, NodeID: id, CAFingerprint: f.oldFP, CertFingerprint: "leaf-" + id}
 	}
 	f.auth = &clusterpki.Authority{State: caTestState{f: f}, Cluster: caTestRaft{f}, Keyring: caTestKeys{}, Now: f.clock}
 	f.rot = &CARotator{
@@ -308,6 +309,10 @@ func (s caTestState) GetIssuedCert(_ context.Context, serial string) (store.Issu
 		return store.IssuedCert{}, store.ErrNotFound
 	}
 	return rec, nil
+}
+
+func (s caTestState) ListRevokedNodes(context.Context) ([]store.RevokedNode, error) {
+	return slices.Clone(s.f.revoked), nil
 }
 
 func (s caTestState) CommandLevel(context.Context) (uint32, error) { return s.f.level, nil }
@@ -614,6 +619,13 @@ func TestEmergencyIgnoresWaits(t *testing.T) {
 	f := newCAFixture(t)
 	f.addProbe("p1", true) // healthy, never connected: would block a normal rotation
 	f.startRotation(t, true, false)
+	if len(f.applied) == 0 {
+		t.Fatal("expected AddClusterCA command")
+	}
+	wantKeep := []string{"serial-v1", "serial-v2", "serial-v3"}
+	if got := f.applied[0].GetAddClusterCa().GetKeepIssuedSerials(); !slices.Equal(got, wantKeep) {
+		t.Errorf("KeepIssuedSerials = %v, want %v", got, wantKeep)
+	}
 	if f.rot.wait(context.Background()) != caEmergencyInterval {
 		t.Errorf("wait during an emergency = %v, want %v", f.rot.wait(context.Background()), caEmergencyInterval)
 	}
@@ -822,6 +834,17 @@ func TestDo(t *testing.T) {
 			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
 			return err
 		}, want: ErrCARotationBlocked},
+		{name: "emergency with a record from before the update", run: func(t *testing.T, f *caFixture) error {
+			f.issued["serial-v2"] = store.IssuedCert{Serial: "serial-v2", NodeID: "v2", CAFingerprint: f.oldFP}
+			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
+			return err
+		}, want: ErrCARotationBlocked},
+		{name: "emergency with a record without fingerprint below its level", run: func(t *testing.T, f *caFixture) error {
+			f.level = cluster.HardeningCommandLevel - 1
+			f.issued["serial-v2"] = store.IssuedCert{Serial: "serial-v2", NodeID: "v2", CAFingerprint: f.oldFP}
+			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})
+			return err
+		}},
 		{name: "emergency with an unreachable voter", run: func(t *testing.T, f *caFixture) error {
 			f.setUnreachable("v3")
 			_, err := f.rotate(t, &pb.RotateCARequest{Action: pb.RotateCARequest_ACTION_ROTATE, Emergency: true})

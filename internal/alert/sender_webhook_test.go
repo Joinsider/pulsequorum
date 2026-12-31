@@ -164,6 +164,59 @@ func TestWebhookRedirectsAreLimited(t *testing.T) {
 	}
 }
 
+func TestWebhookRefusesCrossOriginAndDowngradeRedirects(t *testing.T) {
+	t.Parallel()
+	var reached bool
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		reached = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+
+	// Cross-port redirect (different origin).
+	crossPort := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/hook", http.StatusFound)
+	}))
+	t.Cleanup(crossPort.Close)
+	err := webhookSender().Send(t.Context(), Target{Kind: store.ChannelWebhook, URL: crossPort.URL}, testPayload("web"))
+	var de *DeliveryError
+	if !errors.As(err, &de) || !strings.Contains(de.Msg, "cross-port redirect") {
+		t.Errorf("cross-port redirect = %#v, want cross-port redirect error", err)
+	}
+	if reached {
+		t.Error("target server was contacted across port redirect")
+	}
+
+	// Cross-host redirect (127.0.0.1 vs localhost).
+	crossHost := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u := strings.Replace(target.URL, "127.0.0.1", "localhost", 1)
+		http.Redirect(w, r, u+"/hook", http.StatusFound)
+	}))
+	t.Cleanup(crossHost.Close)
+	err = webhookSender().Send(t.Context(), Target{Kind: store.ChannelWebhook, URL: crossHost.URL}, testPayload("web"))
+	if !errors.As(err, &de) || !strings.Contains(de.Msg, "cross-host redirect") {
+		t.Errorf("cross-host redirect = %#v, want cross-host redirect error", err)
+	}
+	if reached {
+		t.Error("target server was contacted across host redirect")
+	}
+
+	// HTTPS -> HTTP downgrade redirect.
+	downgrade := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/hook", http.StatusFound)
+	}))
+	t.Cleanup(downgrade.Close)
+	s := NewSender(&checker.Dialer{}, slog.New(slog.DiscardHandler))
+	s.client.Transport = downgrade.Client().Transport
+	err = s.Send(t.Context(), Target{Kind: store.ChannelWebhook, URL: downgrade.URL}, testPayload("web"))
+	if !errors.As(err, &de) || !strings.Contains(de.Msg, "https to http") {
+		t.Errorf("https->http redirect = %#v, want https to http error", err)
+	}
+	if reached {
+		t.Error("target server was contacted across https->http downgrade")
+	}
+}
+
 // TestSendAndBundleKinds: a bundle goes only to a Shoutrrr channel, and an
 // unknown kind is refused by Send.
 func TestSendAndBundleKinds(t *testing.T) {

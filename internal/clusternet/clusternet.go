@@ -31,8 +31,15 @@ const (
 	handshakeTimeout = 10 * time.Second
 	// MaxConnectionAge closes Raft connections after this time, so renewed
 	// and revoked certificates take effect on long-lived peers (FA-PKI-03).
-	MaxConnectionAge = time.Hour
-	acceptQueue      = 64
+	MaxConnectionAge        = time.Hour
+	acceptQueue             = 64
+	maxConcurrentHandshakes = 64
+	maxAnonymousConns       = 32
+	maxAnonymousConnsPerIP  = 4
+	maxAnonymousConnAge     = 30 * time.Second
+	minAcceptBackoff        = 5 * time.Millisecond
+	maxAcceptBackoff        = time.Second
+	dispatchEnqueueTimeout  = 5 * time.Second
 )
 
 // Security is the node's TLS material for the cluster port.
@@ -51,10 +58,14 @@ type Mux struct {
 	advertise string
 	log       *slog.Logger
 
-	raft chan net.Conn
-	grpc chan net.Conn
-	done chan struct{}
-	once sync.Once
+	raft         chan net.Conn
+	grpc         chan net.Conn
+	handshakeSem chan struct{}
+	anonMu       sync.Mutex
+	anonTotal    int
+	anonPerIP    map[string]int
+	done         chan struct{}
+	once         sync.Once
 }
 
 // Listen opens the cluster port. advertise is the address other nodes use
@@ -66,7 +77,11 @@ func Listen(addr, advertise string, sec Security, log *slog.Logger) (*Mux, error
 	}
 	return &Mux{
 		ln: ln, sec: sec, advertise: advertise, log: log,
-		raft: make(chan net.Conn, acceptQueue), grpc: make(chan net.Conn, acceptQueue), done: make(chan struct{}),
+		raft:         make(chan net.Conn, acceptQueue),
+		grpc:         make(chan net.Conn, acceptQueue),
+		handshakeSem: make(chan struct{}, maxConcurrentHandshakes),
+		anonPerIP:    make(map[string]int),
+		done:         make(chan struct{}),
 	}, nil
 }
 
@@ -79,6 +94,7 @@ func (m *Mux) Serve() error {
 	// without one; a presented certificate is always verified, Raft requires
 	// a voter certificate below and gRPC authorizes per RPC.
 	cfg := pki.ServerConfig(m.sec.Holder, m.sec.Verifier, false, nil, ALPNGRPC, ALPNRaft)
+	var backoff time.Duration
 	for {
 		c, err := m.ln.Accept()
 		if err != nil {
@@ -87,21 +103,79 @@ func (m *Mux) Serve() error {
 				return nil
 			default:
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if errors.Is(err, net.ErrClosed) {
+				return fmt.Errorf("accept on cluster port: %w", err)
+			}
+			if backoff == 0 {
+				backoff = minAcceptBackoff
+			} else {
+				backoff = min(backoff*2, maxAcceptBackoff)
+			}
+			m.log.Warn("cluster port accept failed, retrying", "err", err, "retry_in", backoff)
+			select {
+			case <-m.done:
+				return nil
+			case <-time.After(backoff):
+			}
+			continue
+		}
+		backoff = 0
+		if m.handshakeSem != nil {
+			select {
+			case m.handshakeSem <- struct{}{}:
+			default:
+				m.log.Debug("cluster port handshake limit reached", "remote", c.RemoteAddr().String())
+				_ = c.Close()
 				continue
 			}
-			return fmt.Errorf("accept on cluster port: %w", err)
 		}
 		raw := m.sec.Conns.wrap(c)
 		go m.dispatch(raw, tls.Server(raw, cfg))
 	}
 }
 
+func (m *Mux) acquireAnon(ip string) bool {
+	m.anonMu.Lock()
+	defer m.anonMu.Unlock()
+	if m.anonPerIP == nil {
+		m.anonPerIP = make(map[string]int)
+	}
+	if m.anonTotal >= maxAnonymousConns || m.anonPerIP[ip] >= maxAnonymousConnsPerIP {
+		return false
+	}
+	m.anonTotal++
+	m.anonPerIP[ip]++
+	return true
+}
+
+func (m *Mux) releaseAnon(ip string) {
+	m.anonMu.Lock()
+	defer m.anonMu.Unlock()
+	if m.anonTotal > 0 {
+		m.anonTotal--
+	}
+	if n := m.anonPerIP[ip]; n <= 1 {
+		delete(m.anonPerIP, ip)
+	} else {
+		m.anonPerIP[ip] = n - 1
+	}
+}
+
 func (m *Mux) dispatch(raw *trackedConn, conn *tls.Conn) {
+	released := false
+	releaseHandshake := func() {
+		if m.handshakeSem != nil && !released {
+			released = true
+			<-m.handshakeSem
+		}
+	}
+	defer releaseHandshake()
+
 	ctx, cancel := context.WithTimeout(context.Background(), handshakeTimeout)
-	defer cancel()
-	if err := conn.HandshakeContext(ctx); err != nil {
+	err := conn.HandshakeContext(ctx)
+	cancel()
+	releaseHandshake()
+	if err != nil {
 		m.log.Debug("cluster port handshake failed", "remote", conn.RemoteAddr().String(), "err", err)
 		_ = conn.Close()
 		return
@@ -118,14 +192,28 @@ func (m *Mux) dispatch(raw *trackedConn, conn *tls.Conn) {
 		}
 		target = m.raft
 	case ALPNGRPC:
+		if len(state.PeerCertificates) == 0 {
+			ip := addrIPKey(conn.RemoteAddr())
+			if !m.acquireAnon(ip) {
+				m.log.Debug("cluster port anonymous connection limit reached", "remote", conn.RemoteAddr().String())
+				_ = conn.Close()
+				return
+			}
+			raw.setOnClose(func() { m.releaseAnon(ip) })
+			raw.setMaxAge(maxAnonymousConnAge)
+		}
 		target = m.grpc
 	default:
 		_ = conn.Close()
 		return
 	}
+	timer := time.NewTimer(dispatchEnqueueTimeout)
+	defer timer.Stop()
 	select {
 	case target <- conn:
 	case <-m.done:
+		_ = conn.Close()
+	case <-timer.C:
 		_ = conn.Close()
 	}
 }

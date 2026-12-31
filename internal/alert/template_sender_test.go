@@ -200,7 +200,7 @@ func TestBundleVerdictsAndUnconfirmed(t *testing.T) {
 func TestDefaultTemplateSenderAndVerdict(t *testing.T) {
 	p := degradedPayload()
 	p.Verdict = store.VerdictFalseAlarm
-	out, err := Render(DefaultTemplate, p)
+	out, err := Render(DefaultTemplate, p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestDefaultTemplateSenderAndVerdict(t *testing.T) {
 		t.Errorf("rendered = %+v", got)
 	}
 
-	plain, err := Render(DefaultTemplate, testPayload("web"))
+	plain, err := Render(DefaultTemplate, testPayload("web"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,10 +235,10 @@ func TestDefaultTemplateSenderAndVerdict(t *testing.T) {
 // TestValidateSenderPlaceholders checks that the new placeholders are accepted.
 func TestValidateSenderPlaceholders(t *testing.T) {
 	tpl := `{"v":"{{verdict}}","n":"{{sender.nodeId}}","r":"{{sender.reachableVoters}}","t":"{{sender.totalVoters}}"}`
-	if err := ValidateTemplate(tpl); err != nil {
+	if err := ValidateTemplate(tpl, nil); err != nil {
 		t.Errorf("ValidateTemplate = %v, want nil", err)
 	}
-	if err := ValidateTemplate(`{"x":"{{sender.reporters}}"}`); err == nil {
+	if err := ValidateTemplate(`{"x":"{{sender.reporters}}"}`, nil); err == nil {
 		t.Error("unknown placeholder sender.reporters accepted")
 	}
 }

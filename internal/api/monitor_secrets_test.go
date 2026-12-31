@@ -170,6 +170,61 @@ func TestMonitorSecretsUpdateSemantics(t *testing.T) {
 	}
 }
 
+func TestMonitorSecretsOriginBinding(t *testing.T) {
+	t.Parallel()
+	e := newEnv(t)
+	target := basicAuthTarget(t, pwSecret, headerSecret)
+	other := basicAuthTarget(t, pwSecret, headerSecret)
+	m := decode[gen.Monitor](t, e.do("POST", "/api/v1/monitors", editor, securedMonitor(target.URL+"/a", pwSecret, headerSecret)))
+	id := m.Id.String()
+
+	// Changing only path/query keeps the stored secrets.
+	res := e.do("PUT", "/api/v1/monitors/"+id, editor, map[string]any{
+		"name": "same-origin", "type": "http", "intervalSeconds": 60, "config": map[string]any{
+			"url": target.URL + "/b?x=1", "headers": map[string]any{"X-Api-Key": "***"},
+			"auth": map[string]any{"type": "basic", "username": "bob", "password": "***"},
+		},
+	})
+	if res.code != http.StatusOK {
+		t.Fatalf("same-origin update = %d %s", res.code, res.body)
+	}
+	if r := decode[gen.CheckResult](t, e.do("POST", "/api/v1/monitors/"+id+"/test", editor, nil)); r.Status != gen.CheckStatusUP {
+		t.Fatalf("same-origin test run = %+v", r)
+	}
+
+	// Changing the URL origin with masked secrets must fail with 422.
+	res = e.do("PUT", "/api/v1/monitors/"+id, editor, map[string]any{
+		"name": "other-origin", "type": "http", "intervalSeconds": 60, "config": map[string]any{
+			"url": other.URL + "/b", "headers": map[string]any{"X-Api-Key": "***"},
+			"auth": map[string]any{"type": "basic", "username": "bob", "password": "***"},
+		},
+	})
+	if res.code != http.StatusUnprocessableEntity {
+		t.Fatalf("origin change with mask = %d %s, want 422", res.code, res.body)
+	}
+	if !strings.Contains(string(res.body), "destination URL origin changed") {
+		t.Errorf("expected origin-changed message, got: %s", res.body)
+	}
+
+	// Changing the URL origin with omitted secrets drops the stored secrets.
+	res = e.do("PUT", "/api/v1/monitors/"+id, editor, map[string]any{
+		"name": "other-origin-omit", "type": "http", "intervalSeconds": 60, "config": map[string]any{
+			"url":  other.URL + "/b",
+			"auth": map[string]any{"type": "basic", "username": "bob"},
+		},
+	})
+	if res.code != http.StatusOK {
+		t.Fatalf("origin change with omitted secret = %d %s", res.code, res.body)
+	}
+	stored, err := e.state.GetMonitor(context.Background(), "default", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Secrets) != 0 {
+		t.Errorf("stored secrets survived origin change: %v", stored.Secrets)
+	}
+}
+
 func TestMonitorSecretsClone(t *testing.T) {
 	t.Parallel()
 	e := newEnv(t)

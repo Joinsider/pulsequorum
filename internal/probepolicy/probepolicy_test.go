@@ -57,6 +57,40 @@ func TestParseTargetsValid(t *testing.T) {
 	if tg, err := ParseTargets(strings.Repeat("10.0.0.1,", 255) + "10.0.0.1"); err != nil || tg == nil {
 		t.Errorf("256 entries rejected: %v", err)
 	}
+	// Verify byte-constructed prefixes match their documented CIDRs.
+	wantPrefixes := map[string]string{
+		"nat64WellKnown": nat64WellKnownPrefix.String(),
+		"sixToFour":      sixToFourPrefix.String(),
+		"ipv4Compat":     ipv4CompatPrefix.String(),
+		"ipv4Translated": ipv4TranslatedPrefix.String(),
+		"teredo":         teredoPrefix.String(),
+	}
+	for name, tc := range map[string]string{
+		"nat64WellKnown": "64:ff9b::/96",
+		"sixToFour":      "2002::/16",
+		"ipv4Compat":     "::/96",
+		"ipv4Translated": "::ffff:0:0:0/96",
+		"teredo":         "2001::/32",
+	} {
+		if wantPrefixes[name] != tc {
+			t.Errorf("%s = %s, want %s", name, wantPrefixes[name], tc)
+		}
+	}
+	wantBlocked := map[string]bool{
+		"168.63.129.16/32":  false,
+		"64:ff9b:1::/48":    false,
+		"fd00:ec2::254/128": false,
+	}
+	for _, p := range alwaysBlocked {
+		if _, ok := wantBlocked[p.String()]; ok {
+			wantBlocked[p.String()] = true
+		}
+	}
+	for cidr, ok := range wantBlocked {
+		if !ok {
+			t.Errorf("alwaysBlocked missing %s", cidr)
+		}
+	}
 }
 
 func TestParseTargetsInvalid(t *testing.T) {
@@ -176,10 +210,18 @@ func TestTargetsAnyBlockedRanges(t *testing.T) {
 	if !tg.Any() {
 		t.Fatal("any: Any() = false")
 	}
-	allowed := []string{"8.8.8.8", "10.1.2.3"}
+	allowed := []string{"8.8.8.8", "10.1.2.3", "64:ff9b::10.0.0.5"}
 	blocked := []string{
-		"127.0.0.1", "::1", "169.254.169.254", "fe80::1", "224.0.0.1",
+		"127.0.0.1", "::1", "168.63.129.16", "169.254.169.254", "fe80::1", "224.0.0.1",
 		"0.0.0.0", "::", "255.255.255.255", "ff02::1",
+		"fd00:ec2::254",
+		"64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b::a83f:8110",
+		"64:ff9b:1::1",
+		"2002:a9fe:a9fe::1", "2002:7f00:1::1",
+		"::127.0.0.1", "::169.254.169.254",
+		"::ffff:0:127.0.0.1",
+		// Teredo encoding of 169.254.169.254 (0xa9fea9fe ^ 0xffffffff = 0x56015601).
+		"2001:0000:4136:e378:8000:63bf:5601:5601",
 	}
 	for _, s := range allowed {
 		if !tg.AllowAddrPort(netip.AddrPortFrom(netip.MustParseAddr(s), 443)) {

@@ -8,6 +8,7 @@ package proberun
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,12 +16,14 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/joinsider/pulsequorum/internal/checker"
 	_ "github.com/joinsider/pulsequorum/internal/checker/builtin" // registers all monitor types
+	"github.com/joinsider/pulsequorum/internal/checker/dnscheck"
 	"github.com/joinsider/pulsequorum/internal/checker/httpcheck"
 	"github.com/joinsider/pulsequorum/internal/checker/icmpcheck"
 	"github.com/joinsider/pulsequorum/internal/config"
@@ -72,40 +75,33 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 
+	// Derive private/public mode from local PROBE_MODE before joining so the
+	// cluster cannot weaken defaults by issuing a tenantless certificate (ADR 0049).
+	isPrivate := cfg.ProbeMode == config.ProbeModePrivate
+	learnedFilter, learnedPolicy := voterPolicy(cfg, isPrivate)
+
 	cert, voters, err := probe.Prepare(ctx, probe.PrepareOptions{
-		DataDir:      cfg.DataDir,
-		NodeID:       nodeID,
-		Name:         cfg.NodeName,
-		Seeds:        cfg.ClusterSeeds,
-		Token:        joinToken,
-		Region:       cfg.NodeRegion,
-		Labels:       cfg.NodeLabels,
-		Capabilities: capabilities,
-		Version:      version.Version,
-		Incarnation:  metrics.Incarnation(),
-		Log:          log,
-		Clock:        clock,
+		DataDir:       cfg.DataDir,
+		NodeID:        nodeID,
+		Name:          cfg.NodeName,
+		Seeds:         cfg.ClusterSeeds,
+		Token:         joinToken,
+		Region:        cfg.NodeRegion,
+		Labels:        cfg.NodeLabels,
+		Capabilities:  capabilities,
+		Version:       version.Version,
+		Incarnation:   metrics.Incarnation(),
+		Log:           log,
+		Clock:         clock,
+		ExpectPrivate: &isPrivate,
+		LearnedFilter: learnedFilter,
 	})
 	if err != nil {
 		return err
 	}
-
-	isPrivate := false
-	if leaf := cert.Leaf(); leaf != nil {
-		if id, err := pki.IdentityOf(leaf); err == nil {
-			isPrivate = id.TenantID != ""
-		}
-	}
-	// ADR 0044: a private probe runs in the customer's network and must be
-	// told locally what it may reach there.
-	if isPrivate && cfg.ProbeAllowTargets == nil {
-		return errors.New(`PROBE_ALLOW_TARGETS is required for a private probe: list the networks it may reach, or set "any" on purpose (docs/operations/probe.md); the probe has joined and keeps its certificate`)
-	}
-	methods := cfg.ProbeAllowMethods
-	if methods == nil && isPrivate {
-		if methods, err = probepolicy.ParseMethods(probepolicy.DefaultPrivateMethods); err != nil {
-			return err
-		}
+	methods, err := verifyProbeIdentityAndMethods(cfg, cert.Leaf(), isPrivate)
+	if err != nil {
+		return err
 	}
 	nodeMetrics := ucmetrics.New(ucmetrics.Sources{
 		DBSizes: func() map[string]struct{ Size, WAL int64 } {
@@ -116,7 +112,6 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		DiskFree: func() (float64, error) { return diskstat.FreeRatio(cfg.DataDir) },
 		Version:  version.Version,
 	})
-
 	registry, err := probe.GuardRegistry(checker.Default, probe.GuardOptions{
 		Types:       cfg.ProbeAllowTypes,
 		Methods:     methods,
@@ -138,43 +133,26 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// remote ProbeMonitor.ssrf_protection enables protection dynamically.
 	// ADR 0044: the local target policy narrows both.
 	policy := probe.NewPolicy(cfg.SSRFProtection == "on", isPrivate).WithTargets(cfg.ProbeAllowTargets)
+	logProbeDNSResolvers(cfg, isPrivate, log)
 	checkEnv := &checker.Env{
-		Dialer:    &checker.Dialer{Policy: policy},
-		UserAgent: "Pulsequorum/" + version.Version,
-		ICMPMode:  icmpMode,
-		Now:       clock,
+		Dialer:             &checker.Dialer{Policy: policy},
+		UserAgent:          "Pulsequorum/" + version.Version,
+		ICMPMode:           icmpMode,
+		Now:                clock,
+		DNSPublicResolvers: cfg.DNSPublicResolvers,
 	}
 
-	heartbeats, err := scheduler.NewHeartbeatWriter(ctx, metrics, nodeID, log)
-	if err != nil {
-		return err
-	}
-	ackRetain := cfg.ProbeAckRetain
-	if ackRetain == 0 {
-		ackRetain = time.Nanosecond
-	}
-	buf, err := probe.NewBuffer(ctx, probe.BufferOptions{
-		Store:     metrics,
-		NodeID:    nodeID,
-		AckRetain: ackRetain,
-		MaxAge:    cfg.ProbeBufferMaxAge,
-		MaxBytes:  cfg.ProbeBufferMaxBytes,
-		Now:       clock,
-		Log:       log,
+	pipe, err := setupProbePipeline(ctx, probePipelineOpts{
+		cfg: cfg, metrics: metrics, nodeID: nodeID, registry: registry,
+		checkEnv: checkEnv, nodeMetrics: nodeMetrics, clock: clock, log: log,
 	})
 	if err != nil {
 		return err
 	}
-
-	sched := scheduler.New(scheduler.Options{
-		Registry: registry,
-		Env:      checkEnv,
-		Sink:     heartbeats,
-		Logger:   log,
-		Observer: nodeMetrics,
-		Now:      clock,
-	})
-
+	revoked, err := probe.NewRevokedVoters(cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	client, err := probe.NewClient(probe.ClientOptions{
 		NodeID:         nodeID,
 		Name:           cfg.NodeName,
@@ -184,10 +162,12 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Version:        version.Version,
 		Cert:           cert,
 		Voters:         voters,
-		Buffer:         buf,
+		Revoked:        revoked,
+		Buffer:         pipe.buf,
 		Metrics:        metrics,
-		Sync:           sched,
+		Sync:           pipe.sched,
 		Policy:         policy,
+		LearnedPolicy:  learnedPolicy,
 		SessionTimeout: cfg.ProbeSessionTimeout,
 		Clock:          clock,
 		Log:            log,
@@ -195,33 +175,136 @@ func Run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	heartbeats.SetOnStored(client.NotifyNewHeartbeats)
+	pipe.heartbeats.SetOnStored(client.NotifyNewHeartbeats)
 
 	var bg sync.WaitGroup
 	defer func() {
 		stop(nil)
 		bg.Wait()
 	}()
+	startProbeBackground(ctx, &bg, probeBackgroundOpts{
+		cfg: cfg, metrics: metrics, pipe: pipe, nodeMetrics: nodeMetrics,
+		ready: client.Ready, stop: stop, log: log, metricsToken: metricsToken,
+	})
+	return normalizeProbeExit(ctx, client.Run(ctx))
+}
 
-	bg.Go(func() { metrics.DB().RunCheckpointer(ctx, CheckpointInterval, log) })
-	bg.Go(func() { heartbeats.Run(ctx) })
-	bg.Go(func() { sched.Run(ctx) })
-	bg.Go(func() { buf.RunCleanup(ctx, time.Minute) })
-	if cfg.MetricsAddr != "" {
+func verifyProbeIdentityAndMethods(cfg config.Config, leaf *x509.Certificate, isPrivate bool) (*probepolicy.Methods, error) {
+	id, err := pinProbeIdentity(cfg.DataDir, leaf)
+	if err != nil {
+		return nil, err
+	}
+	if (id.TenantID != "") != isPrivate {
+		return nil, fmt.Errorf("probe certificate tenant binding (private=%t) does not match PROBE_MODE=%s", id.TenantID != "", cfg.ProbeMode)
+	}
+	// ADR 0044: a private probe runs in the customer's network and must be
+	// told locally what it may reach there.
+	if isPrivate && cfg.ProbeAllowTargets == nil {
+		return nil, errors.New(`PROBE_ALLOW_TARGETS is required for a private probe: list the networks it may reach, or set "any" on purpose (docs/operations/probe.md); the probe has joined and keeps its certificate`)
+	}
+	methods := cfg.ProbeAllowMethods
+	if methods == nil && isPrivate {
+		return probepolicy.ParseMethods(probepolicy.DefaultPrivateMethods)
+	}
+	return methods, nil
+}
+
+func logProbeDNSResolvers(cfg config.Config, isPrivate bool, log *slog.Logger) {
+	if isPrivate && cfg.SSRFProtection != "on" {
+		return
+	}
+	if len(cfg.DNSPublicResolvers) == 0 {
+		log.Warn("DNS_PUBLIC_RESOLVER is off: DNS monitors for records other than A and AAAA need their own resolver, see docs/operations/ssrf.md")
+		return
+	}
+	resolvers := make([]string, len(cfg.DNSPublicResolvers))
+	for i, r := range cfg.DNSPublicResolvers {
+		resolvers[i] = r.String()
+	}
+	log.Info("DNS public resolvers", "resolvers", resolvers)
+}
+
+type probePipelineOpts struct {
+	cfg         config.Config
+	metrics     *sqlite.MetricsStore
+	nodeID      string
+	registry    *checker.Registry
+	checkEnv    *checker.Env
+	nodeMetrics *ucmetrics.Metrics
+	clock       func() time.Time
+	log         *slog.Logger
+}
+
+type probePipeline struct {
+	heartbeats *scheduler.HeartbeatWriter
+	buf        *probe.Buffer
+	sched      *scheduler.Scheduler
+}
+
+func setupProbePipeline(ctx context.Context, opts probePipelineOpts) (probePipeline, error) {
+	heartbeats, err := scheduler.NewHeartbeatWriter(ctx, opts.metrics, opts.nodeID, opts.log)
+	if err != nil {
+		return probePipeline{}, err
+	}
+	ackRetain := opts.cfg.ProbeAckRetain
+	if ackRetain == 0 {
+		ackRetain = time.Nanosecond
+	}
+	buf, err := probe.NewBuffer(ctx, probe.BufferOptions{
+		Store:     opts.metrics,
+		NodeID:    opts.nodeID,
+		AckRetain: ackRetain,
+		MaxAge:    opts.cfg.ProbeBufferMaxAge,
+		MaxBytes:  opts.cfg.ProbeBufferMaxBytes,
+		Now:       opts.clock,
+		Log:       opts.log,
+	})
+	if err != nil {
+		return probePipeline{}, err
+	}
+	sched := scheduler.New(scheduler.Options{
+		Registry: opts.registry,
+		Env:      opts.checkEnv,
+		Sink:     heartbeats,
+		Logger:   opts.log,
+		Observer: opts.nodeMetrics,
+		Now:      opts.clock,
+	})
+	return probePipeline{heartbeats: heartbeats, buf: buf, sched: sched}, nil
+}
+
+type probeBackgroundOpts struct {
+	cfg          config.Config
+	metrics      *sqlite.MetricsStore
+	pipe         probePipeline
+	nodeMetrics  *ucmetrics.Metrics
+	ready        func() error
+	stop         context.CancelCauseFunc
+	log          *slog.Logger
+	metricsToken string
+}
+
+func startProbeBackground(ctx context.Context, bg *sync.WaitGroup, opts probeBackgroundOpts) {
+	bg.Go(func() { opts.metrics.DB().RunCheckpointer(ctx, CheckpointInterval, opts.log) })
+	bg.Go(func() { opts.pipe.heartbeats.Run(ctx) })
+	bg.Go(func() { opts.pipe.sched.Run(ctx) })
+	bg.Go(func() { opts.pipe.buf.RunCleanup(ctx, time.Minute) })
+	if opts.cfg.MetricsAddr != "" {
 		bg.Go(func() {
-			if err := nodeMetrics.Serve(ctx, cfg.MetricsAddr, metricsToken, log); err != nil {
-				log.Error("probe metrics endpoint failed", "addr", cfg.MetricsAddr, "err", err)
+			if err := opts.nodeMetrics.Serve(ctx, opts.cfg.MetricsAddr, opts.metricsToken, opts.log); err != nil {
+				opts.log.Error("probe metrics endpoint failed", "addr", opts.cfg.MetricsAddr, "err", err)
 			}
 		})
 	}
 	bg.Go(func() {
-		if err := serveProbeHTTP(ctx, cfg, client.Ready, log); err != nil && ctx.Err() == nil {
-			log.Error("probe HTTP health server failed", "addr", cfg.HTTPAddr, "err", err)
-			stop(err)
+		if err := serveProbeHTTP(ctx, opts.cfg, opts.ready, opts.log); err != nil && ctx.Err() == nil {
+			opts.log.Error("probe HTTP health server failed", "addr", opts.cfg.HTTPAddr, "err", err)
+			opts.stop(err)
 		}
 	})
+}
 
-	err = client.Run(ctx)
+func normalizeProbeExit(ctx context.Context, err error) error {
 	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
 		return cause
 	}
@@ -238,7 +321,7 @@ func detectProbeCapabilities(ctx context.Context, cfg config.Config, log *slog.L
 	} else {
 		log.Info("ICMP mode", "mode", icmpMode)
 	}
-	capabilities := []string{httpcheck.ClientCertCapability}
+	capabilities := []string{httpcheck.ClientCertCapability, httpcheck.BodySecretsCapability, dnscheck.Capability}
 	if icmpMode != icmpcheck.ModeOff {
 		capabilities = append(capabilities, icmpcheck.Capability)
 	}
@@ -299,10 +382,102 @@ func writeProbeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// voterPolicy selects the pre-join learned-voter filter and dial-time address
+// policy for addresses outside CLUSTER_SEEDS (ADR 0049, F-85949ac199).
+func voterPolicy(cfg config.Config, isPrivate bool) (func(string) bool, checker.AddressPolicy) {
+	if cfg.ProbeAllowVotersSeeds {
+		return probe.DenyAllLearnedFilter(), probe.DenyAllAddressPolicy()
+	}
+	if cfg.ProbeAllowVoters != nil {
+		return probe.TargetsLearnedFilter(cfg.ProbeAllowVoters), probe.TargetsAddressPolicy(cfg.ProbeAllowVoters)
+	}
+	if isPrivate {
+		if probe.AllSeedsPublic(cfg.ClusterSeeds) {
+			return probe.PublicSeedLearnedFilter(cfg.ClusterSeeds), checker.BlockPrivate{}
+		}
+		return probe.DenyAllLearnedFilter(), probe.DenyAllAddressPolicy()
+	}
+	return nil, nil
+}
+
 // policyString shows an unset local policy setting as "unrestricted".
 func policyString(s string) string {
 	if s == "" {
 		return "unrestricted"
 	}
 	return s
+}
+
+type pinnedProbeIdentity struct {
+	NodeID   string `json:"nodeId"`
+	Role     string `json:"role"`
+	TenantID string `json:"tenantId"`
+}
+
+// pinProbeIdentity records the probe's role and tenant binding on first join
+// and refuses to start if a later certificate changes it (audit #63).
+func pinProbeIdentity(dataDir string, leaf *x509.Certificate) (pki.Identity, error) {
+	if leaf == nil {
+		return pki.Identity{}, errors.New("probe certificate is missing")
+	}
+	id, err := pki.IdentityOf(leaf)
+	if err != nil || id.Role != pki.RoleProbe {
+		return pki.Identity{}, errors.New("probe certificate does not carry a valid probe identity")
+	}
+	path := filepath.Join(dataDir, "probe", "identity.json")
+	raw, err := os.ReadFile(path) //nolint:gosec // G304: path is under configured DataDir/probe/identity.json
+	if err == nil {
+		var saved pinnedProbeIdentity
+		if err := json.Unmarshal(raw, &saved); err != nil {
+			return pki.Identity{}, fmt.Errorf("parse pinned probe identity %s: %w", path, err)
+		}
+		if saved.NodeID != id.NodeID || saved.Role != string(id.Role) || saved.TenantID != id.TenantID {
+			return pki.Identity{}, fmt.Errorf("probe certificate identity changed (pinned role=%q tenant=%q, got role=%q tenant=%q)",
+				saved.Role, saved.TenantID, id.Role, id.TenantID)
+		}
+		return id, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return pki.Identity{}, fmt.Errorf("read pinned probe identity %s: %w", path, err)
+	}
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return pki.Identity{}, fmt.Errorf("create %s: %w", dir, err)
+	}
+	data, err := json.MarshalIndent(pinnedProbeIdentity{
+		NodeID:   id.NodeID,
+		Role:     string(id.Role),
+		TenantID: id.TenantID,
+	}, "", "  ")
+	if err != nil {
+		return pki.Identity{}, fmt.Errorf("marshal probe identity: %w", err)
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(dir, "identity-*.tmp")
+	if err != nil {
+		return pki.Identity{}, fmt.Errorf("create temp probe identity file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return pki.Identity{}, err
+	}
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return pki.Identity{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return pki.Identity{}, err
+	}
+	if err := os.Rename(tmpName, path); err != nil {
+		return pki.Identity{}, err
+	}
+	cleanup = false
+	return id, nil
 }

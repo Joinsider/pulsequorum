@@ -21,6 +21,8 @@ import (
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
+	"github.com/joinsider/pulsequorum/internal/secrets"
 	"github.com/joinsider/pulsequorum/internal/store"
 )
 
@@ -32,8 +34,9 @@ const (
 	RefreshTTL = 14 * 24 * time.Hour
 	// KeyRotation is how often a new signing key is created.
 	KeyRotation = 30 * 24 * time.Hour
-	// keyOverlap keeps a retired key valid for verification.
-	keyOverlap = 24*time.Hour + AccessTTL
+	// KeyOverlap keeps a retired key valid for verification.
+	KeyOverlap = 24*time.Hour + AccessTTL
+	keyOverlap = KeyOverlap
 	setupTTL   = time.Hour
 	// Throttling (FA-AUTH-04): free failures per account and per IP.
 	accountFreeFailures = 5
@@ -72,11 +75,15 @@ type Keyring interface {
 
 // LocalOptions configure the local authentication.
 type LocalOptions struct {
-	State   store.State
-	Cluster Applier
-	Keyring Keyring
-	Logger  *slog.Logger
-	Now     func() time.Time
+	State            store.State
+	Cluster          Applier
+	Keyring          Keyring
+	Logger           *slog.Logger
+	Now              func() time.Time
+	SubscribeChanges func() (<-chan struct{}, func())
+	// SyncRead waits until local state has caught up with the leader; used by
+	// Logout so a lagging voter cannot silently skip revoking a session.
+	SyncRead func(ctx context.Context) error
 }
 
 // Tokens are the result of a login, setup or refresh. RefreshToken goes into
@@ -92,16 +99,18 @@ type Tokens struct {
 type Local struct {
 	opts LocalOptions
 
-	mu         sync.RWMutex
-	keys       map[string]signingKey
-	lastReload time.Time
+	mu               sync.RWMutex
+	keys             map[string]signingKey
+	lastReload       time.Time
+	subscribeChanges func() (<-chan struct{}, func())
 
 	setupMu      sync.Mutex
 	setupHash    string
 	setupExpires time.Time
 
-	accounts *Throttle
-	ips      *Throttle
+	accounts   *Throttle
+	accountIPs *Throttle
+	ips        *Throttle
 }
 
 type signingKey struct {
@@ -121,11 +130,52 @@ func NewLocal(opts LocalOptions) *Local {
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
+	// Global per-account cap uses a shorter max delay so an anonymous client
+	// from another IP cannot keep the owner locked out for 15 minutes; the
+	// account+IP throttle enforces the full progressive lockout.
+	softAccount := &Throttle{Free: accountFreeFailures, Base: time.Second, Max: 10 * time.Second, Limit: 100_000}
 	return &Local{opts: opts, keys: map[string]signingKey{},
-		accounts: NewThrottle(accountFreeFailures), ips: NewThrottle(ipFreeFailures)}
+		accounts: softAccount, accountIPs: NewThrottle(accountFreeFailures), ips: NewThrottle(ipFreeFailures)}
+}
+
+// asciiLower folds only ASCII A-Z to a-z so throttle keys match SQLite NOCASE
+// collation and Unicode look-alikes cannot share or clear another account's bucket.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
+}
+
+// RenewSigningKey encrypts the private part of a signing key again with the
+// active data key (ADR 0049). It returns false if it already uses that key.
+func RenewSigningKey(ctx context.Context, kr *secrets.Keyring, k store.SigningKey) (string, bool, error) {
+	return kr.Renew(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
 }
 
 func privateKeyAAD(kid string) string { return "signing_keys/" + kid + "/private" }
+
+// SetChangeSource registers an FSM change-notification source so
+// RunKeyMaintenance reloads signing keys promptly when another voter rotates or
+// revokes them (audit #10).
+func (l *Local) SetChangeSource(fn func() (<-chan struct{}, func())) {
+	l.mu.Lock()
+	l.subscribeChanges = fn
+	l.mu.Unlock()
+}
+
+func (l *Local) changeSource() func() (<-chan struct{}, func()) {
+	l.mu.RLock()
+	fn := l.subscribeChanges
+	l.mu.RUnlock()
+	if fn != nil {
+		return fn
+	}
+	return l.opts.SubscribeChanges
+}
 
 // ReloadKeys reads the signing keys from the replicated state.
 func (l *Local) ReloadKeys(ctx context.Context) error {
@@ -133,32 +183,58 @@ func (l *Local) ReloadKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	cached := l.cachedActiveKeys()
 	now := l.opts.Now()
 	keys := make(map[string]signingKey, len(stored))
 	for _, k := range stored {
-		sk := signingKey{pub: ed25519.PublicKey(k.PublicKey), created: time.UnixMilli(k.CreatedMs)}
-		if k.RetiredMs != 0 {
-			sk.retired = time.UnixMilli(k.RetiredMs)
-			if now.Sub(sk.retired) > keyOverlap {
-				continue
-			}
+		sk, keep, err := l.loadSigningKey(ctx, k, now, cached)
+		if err != nil {
+			return err
 		}
-		if sk.retired.IsZero() {
-			priv, err := l.opts.Keyring.Decrypt(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
-			if err != nil {
-				return fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
-			}
-			if len(priv) != ed25519.PrivateKeySize {
-				return fmt.Errorf("signing key %s: wrong private key size", k.KID)
-			}
-			sk.priv = ed25519.PrivateKey(priv)
+		if keep {
+			keys[k.KID] = sk
 		}
-		keys[k.KID] = sk
 	}
 	l.mu.Lock()
 	l.keys, l.lastReload = keys, now
 	l.mu.Unlock()
 	return nil
+}
+
+func (l *Local) cachedActiveKeys() map[string]ed25519.PrivateKey {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	cached := make(map[string]ed25519.PrivateKey, len(l.keys))
+	for id, k := range l.keys {
+		if k.retired.IsZero() && k.priv != nil {
+			cached[id] = k.priv
+		}
+	}
+	return cached
+}
+
+func (l *Local) loadSigningKey(ctx context.Context, k store.SigningKey, now time.Time, cached map[string]ed25519.PrivateKey) (signingKey, bool, error) {
+	sk := signingKey{pub: ed25519.PublicKey(k.PublicKey), created: time.UnixMilli(k.CreatedMs)}
+	if k.RetiredMs != 0 {
+		sk.retired = time.UnixMilli(k.RetiredMs)
+		if now.Sub(sk.retired) > keyOverlap {
+			return signingKey{}, false, nil
+		}
+		return sk, true, nil
+	}
+	if prev, ok := cached[k.KID]; ok {
+		sk.priv = prev
+		return sk, true, nil
+	}
+	priv, err := l.opts.Keyring.Decrypt(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
+	if err != nil {
+		return signingKey{}, false, fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
+	}
+	if len(priv) != ed25519.PrivateKeySize {
+		return signingKey{}, false, fmt.Errorf("signing key %s: wrong private key size", k.KID)
+	}
+	sk.priv = ed25519.PrivateKey(priv)
+	return sk, true, nil
 }
 
 // active returns the newest active signing key.
@@ -262,30 +338,135 @@ func (l *Local) EnsureSigningKey(ctx context.Context) error {
 	return l.ReloadKeys(ctx)
 }
 
+// RotateSigningKeysCommands builds the Raft commands that create a fresh
+// active signing key and retire every existing active or overlap-window key
+// with no verification overlap (RetiredMs = 1).
+func RotateSigningKeysCommands(keyring Keyring, stored []store.SigningKey, now time.Time) (kid string, cmds []*pb.Command, err error) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", nil, fmt.Errorf("generate signing key: %w", err)
+	}
+	kid = uuid.NewString()
+	enc, err := keyring.Encrypt(priv, privateKeyAAD(kid))
+	if err != nil {
+		return "", nil, fmt.Errorf("encrypt signing key: %w", err)
+	}
+	createCmd, err := cluster.NewPutSigningKey("signing-key:"+kid, kid, cluster.SigningKeyDocument{Alg: jwtAlg, PublicKey: pub, PrivateKeyEnc: enc})
+	if err != nil {
+		return "", nil, err
+	}
+	cmds = make([]*pb.Command, 0, 1+len(stored))
+	cmds = append(cmds, createCmd)
+	for _, k := range stored {
+		if k.KID == kid || (k.RetiredMs != 0 && now.Sub(time.UnixMilli(k.RetiredMs)) > keyOverlap) {
+			continue
+		}
+		// Fresh UUID request ID so keys already retired with "retire:<kid>"
+		// are not deduplicated and have their overlap ended immediately.
+		revokeCmd, err := cluster.NewPutSigningKey("revoke-signing-key:"+uuid.NewString(), k.KID, cluster.SigningKeyDocument{
+			Alg: k.Alg, PublicKey: k.PublicKey, PrivateKeyEnc: k.PrivateKeyEnc, RetiredMs: 1,
+		})
+		if err != nil {
+			return "", nil, err
+		}
+		cmds = append(cmds, revokeCmd)
+	}
+	return kid, cmds, nil
+}
+
+// RotateSigningKeysImmediately creates a new active signing key and retires
+// all previous active and overlap-window keys with no verification overlap
+// (RetiredMs = 1). Use after removing a voter so the removed node cannot mint
+// access tokens with keys it still holds (audit #10).
+func (l *Local) RotateSigningKeysImmediately(ctx context.Context) error {
+	stored, err := l.opts.State.ListSigningKeys(ctx)
+	if err != nil {
+		return err
+	}
+	kid, cmds, err := RotateSigningKeysCommands(l.opts.Keyring, stored, l.opts.Now())
+	if err != nil {
+		return err
+	}
+	if _, err := l.apply(ctx, cmds[0]); err != nil {
+		return fmt.Errorf("store signing key: %w", err)
+	}
+	for _, revokeCmd := range cmds[1:] {
+		if _, err := l.apply(ctx, revokeCmd); err != nil {
+			return fmt.Errorf("revoke signing key %s: %w", revokeCmd.GetPutEntity().GetId(), err)
+		}
+	}
+	l.opts.Logger.Info("rotated access token signing keys immediately", "kid", kid)
+	return l.ReloadKeys(ctx)
+}
+
 // RunKeyMaintenance keeps the signing keys current: the leader rotates them,
-// every node reloads them regularly.
+// every node reloads them regularly and promptly after FSM changes.
 // While no active key is loaded, for example on a voter that has not caught
 // up with the leader yet, it retries every keyRetryInterval instead.
 func (l *Local) RunKeyMaintenance(ctx context.Context, isLeader func() bool, interval time.Duration) {
+	var changes <-chan struct{}
+	if sub := l.changeSource(); sub != nil {
+		ch, unsubscribe := sub()
+		defer unsubscribe()
+		changes = ch
+	}
+	throttle := min(time.Second, interval)
+	if throttle <= 0 {
+		throttle = time.Second
+	}
 	for {
-		var err error
-		if isLeader() {
-			err = l.EnsureSigningKey(ctx)
-		} else {
-			err = l.ReloadKeys(ctx)
+		l.maintainSigningKeysOnce(ctx, isLeader)
+		wait := l.keyMaintenanceWait(isLeader, changes != nil, interval)
+		if !l.waitKeyMaintenance(ctx, wait, throttle, changes) {
+			return
 		}
-		if err != nil && ctx.Err() == nil {
-			l.opts.Logger.Warn("signing key maintenance failed", "err", err)
-		}
-		wait := interval
-		if _, _, ok := l.active(); !ok {
-			wait = min(interval, keyRetryInterval)
-		}
+	}
+}
+
+func (l *Local) maintainSigningKeysOnce(ctx context.Context, isLeader func() bool) {
+	var err error
+	if isLeader() {
+		err = l.EnsureSigningKey(ctx)
+	} else {
+		err = l.ReloadKeys(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		l.opts.Logger.Warn("signing key maintenance failed", "err", err)
+	}
+}
+
+func (l *Local) keyMaintenanceWait(isLeader func() bool, hasChanges bool, interval time.Duration) time.Duration {
+	wait := interval
+	if !hasChanges && !isLeader() {
+		wait = min(interval, reloadMinInterval)
+	}
+	if _, _, ok := l.active(); !ok {
+		wait = min(interval, keyRetryInterval)
+	}
+	return wait
+}
+
+func (l *Local) waitKeyMaintenance(ctx context.Context, wait, throttle time.Duration, changes <-chan struct{}) bool {
+	timer := time.NewTimer(wait)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return false
+	case <-timer.C:
+		return true
+	case <-changes:
+		timer.Stop()
+		t := time.NewTimer(throttle)
 		select {
 		case <-ctx.Done():
-			return
-		case <-time.After(wait):
+			t.Stop()
+			return false
+		case <-t.C:
 		}
+		if err := l.ReloadKeys(ctx); err != nil && ctx.Err() == nil {
+			l.opts.Logger.Warn("reloading signing keys after state change failed", "err", err)
+		}
+		return true
 	}
 }
 
@@ -318,7 +499,7 @@ func (l *Local) Setup(ctx context.Context, token, username, displayName, passwor
 	if err := CheckPassword(password); err != nil {
 		return Tokens{}, err
 	}
-	hash, err := HashPassword(password)
+	hash, err := HashPasswordContext(ctx, password)
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -351,37 +532,91 @@ func CheckPassword(password string) error {
 	return nil
 }
 
-// Login checks the credentials with throttling per account and per IP
+// Login checks the credentials with throttling per account, account+IP, and IP
 // (FA-AUTH-04) and starts a session.
 func (l *Local) Login(ctx context.Context, username, password, clientIP string) (Tokens, error) {
 	now := l.opts.Now()
-	accountKey := "u:" + strings.ToLower(strings.TrimSpace(username))
-	ipKey := "ip:" + clientIP
-	if wait := max(l.accounts.Wait(accountKey, now), l.ips.Wait(ipKey, now)); wait > 0 {
+	normIP := ratelimit.NormalizeIPKeyString(clientIP)
+	ipKey := "ip:" + normIP
+	trimmed := strings.TrimSpace(username)
+	if len(trimmed) == 0 || len(trimmed) > 64 {
+		// Never store unbounded usernames in the throttle maps.
+		if wait := l.ips.Reserve(ipKey, now); wait > 0 {
+			return Tokens{}, &ThrottledError{RetryAfter: wait}
+		}
+		if len(password) > MaxPasswordLen {
+			password = password[:MaxPasswordLen]
+		}
+		if err := DummyVerifyContext(ctx, password); err != nil {
+			l.ips.CancelReserved(ipKey)
+			return Tokens{}, err
+		}
+		l.ips.FailReserved(ipKey, now)
+		return Tokens{}, ErrInvalidCredentials
+	}
+
+	folded := asciiLower(trimmed)
+	accountKey := "u:" + folded
+	accountIPKey := "uip:" + folded + "|" + normIP
+
+	if wait := l.accountIPs.Reserve(accountIPKey, now); wait > 0 {
 		return Tokens{}, &ThrottledError{RetryAfter: wait}
 	}
+	if wait := l.accounts.Reserve(accountKey, now); wait > 0 {
+		l.accountIPs.CancelReserved(accountIPKey)
+		return Tokens{}, &ThrottledError{RetryAfter: wait}
+	}
+	if wait := l.ips.Reserve(ipKey, now); wait > 0 {
+		l.accountIPs.CancelReserved(accountIPKey)
+		l.accounts.CancelReserved(accountKey)
+		return Tokens{}, &ThrottledError{RetryAfter: wait}
+	}
+	failAll := func() {
+		l.accountIPs.FailReserved(accountIPKey, now)
+		l.accounts.FailReserved(accountKey, now)
+		l.ips.FailReserved(ipKey, now)
+	}
+	cancelAll := func() {
+		l.accountIPs.CancelReserved(accountIPKey)
+		l.accounts.CancelReserved(accountKey)
+		l.ips.CancelReserved(ipKey)
+	}
+
 	if len(password) > MaxPasswordLen {
 		// No stored password is that long. Hash a bounded prefix only to keep
 		// the timing of a normal failure, then fail.
-		DummyVerify(password[:MaxPasswordLen])
-		l.fail(accountKey, ipKey, now)
+		if err := DummyVerifyContext(ctx, password[:MaxPasswordLen]); err != nil {
+			cancelAll()
+			return Tokens{}, err
+		}
+		failAll()
 		return Tokens{}, ErrInvalidCredentials
 	}
-	u, err := l.opts.State.GetUserByUsername(ctx, strings.TrimSpace(username))
+	u, err := l.opts.State.GetUserByUsername(ctx, trimmed)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		DummyVerify(password)
-		l.fail(accountKey, ipKey, now)
+		if derr := DummyVerifyContext(ctx, password); derr != nil {
+			cancelAll()
+			return Tokens{}, derr
+		}
+		failAll()
 		return Tokens{}, ErrInvalidCredentials
 	case err != nil:
+		cancelAll()
 		return Tokens{}, err
 	}
-	ok, _, err := VerifyPassword(password, u.PasswordHash)
+	ok, _, err := VerifyPasswordContext(ctx, password, u.PasswordHash)
+	if errors.Is(err, ErrPasswordBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		cancelAll()
+		return Tokens{}, err
+	}
 	if err != nil || !ok || u.Disabled {
-		l.fail(accountKey, ipKey, now)
+		failAll()
 		return Tokens{}, ErrInvalidCredentials
 	}
-	l.accounts.Succeed(accountKey)
+	l.accountIPs.SucceedReserved(accountIPKey)
+	l.accounts.SucceedReserved(accountKey)
+	l.ips.CancelReserved(ipKey)
 	if err := l.checkTenant(ctx, u.TenantID); err != nil {
 		return Tokens{}, err
 	}
@@ -410,30 +645,35 @@ func (l *Local) checkTenant(ctx context.Context, tenantID string) error {
 	return nil
 }
 
-func (l *Local) fail(accountKey, ipKey string, now time.Time) {
-	l.accounts.Fail(accountKey, now)
-	l.ips.Fail(ipKey, now)
-}
-
 // startSession creates a token family and the first token pair.
 func (l *Local) startSession(ctx context.Context, u store.User) (Tokens, error) {
 	refresh, err := NewOpaqueToken()
 	if err != nil {
 		return Tokens{}, err
 	}
+	familyID := uuid.NewString()
 	expires := l.opts.Now().Add(RefreshTTL)
-	cmd := cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), uuid.NewString(), expires.UnixMilli())
+	level, err := l.opts.State.CommandLevel(ctx)
+	if err != nil {
+		return Tokens{}, err
+	}
+	var cmd *pb.Command
+	if cluster.EffectiveCommandLevel(level) >= cluster.HardeningCommandLevel {
+		cmd = cluster.NewCreateSessionChecked(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli(), cluster.SessionCheck{ExpectedUserRevision: u.Revision, ExpectedPasswordHash: u.PasswordHash})
+	} else {
+		cmd = cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli())
+	}
 	if _, err := l.apply(ctx, cmd); err != nil {
 		return Tokens{}, err
 	}
-	access, accessExp, err := l.issue(ctx, u)
+	access, accessExp, err := l.issue(ctx, u, familyID)
 	if err != nil {
 		return Tokens{}, err
 	}
 	return Tokens{AccessToken: access, AccessExpires: accessExp, RefreshToken: refresh, RefreshExpires: expires}, nil
 }
 
-func (l *Local) issue(ctx context.Context, u store.User) (string, time.Time, error) {
+func (l *Local) issue(ctx context.Context, u store.User, familyID string) (string, time.Time, error) {
 	kid, key, ok := l.active()
 	if !ok {
 		// A voter that started before it had caught up with the leader
@@ -447,9 +687,13 @@ func (l *Local) issue(ctx context.Context, u store.User) (string, time.Time, err
 	}
 	now := l.opts.Now()
 	exp := now.Add(AccessTTL)
+	jti := uuid.NewString()
+	if familyID != "" {
+		jti = familyID + ":" + jti
+	}
 	token, err := SignAccessToken(kid, key.priv, Claims{
 		Issuer: Issuer, Audience: Audience, Subject: u.ID, TenantID: u.TenantID, Roles: []string{u.Role},
-		IssuedAt: now.Unix(), NotBefore: now.Unix(), ExpiresAt: exp.Unix(), ID: uuid.NewString(),
+		IssuedAt: now.Unix(), NotBefore: now.Unix(), ExpiresAt: exp.Unix(), ID: jti,
 	})
 	return token, exp, err
 }
@@ -492,19 +736,31 @@ func (l *Local) Refresh(ctx context.Context, refreshToken string) (Tokens, error
 		}
 		return Tokens{}, err
 	}
-	access, accessExp, err := l.issue(ctx, u)
+	familyID := ""
+	if s, serr := l.opts.State.GetSession(ctx, HashToken(next)); serr == nil {
+		familyID = s.FamilyID
+	}
+	access, accessExp, err := l.issue(ctx, u, familyID)
 	if err != nil {
 		return Tokens{}, err
 	}
 	return Tokens{AccessToken: access, AccessExpires: accessExp, RefreshToken: next, RefreshExpires: expires}, nil
 }
 
-// Logout revokes the token family of a refresh token; unknown tokens are ignored.
+// Logout revokes the token family of a refresh token; unknown tokens are ignored
+// only after syncing with the leader when SyncRead is configured.
 func (l *Local) Logout(ctx context.Context, refreshToken string) error {
 	if refreshToken == "" {
 		return nil
 	}
-	s, err := l.opts.State.GetSession(ctx, HashToken(refreshToken))
+	hash := HashToken(refreshToken)
+	s, err := l.opts.State.GetSession(ctx, hash)
+	if errors.Is(err, store.ErrNotFound) && l.opts.SyncRead != nil {
+		if serr := l.opts.SyncRead(ctx); serr != nil {
+			return cluster.ErrNotApplied
+		}
+		s, err = l.opts.State.GetSession(ctx, hash)
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return nil
 	}
@@ -518,28 +774,35 @@ func (l *Local) Logout(ctx context.Context, refreshToken string) error {
 // ChangePassword verifies the current password and stores the new one; the
 // FSM revokes all sessions of the user (the caller starts a new one).
 func (l *Local) ChangePassword(ctx context.Context, p Principal, current, next string) (Tokens, error) {
+	// Check the new password policy before Argon2 verification or clearing the
+	// account throttle counter.
+	if err := CheckPassword(next); err != nil {
+		return Tokens{}, err
+	}
 	u, err := l.opts.State.GetUser(ctx, p.TenantID, p.UserID)
 	if err != nil {
 		return Tokens{}, err
 	}
 	// A stolen access token must not allow unlimited guessing (FA-AUTH-04).
 	now := l.opts.Now()
-	accountKey := "u:" + strings.ToLower(u.Username)
-	if wait := l.accounts.Wait(accountKey, now); wait > 0 {
+	accountKey := "u:" + asciiLower(u.Username)
+	if wait := l.accounts.Reserve(accountKey, now); wait > 0 {
 		return Tokens{}, &ThrottledError{RetryAfter: wait}
 	}
 	if len(current) > MaxPasswordLen {
 		current = ""
 	}
-	if ok, _, err := VerifyPassword(current, u.PasswordHash); err != nil || !ok {
-		l.accounts.Fail(accountKey, now)
-		return Tokens{}, ErrInvalidCredentials
-	}
-	l.accounts.Succeed(accountKey)
-	if err := CheckPassword(next); err != nil {
+	ok, _, err := VerifyPasswordContext(ctx, current, u.PasswordHash)
+	if errors.Is(err, ErrPasswordBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		l.accounts.CancelReserved(accountKey)
 		return Tokens{}, err
 	}
-	hash, err := HashPassword(next)
+	if err != nil || !ok {
+		l.accounts.FailReserved(accountKey, now)
+		return Tokens{}, ErrInvalidCredentials
+	}
+	l.accounts.SucceedReserved(accountKey)
+	hash, err := HashPasswordContext(ctx, next)
 	if err != nil {
 		return Tokens{}, err
 	}
@@ -549,6 +812,11 @@ func (l *Local) ChangePassword(ctx context.Context, p Principal, current, next s
 	if err != nil {
 		return Tokens{}, err
 	}
+	actorName := p.Username
+	if actorName == "" {
+		actorName = u.Username
+	}
+	cmd.Actor = &pb.Actor{Kind: pb.Actor_KIND_USER, Id: p.UserID, Name: actorName}
 	if _, err := l.apply(ctx, cmd); err != nil {
 		return Tokens{}, err
 	}
@@ -561,7 +829,8 @@ func (l *Local) ChangePassword(ctx context.Context, p Principal, current, next s
 
 // Authenticate implements Authenticator: a valid bearer token of an existing,
 // enabled user. The role comes from the current user record, so role changes
-// apply immediately.
+// apply immediately. Tokens bound to a refresh family are rejected once that
+// family is revoked.
 func (l *Local) Authenticate(r *http.Request) (Principal, error) {
 	header := r.Header.Get("Authorization")
 	token, ok := strings.CutPrefix(header, "Bearer ")
@@ -579,7 +848,15 @@ func (l *Local) Authenticate(r *http.Request) (Principal, error) {
 	if err := l.checkTenant(r.Context(), u.TenantID); err != nil {
 		return Principal{}, err
 	}
-	return Principal{UserID: u.ID, Username: u.Username, TenantID: u.TenantID, Roles: []Role{Role(u.Role)},
+	var sessionFamilyID string
+	if familyID, _, hasFamily := strings.Cut(c.ID, ":"); hasFamily && familyID != "" {
+		revoked, err := l.opts.State.IsSessionFamilyRevoked(r.Context(), familyID)
+		if err != nil || revoked {
+			return Principal{}, ErrUnauthenticated
+		}
+		sessionFamilyID = familyID
+	}
+	return Principal{UserID: u.ID, Username: u.Username, TenantID: u.TenantID, SessionFamilyID: sessionFamilyID, Roles: []Role{Role(u.Role)},
 		ExpiresAt: time.Unix(c.ExpiresAt, 0)}, nil
 }
 

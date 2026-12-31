@@ -66,6 +66,8 @@ Then open `http://localhost:8080/setup` and create the first administrator.
 | [Push monitors](docs/operations/push-monitors.md) | Cron jobs and systems that report on their own |
 | [Status pages](docs/operations/status-pages.md) | Public pages, rights, reverse proxy |
 | [Client certificates (mTLS)](docs/operations/mtls-monitors.md) | HTTP monitors for targets with mTLS |
+| [Secret placeholders](docs/operations/secret-placeholders.md) | `${{Name}}` in request bodies and webhook templates |
+| [Key rotation](docs/operations/key-rotation.md) | Replacing the master key and the data keys |
 | [Release](docs/operations/release.md) | Process, verification and failure cases |
 
 ## Development

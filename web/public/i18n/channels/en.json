@@ -93,7 +93,7 @@
       "url": "URL",
       "method": "Method",
       "body": "Body template (optional)",
-      "bodyHint": "JSON with placeholders such as {{monitor.name}} and {{status}}.",
+      "bodyHint": "JSON with placeholders such as {{ example }} and {{ status }}.",
       "headers": "Headers",
       "headersHint": "Stored header values are hidden. Leave a value unchanged to keep it.",
       "headerKey": "Name",

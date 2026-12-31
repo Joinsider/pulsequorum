@@ -151,3 +151,45 @@ func TestPutMonitorReportsStatementFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestSeriesResolverReverifiesCachedIDAfterDeletion(t *testing.T) {
+	t.Parallel()
+	m := openMetrics(t, t.TempDir())
+	ctx := context.Background()
+
+	var oldID int64
+	if err := m.writeSeries(ctx, "seed", func(_ *metricsdb.Queries, series *seriesResolver) error {
+		var err error
+		oldID, err = series.id(ctx, "t-old", "m1", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate an out-of-band delete leaving the cache stale, then reuse the
+	// freed ID for another tenant.
+	if _, err := m.db.writer.ExecContext(ctx, "DELETE FROM series WHERE id = ?", oldID); err != nil {
+		t.Fatal(err)
+	}
+	var otherID int64
+	if err := m.writeSeries(ctx, "other", func(_ *metricsdb.Queries, series *seriesResolver) error {
+		var err error
+		otherID, err = series.id(ctx, "t-new", "m2", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Stale cache entry for t-old must be re-verified and must NOT return t-new's ID.
+	var resolvedOld int64
+	if err := m.writeSeries(ctx, "re-resolve", func(_ *metricsdb.Queries, series *seriesResolver) error {
+		var err error
+		resolvedOld, err = series.id(ctx, "t-old", "m1", "")
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if resolvedOld == otherID {
+		t.Fatalf("stale cache reused another tenant's series ID %d", otherID)
+	}
+}

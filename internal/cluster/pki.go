@@ -41,11 +41,17 @@ type CADocument struct {
 // JoinTokenDocument is the JSON document of a join token inside PutEntity.
 // SecretHash is pki.HashSecret of the secret; the secret itself never arrives.
 type JoinTokenDocument struct {
-	SecretHash string `json:"secretHash"`
-	Role       string `json:"role"`
-	TenantID   string `json:"tenantId,omitempty"`
-	ExpiresMs  int64  `json:"expiresMs"`
+	SecretHash      string `json:"secretHash"`
+	Role            string `json:"role"`
+	TenantID        string `json:"tenantId,omitempty"`
+	ExpiresMs       int64  `json:"expiresMs"`
+	CAFingerprint   string `json:"caFingerprint,omitempty"`
+	CreatedByUserID string `json:"createdByUserId,omitempty"`
 }
+
+// revokedProbeFallbackTTLMs is used when revoking a probe with no recorded
+// certificate expiry (matches pki.LeafValidity = 90 days).
+const revokedProbeFallbackTTLMs = int64(90 * 24 * time.Hour / time.Millisecond)
 
 // JoinTokenResult is the result of RedeemJoinToken: the role and tenant the
 // joining node is granted.
@@ -66,10 +72,12 @@ func NewPutJoinToken(requestID, tokenID string, doc JoinTokenDocument) (*pb.Comm
 	return newPut(requestID, doc.TenantID, pb.EntityKind_ENTITY_KIND_JOIN_TOKEN, tokenID, doc, 0)
 }
 
-// NewDeleteJoinToken builds a platform-level command that deletes a join token.
-func NewDeleteJoinToken(requestID, tokenID string) *pb.Command {
+// NewDeleteJoinToken builds the command that revokes an open join token.
+// tenantID is the tenant of a private probe token, else empty.
+func NewDeleteJoinToken(requestID, tenantID, tokenID string) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: requestID,
+		TenantId:  tenantID,
 		Payload:   &pb.Command_DeleteEntity{DeleteEntity: &pb.DeleteEntity{Kind: pb.EntityKind_ENTITY_KIND_JOIN_TOKEN, Id: tokenID}},
 	})
 }
@@ -186,16 +194,39 @@ func applyPutJoinToken(ctx context.Context, tx store.StateTx, cmd *pb.Command, p
 		}
 	}
 
-	_, err := tx.GetJoinToken(ctx, id)
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel && doc.CAFingerprint != "" {
+		active, _, err := clusterCAs(ctx, tx)
+		if err != nil {
+			return nil, err
+		}
+		if active.Fingerprint != doc.CAFingerprint {
+			return nil, &CommandError{Code: CodeConflict, Message: "the pinned cluster CA is no longer active"}
+		}
+	}
+
+	_, err = tx.GetJoinToken(ctx, id)
 	switch {
 	case err == nil:
 		return nil, &CommandError{Code: CodeConflict, Message: "join token already exists"}
 	case !errors.Is(err, store.ErrNotFound):
 		return nil, err
 	}
+	// Below the level the creator is not stored: voters of the previous version
+	// ignore the field, and the state of all voters has to stay equal.
+	createdBy := ""
+	if level >= HardeningCommandLevel {
+		createdBy = doc.CreatedByUserID
+		if createdBy == "" && cmd.GetActor().GetKind() == pb.Actor_KIND_USER {
+			createdBy = cmd.GetActor().GetId()
+		}
+	}
 	err = tx.InsertJoinToken(ctx, store.JoinToken{
 		ID: id, SecretHash: doc.SecretHash, Role: doc.Role, TenantID: doc.TenantID,
-		ExpiresMs: doc.ExpiresMs, CreatedMs: issuedAt,
+		ExpiresMs: doc.ExpiresMs, CreatedMs: issuedAt, CreatedByUserID: createdBy,
 	})
 	if err != nil {
 		return nil, storeError(err)
@@ -271,7 +302,18 @@ func checkPrivateProbeQuota(ctx context.Context, tx store.StateTx, tn store.Tena
 	if err != nil {
 		return storeError(err)
 	}
-	if probes+openTokens >= *lim.MaxPrivateProbes {
+	redeemedPending := 0
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if level >= HardeningCommandLevel {
+		redeemedPending, err = tx.CountUnregisteredRedeemedTenantJoinTokens(ctx, tn.ID, issuedAt)
+		if err != nil {
+			return storeError(err)
+		}
+	}
+	if probes+openTokens+redeemedPending >= *lim.MaxPrivateProbes {
 		return &CommandError{
 			Code:    CodeLimitExceeded,
 			Message: fmt.Sprintf("private probe limit reached: plan %q allows %d private probes", tn.Plan, *lim.MaxPrivateProbes),
@@ -280,7 +322,24 @@ func checkPrivateProbeQuota(ctx context.Context, tx store.StateTx, tn store.Tena
 	return nil
 }
 
-func applyDeleteJoinToken(ctx context.Context, tx store.StateTx, id string) (json.RawMessage, error) {
+func applyDeleteJoinToken(ctx context.Context, tx store.StateTx, tenantID, id string) (json.RawMessage, error) {
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if level >= HardeningCommandLevel {
+		jt, err := tx.GetJoinToken(ctx, id)
+		if err != nil {
+			return nil, storeError(err)
+		}
+		switch {
+		case jt.TenantID != tenantID:
+			return nil, storeError(store.ErrNotFound)
+		case jt.UsedMs != 0:
+			// The caller would otherwise take the node for locked out.
+			return nil, &CommandError{Code: CodeConflict, Message: "the join token was already used; remove the node instead"}
+		}
+	}
 	if err := tx.DeleteJoinToken(ctx, id); err != nil {
 		return nil, storeError(err)
 	}
@@ -362,19 +421,79 @@ func applyRevokeNode(ctx context.Context, tx store.StateTx, cmd *pb.Command, r *
 		}
 	}
 	now := cmd.GetIssuedAtMs()
-	if err := tx.PutRevokedNode(ctx, store.RevokedNode{NodeID: id, RevokedMs: now}); err != nil {
-		return nil, storeError(err)
+	rn, err := buildRevokedNode(ctx, tx, r, existing, nodeErr == nil, level, now)
+	if err != nil {
+		return nil, err
 	}
-	// The registry entry goes with the node (ADR 0017).
-	if err := tx.DeleteNode(ctx, id); err != nil {
-		return nil, storeError(err)
-	}
-	if level >= ProbeCommandLevel {
-		if err := clearRevokedProbeAlerts(ctx, tx, id, existing, nodeErr == nil, now); err != nil {
-			return nil, err
-		}
+	if err := applyRevokeNodeWrites(ctx, tx, revokeNodeState{
+		id: id, rn: rn, existing: existing, hasExisting: nodeErr == nil, level: level, now: now,
+	}); err != nil {
+		return nil, err
 	}
 	return json.Marshal(RevokeNodeResult{RevokedMs: now})
+}
+
+type revokeNodeState struct {
+	id          string
+	rn          store.RevokedNode
+	existing    store.Node
+	hasExisting bool
+	level       uint32
+	now         int64
+}
+
+func buildRevokedNode(ctx context.Context, tx store.StateTx, r *pb.RevokeNode, existing store.Node, hasExisting bool, level uint32, now int64) (store.RevokedNode, error) {
+	rn := store.RevokedNode{NodeID: r.GetNodeId(), RevokedMs: now}
+	if level < HardeningCommandLevel {
+		return rn, nil
+	}
+	role := r.GetRole()
+	if role == "" && hasExisting {
+		role = existing.Role
+	}
+	notAfter := r.GetNotAfterMs()
+	if notAfter == 0 {
+		maxNotAfter, err := tx.MaxIssuedCertNotAfter(ctx, r.GetNodeId())
+		if err != nil {
+			return store.RevokedNode{}, storeError(err)
+		}
+		notAfter = maxNotAfter
+	}
+	if notAfter == 0 && role == store.NodeRoleProbe {
+		notAfter = now + revokedProbeFallbackTTLMs
+	}
+	rn.Role = role
+	rn.NotAfterMs = notAfter
+	return rn, nil
+}
+
+func applyRevokeNodeWrites(ctx context.Context, tx store.StateTx, st revokeNodeState) error {
+	if err := tx.PutRevokedNode(ctx, st.rn); err != nil {
+		return storeError(err)
+	}
+	// The registry entry goes with the node (ADR 0017).
+	if err := tx.DeleteNode(ctx, st.id); err != nil {
+		return storeError(err)
+	}
+	// Immediately invalidate local JWT signing keys on voter removal so a
+	// removed voter cannot mint tokens even if the leader restarts before
+	// OnVoterRemoved finishes (ADR 0049, X-dca9be78e0).
+	if st.level >= HardeningCommandLevel && st.rn.Role == store.NodeRoleVoter {
+		if err := tx.RevokeAllSigningKeys(ctx); err != nil {
+			return storeError(err)
+		}
+	}
+	if st.level >= ProbeCommandLevel {
+		if err := clearRevokedProbeAlerts(ctx, tx, st.id, st.existing, st.hasExisting, st.now); err != nil {
+			return err
+		}
+	}
+	if st.level >= HardeningCommandLevel {
+		if err := tx.PruneRevokedNodes(ctx, st.now); err != nil {
+			return storeError(err)
+		}
+	}
+	return nil
 }
 
 func checkTenantProbeRevocation(cmd *pb.Command, existing store.Node, nodeErr error) error {

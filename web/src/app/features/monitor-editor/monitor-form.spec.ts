@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 The Pulsequorum Authors
 
-import { FormGroup } from '@angular/forms';
+import { FormArray, FormGroup } from '@angular/forms';
 import { describe, expect, it } from 'vitest';
 import { Monitor } from '../../api/gen/model';
 import {
@@ -13,7 +13,7 @@ import {
   newRequestKey,
   replaceConfig,
 } from './monitor-form';
-import { JsonSchema } from './schema-form';
+import { JsonSchema, MapEntry, SecretControl } from './schema-form';
 
 const HTTP_SCHEMA: JsonSchema = {
   type: 'object',
@@ -152,15 +152,16 @@ describe('form validation', () => {
     expect(form.controls['intervalSeconds'].valid).toBe(true);
   });
 
-  it('limits the timeout to 80 % of the interval and re-checks it when the interval changes', () => {
-    const form = filled({ intervalSeconds: 60, timeoutSeconds: 48 });
-    expect(form.controls['timeoutSeconds'].valid).toBe(true);
+  it('limits the timeout to 80 % of the interval capped at 48 s and re-checks it when the interval changes', () => {
+    const form = filled({ intervalSeconds: 30, timeoutSeconds: 25 });
+    expect(form.controls['timeoutSeconds'].errors).toEqual({ timeoutLimit: { max: 24 } });
 
-    form.controls['timeoutSeconds'].setValue(49);
-    expect(form.controls['timeoutSeconds'].errors).toEqual({ timeoutLimit: { max: 48 } });
+    form.controls['intervalSeconds'].setValue(60);
+    expect(form.controls['timeoutSeconds'].valid).toBe(true);
 
     form.controls['intervalSeconds'].setValue(100);
-    expect(form.controls['timeoutSeconds'].valid).toBe(true);
+    form.controls['timeoutSeconds'].setValue(49);
+    expect(form.controls['timeoutSeconds'].errors).toEqual({ timeoutLimit: { max: 48 } });
   });
 
   it('checks the timeout on creation with a prefilled interval', () => {
@@ -221,5 +222,71 @@ describe('newRequestKey', () => {
 
   it('returns a different key on every call', () => {
     expect(newRequestKey()).not.toBe(newRequestKey());
+  });
+});
+
+const BODY_SCHEMA: JsonSchema = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['url'],
+  properties: {
+    url: { type: 'string', format: 'uri' },
+    body: { type: 'string', maxLength: 65536 },
+    bodySecrets: {
+      type: 'object',
+      additionalProperties: { type: 'string', writeOnly: true, minLength: 1, maxLength: 4096 },
+    },
+  },
+};
+
+/** An HTTP monitor form whose body is `body`; `stored` holds the stored secret rows by name. */
+function withBody(body: string, stored: Record<string, string> = {}): FormGroup {
+  const form = createMonitorForm();
+  form.patchValue(monitorFormValue(MONITOR));
+  replaceConfig(form, BODY_SCHEMA, { url: 'https://shop.example', body });
+  const rows = form.get('config.bodySecrets') as FormArray;
+  for (const [name, value] of Object.entries(stored)) {
+    rows.push(new MapEntry(name, new SecretControl(value, [], false), true));
+  }
+  return form;
+}
+
+/** Adds a typed secret row, as the placeholder editor does for a new name. */
+function typeSecret(form: FormGroup, name: string, value: string): void {
+  const rows = form.get('config.bodySecrets') as FormArray;
+  rows.push(new MapEntry(name, new SecretControl(value, [], false), false));
+}
+
+describe('monitorInputOf with placeholder secrets (ADR 0049)', () => {
+  it('omits bodySecrets when the body has no placeholder', () => {
+    const form = withBody('{"plain":true}');
+    const config = monitorInputOf(form, BODY_SCHEMA).config as Record<string, unknown>;
+    expect(config).not.toHaveProperty('bodySecrets');
+    expect(config['body']).toBe('{"plain":true}');
+  });
+
+  it('omits bodySecrets when no secret is entered, so the body is sent unchanged', () => {
+    const form = withBody('token=${{Token}}');
+    typeSecret(form, 'Token', '');
+    const config = monitorInputOf(form, BODY_SCHEMA).config as Record<string, unknown>;
+    expect(config).not.toHaveProperty('bodySecrets');
+    expect(config['body']).toBe('token=${{Token}}');
+  });
+
+  it('sends the typed value and the mask of a stored value for the names of the body', () => {
+    const form = withBody('a=${{Typed}} b=${{Stored}}', { Stored: '***' });
+    typeSecret(form, 'Typed', 's3cret');
+    const config = monitorInputOf(form, BODY_SCHEMA).config as Record<string, unknown>;
+    expect(config['bodySecrets']).toEqual({ Typed: 's3cret', Stored: '***' });
+  });
+
+  it('leaves a stored secret out while its placeholder is gone and keeps it for a return', () => {
+    const form = withBody('no placeholder', { Token: '***' });
+    const gone = monitorInputOf(form, BODY_SCHEMA).config as Record<string, unknown>;
+    expect(gone).not.toHaveProperty('bodySecrets');
+
+    form.get('config.body')?.setValue('again ${{Token}}');
+    const back = monitorInputOf(form, BODY_SCHEMA).config as Record<string, unknown>;
+    expect(back['bodySecrets']).toEqual({ Token: '***' });
   });
 });

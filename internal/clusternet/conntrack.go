@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"net"
 	"sync"
+	"time"
 
 	"google.golang.org/grpc/credentials"
 )
@@ -26,11 +27,57 @@ type ConnTracker struct {
 type trackedConn struct {
 	net.Conn
 	tracker *ConnTracker
+
+	closeOnce sync.Once
+	mu        sync.Mutex
+	closed    bool
+	onClose   func()
+	timer     *time.Timer
+}
+
+func (c *trackedConn) setOnClose(fn func()) {
+	c.mu.Lock()
+	alreadyClosed := c.closed
+	if !alreadyClosed {
+		c.onClose = fn
+	}
+	c.mu.Unlock()
+	if alreadyClosed && fn != nil {
+		fn()
+	}
+}
+
+func (c *trackedConn) setMaxAge(d time.Duration) {
+	c.mu.Lock()
+	if !c.closed {
+		if c.timer != nil {
+			c.timer.Stop()
+		}
+		c.timer = time.AfterFunc(d, func() { _ = c.Close() })
+	}
+	c.mu.Unlock()
 }
 
 func (c *trackedConn) Close() error {
-	c.tracker.remove(c)
-	return c.Conn.Close()
+	var err error
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		onClose := c.onClose
+		c.onClose = nil
+		timer := c.timer
+		c.timer = nil
+		c.mu.Unlock()
+		if timer != nil {
+			timer.Stop()
+		}
+		c.tracker.remove(c)
+		err = c.Conn.Close()
+		if onClose != nil {
+			onClose()
+		}
+	})
+	return err
 }
 
 // wrap returns the connection to run TLS on.

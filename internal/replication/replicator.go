@@ -48,6 +48,9 @@ type Options struct {
 	// they were stored (ADR 0021). It must not block, and the slice is only valid
 	// during the call. It may be nil.
 	OnStored func([]store.Heartbeat)
+	// IsRevokedNode reports whether nodeID is revoked; catchUp skips streams
+	// owned by revoked nodes so deleted stream_positions are not resurrected.
+	IsRevokedNode func(ctx context.Context, nodeID string) bool
 
 	// Reconnect backoff of push streams and dials (ADR 0006). Defaults 1s and 30s.
 	backoffMin time.Duration

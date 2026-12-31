@@ -30,6 +30,7 @@ import type {
 
 import type {
   JoinToken,
+  OpenJoinToken,
   PrivateProbe,
   PrivateProbeJoinTokenRequest
 } from '../../model';
@@ -90,6 +91,42 @@ type HttpClientObserveOptions = HttpClientOptions & {
 export class ProbesService {
   private readonly http = inject(HttpClient);
 /**
+ * Tenant admins only (interactive logins, never API tokens). Returns the
+ * tokens that were neither used nor have expired. The secret is not
+ * stored and never returned (ADR 0049).
+ * @summary List the open join tokens of the caller's tenant
+ */
+ listPrivateProbeJoinTokens<TData = OpenJoinToken[]>( options?: HttpClientBodyOptions): Observable<TData>;
+ listPrivateProbeJoinTokens<TData = OpenJoinToken[]>( options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ listPrivateProbeJoinTokens<TData = OpenJoinToken[]>( options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  listPrivateProbeJoinTokens<TData = OpenJoinToken[]>(
+     options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.get<TData>(
+      `/api/v1/probes/join-tokens`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.get<TData>(
+      `/api/v1/probes/join-tokens`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.get<TData>(
+      `/api/v1/probes/join-tokens`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+/**
  * Tenant admins only (interactive logins, never API tokens). Issues a
  * one-time token bound to the caller's tenant from the principal. Enforces
  * the tenant's `maxPrivateProbes` limit (counting registered private
@@ -124,6 +161,41 @@ export class ProbesService {
     return this.http.post<TData>(
       `/api/v1/probes/join-tokens`,
       privateProbeJoinTokenRequest,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'body',
+      }
+    );
+  }
+/**
+ * Tenant admins only (interactive logins, never API tokens). Tokens of
+ * other tenants and used or expired tokens answer 404.
+ * @summary Revoke an open join token of the caller's tenant
+ */
+ revokePrivateProbeJoinToken<TData = void>(tokenId: string, options?: HttpClientBodyOptions): Observable<TData>;
+ revokePrivateProbeJoinToken<TData = void>(tokenId: string, options?: HttpClientEventOptions): Observable<HttpEvent<TData>>;
+ revokePrivateProbeJoinToken<TData = void>(tokenId: string, options?: HttpClientResponseOptions): Observable<AngularHttpResponse<TData>>;
+  revokePrivateProbeJoinToken<TData = void>(
+    tokenId: string, options?: HttpClientObserveOptions): Observable<TData | HttpEvent<TData> | AngularHttpResponse<TData>> {
+    if (options?.observe === 'events') {
+      return this.http.delete<TData>(
+      `/api/v1/probes/join-tokens/${tokenId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'events',
+      }
+    );
+    }
+
+    if (options?.observe === 'response') {
+      return this.http.delete<TData>(
+      `/api/v1/probes/join-tokens/${tokenId}`,{
+        ...(options as Omit<NonNullable<typeof options>, 'observe'>),
+        observe: 'response',
+      }
+    );
+    }
+
+    return this.http.delete<TData>(
+      `/api/v1/probes/join-tokens/${tokenId}`,{
         ...(options as Omit<NonNullable<typeof options>, 'observe'>),
         observe: 'body',
       }
@@ -202,6 +274,8 @@ export class ProbesService {
   }
 };
 
+export type ListPrivateProbeJoinTokensClientResult = NonNullable<OpenJoinToken[]>
 export type CreatePrivateProbeJoinTokenClientResult = NonNullable<JoinToken>
+export type RevokePrivateProbeJoinTokenClientResult = NonNullable<void>
 export type ListPrivateProbesClientResult = NonNullable<PrivateProbe[]>
 export type RemovePrivateProbeClientResult = NonNullable<void>

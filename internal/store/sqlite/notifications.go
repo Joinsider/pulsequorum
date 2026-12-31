@@ -55,6 +55,64 @@ func (s *StateStore) DueAlerts(ctx context.Context, nowMs int64, limit int) ([]s
 	return out, nil
 }
 
+// dueAlertsFairSQL selects due pending deliveries excluding suspended tenants,
+// capped per channel and interleaved fairly across tenants and channels. It is
+// written by hand because sqlc cannot parse ROW_NUMBER() window aliases in CTEs.
+const dueAlertsFairSQL = `
+WITH per_channel AS (
+    SELECT o.*,
+           ROW_NUMBER() OVER (
+               PARTITION BY o.tenant_id, o.channel_id
+               ORDER BY o.next_attempt_ms, o.alert_key
+           ) AS rn
+    FROM alert_outbox AS o
+    LEFT JOIN tenants AS t ON t.id = o.tenant_id
+    WHERE o.state = 'pending'
+      AND o.next_attempt_ms <= ?
+      AND (o.tenant_id = '_system' OR COALESCE(t.suspended, 0) = 0)
+),
+per_tenant AS (
+    SELECT *,
+           ROW_NUMBER() OVER (
+               PARTITION BY tenant_id
+               ORDER BY rn, next_attempt_ms, alert_key, channel_id
+           ) AS trn
+    FROM per_channel
+    WHERE rn <= ?
+)
+SELECT tenant_id, alert_key, channel_id, monitor_id, payload_json, attempts,
+       next_attempt_ms, state, last_error, created_ms, updated_ms
+FROM per_tenant
+ORDER BY trn, next_attempt_ms, alert_key, channel_id
+LIMIT ?`
+
+// DueAlertsFair returns pending deliveries of non-suspended tenants due at
+// nowMs, capped at perChannel entries per channel and interleaved fairly.
+func (s *StateStore) DueAlertsFair(ctx context.Context, nowMs int64, perChannel, limit int) ([]store.AlertDelivery, error) {
+	perChannel = clampLimit(perChannel, 5, 50)
+	limit = clampLimit(limit, defaultPageSize, 5000)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rows, err := s.db.reader.QueryContext(ctx, dueAlertsFairSQL, nowMs, perChannel, limit)
+	if err != nil {
+		return nil, mapErr(err)
+	}
+	defer func() { _ = rows.Close() }()
+	out := make([]store.AlertDelivery, 0)
+	for rows.Next() {
+		var r statedb.AlertOutbox
+		if err := rows.Scan(&r.TenantID, &r.AlertKey, &r.ChannelID, &r.MonitorID, &r.PayloadJson,
+			&r.Attempts, &r.NextAttemptMs, &r.State, &r.LastError, &r.CreatedMs, &r.UpdatedMs); err != nil {
+			return nil, mapErr(err)
+		}
+		out = append(out, alertFromRow(r))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, mapErr(err)
+	}
+	return out, nil
+}
+
 // CountPendingAlerts returns the number of outbox entries that are not delivered
 // yet (the pulsequorum_outbox_pending metric, ADR 0025).
 func (s *StateStore) CountPendingAlerts(ctx context.Context) (int, error) {
@@ -96,6 +154,14 @@ func (t *stateTx) PutChannel(ctx context.Context, c store.NotificationChannel, e
 	if err != nil {
 		return fmt.Errorf("put channel: headers: %w", err)
 	}
+	templateSecrets := c.WebhookTemplateSecrets
+	if templateSecrets == nil {
+		templateSecrets = map[string]string{}
+	}
+	templateSecretsJSON, err := json.Marshal(templateSecrets)
+	if err != nil {
+		return fmt.Errorf("put channel: template secrets: %w", err)
+	}
 	events := normalizeTags(c.Events)
 	eventsJSON, err := json.Marshal(events)
 	if err != nil {
@@ -109,8 +175,8 @@ func (t *stateTx) PutChannel(ctx context.Context, c store.NotificationChannel, e
 		return mapErr(t.q.InsertChannel(ctx, statedb.InsertChannelParams{
 			TenantID: c.TenantID, ID: c.ID, Name: c.Name, Kind: c.Kind, UrlEnc: c.URLEnc,
 			WebhookMethod: c.WebhookMethod, WebhookHeadersJson: string(headersJSON), WebhookTemplate: c.WebhookTemplate,
-			EventsJson: string(eventsJSON), IsDefault: boolToInt(c.IsDefault), Revision: revision,
-			CreatedMs: c.CreatedMs, UpdatedMs: c.UpdatedMs,
+			WebhookSecretsJson: string(templateSecretsJSON), EventsJson: string(eventsJSON), IsDefault: boolToInt(c.IsDefault),
+			Revision: revision, CreatedMs: c.CreatedMs, UpdatedMs: c.UpdatedMs,
 		}))
 	}
 	expected, err := toInt64(expectedRevision)
@@ -119,7 +185,8 @@ func (t *stateTx) PutChannel(ctx context.Context, c store.NotificationChannel, e
 	}
 	n, err := t.q.UpdateChannel(ctx, statedb.UpdateChannelParams{
 		Name: c.Name, Kind: c.Kind, UrlEnc: c.URLEnc, WebhookMethod: c.WebhookMethod,
-		WebhookHeadersJson: string(headersJSON), WebhookTemplate: c.WebhookTemplate, EventsJson: string(eventsJSON),
+		WebhookHeadersJson: string(headersJSON), WebhookTemplate: c.WebhookTemplate,
+		WebhookSecretsJson: string(templateSecretsJSON), EventsJson: string(eventsJSON),
 		IsDefault: boolToInt(c.IsDefault), Revision: revision, UpdatedMs: c.UpdatedMs,
 		TenantID: c.TenantID, ID: c.ID, ExpectedRevision: expected,
 	})
@@ -219,6 +286,11 @@ func channelFromRow(r statedb.NotificationChannel) (store.NotificationChannel, e
 	}
 	if err := json.Unmarshal([]byte(r.WebhookHeadersJson), &c.WebhookHeaders); err != nil {
 		return store.NotificationChannel{}, fmt.Errorf("channel %s: headers: %w", r.ID, err)
+	}
+	if r.WebhookSecretsJson != "" && r.WebhookSecretsJson != "{}" {
+		if err := json.Unmarshal([]byte(r.WebhookSecretsJson), &c.WebhookTemplateSecrets); err != nil {
+			return store.NotificationChannel{}, fmt.Errorf("channel %s: template secrets: %w", r.ID, err)
+		}
 	}
 	if err := json.Unmarshal([]byte(r.EventsJson), &c.Events); err != nil {
 		return store.NotificationChannel{}, fmt.Errorf("channel %s: events: %w", r.ID, err)

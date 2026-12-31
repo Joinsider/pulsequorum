@@ -6,6 +6,8 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -401,5 +403,37 @@ func TestCreateBackupRejectsTooManyRecipients(t *testing.T) {
 	}
 	if n := len(b.node.commands()); n != 0 {
 		t.Errorf("invalid request recorded %d commands", n)
+	}
+}
+
+type failingBackupWriter struct {
+	*httptest.ResponseRecorder
+}
+
+func (f *failingBackupWriter) Write([]byte) (int, error) {
+	return 0, errors.New("simulated write failure")
+}
+
+func TestResponseErrorHandlerAbortsAfterHeaderWritten(t *testing.T) {
+	t.Parallel()
+	b := newBackupEnv(t, 12)
+	_, recipient := newRecipient(t)
+	body, err := json.Marshal(backupBody(recipient))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, backupsPath, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Test-Principal", platformAdmin)
+	w := &failingBackupWriter{ResponseRecorder: httptest.NewRecorder()}
+
+	var panicked any
+	func() {
+		defer func() { panicked = recover() }()
+		b.handler.ServeHTTP(w, req)
+	}()
+	perr, ok := panicked.(error)
+	if !ok || !errors.Is(perr, http.ErrAbortHandler) {
+		t.Fatalf("panic = %v, want http.ErrAbortHandler", panicked)
 	}
 }

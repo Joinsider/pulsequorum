@@ -23,18 +23,62 @@ var ErrIncompatibleVersion = errors.New("incompatible command version")
 // the payload of cmd the way it is applied now (ADR 0018). Every payload has
 // an entry, and a test enforces it. A nil or unknown payload returns 0.
 func minVersion(cmd *pb.Command) uint32 {
+	if v, ok := hardeningMinVersion(cmd); ok {
+		return v
+	}
+	return baseMinVersion(cmd)
+}
+
+func hardeningMinVersion(cmd *pb.Command) (uint32, bool) {
+	switch cmd.GetPayload().(type) {
+	case *pb.Command_DeleteEntity:
+		return levelIf(cmd.GetDeleteEntity().GetExpectedRevision() > 0, HardeningCommandLevel, 1), true
+	case *pb.Command_CreateSession:
+		cs := cmd.GetCreateSession()
+		return levelIf(cs.GetExpectedUserRevision() > 0 || cs.GetExpectedPasswordHash() != "", HardeningCommandLevel, 1), true
+	case *pb.Command_RevokeNode:
+		rn := cmd.GetRevokeNode()
+		return levelIf(rn.GetRole() != "" || rn.GetNotAfterMs() > 0, HardeningCommandLevel, 1), true
+	case *pb.Command_CreateApiToken:
+		return levelIf(cmd.GetCreateApiToken().GetExpectedOrgId() != "", HardeningCommandLevel, AuditCommandLevel), true
+	case *pb.Command_PruneAudit:
+		return levelIf(cmd.GetPruneAudit().GetIncidentsResolvedBeforeMs() > 0, HardeningCommandLevel, AuditCommandLevel), true
+	case *pb.Command_RecordIssuedCertificate:
+		return levelIf(cmd.GetRecordIssuedCertificate().GetCertFingerprint() != "", HardeningCommandLevel, CARotationCommandLevel), true
+	case *pb.Command_RecordPushes:
+		return recordPushesMinVersion(cmd.GetRecordPushes()), true
+	case *pb.Command_RotateSecretKeys, *pb.Command_ReencryptSecrets:
+		return HardeningCommandLevel, true
+	}
+	return 0, false
+}
+
+func levelIf(cond bool, whenTrue, whenFalse uint32) uint32 {
+	if cond {
+		return whenTrue
+	}
+	return whenFalse
+}
+
+func recordPushesMinVersion(rp *pb.RecordPushes) uint32 {
+	for _, p := range rp.GetPushes() {
+		if p.GetTokenHash() != "" {
+			return HardeningCommandLevel
+		}
+	}
+	return PushCommandLevel
+}
+
+func baseMinVersion(cmd *pb.Command) uint32 {
 	switch cmd.GetPayload().(type) {
 	case *pb.Command_PutEntity,
-		*pb.Command_DeleteEntity,
 		*pb.Command_SetMonitorState,
 		*pb.Command_EnqueueAlert,
 		*pb.Command_AckAlertDelivery,
-		*pb.Command_CreateSession,
 		*pb.Command_RotateSession,
 		*pb.Command_RevokeSessions,
 		*pb.Command_RedeemJoinToken,
-		*pb.Command_RevokeCertificate,
-		*pb.Command_RevokeNode:
+		*pb.Command_RevokeCertificate:
 		return 1
 	case *pb.Command_RegisterNode,
 		*pb.Command_SetNodeHealth,
@@ -61,9 +105,7 @@ func minVersion(cmd *pb.Command) uint32 {
 		*pb.Command_PutPlan,
 		*pb.Command_DeletePlan:
 		return TenantAdminCommandLevel
-	case *pb.Command_CreateApiToken,
-		*pb.Command_RevokeApiToken,
-		*pb.Command_PruneAudit,
+	case *pb.Command_RevokeApiToken,
 		*pb.Command_Batch:
 		return AuditCommandLevel
 	case *pb.Command_RegisterProbe,
@@ -74,11 +116,9 @@ func minVersion(cmd *pb.Command) uint32 {
 	case *pb.Command_AddClusterCa:
 		return addClusterCALevel(cmd.GetAddClusterCa())
 	case *pb.Command_ActivateClusterCa,
-		*pb.Command_RemoveClusterCa,
-		*pb.Command_RecordIssuedCertificate:
+		*pb.Command_RemoveClusterCa:
 		return CARotationCommandLevel
-	case *pb.Command_SetPushToken,
-		*pb.Command_RecordPushes:
+	case *pb.Command_SetPushToken:
 		return PushCommandLevel
 	case *pb.Command_PutStatusPage,
 		*pb.Command_SetStatusPagePublished,

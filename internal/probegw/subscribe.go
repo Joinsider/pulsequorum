@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	"github.com/joinsider/pulsequorum/internal/clusterpki"
@@ -27,9 +28,58 @@ import (
 const (
 	probeProtocolVersion = 1
 	maxSnapshotChunk     = 500
+	maxRemovedChunk      = 10_000
+	maxWireChunkBytes    = 3 << 20
+	maxIncarnationBytes  = 64
+	maxSubNameBytes      = 128
+	maxSubRegionBytes    = 64
+	maxSubVersionBytes   = 64
+	maxSubCaps           = 32
+	maxSubCapBytes       = 64
+	maxSubLabels         = 32
+	maxSubLabelKeyBytes  = 64
+	maxSubLabelValBytes  = 256
 	monitorPageSize      = 1000
 	registerProbeTimeout = 10 * time.Second
 )
+
+func validIncarnation(s string) bool {
+	if len(s) == 0 || len(s) > maxIncarnationBytes {
+		return false
+	}
+	for i := range len(s) {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+func validateSubscribeRequest(req *pb.SubscribeRequest) error {
+	if !validIncarnation(req.GetIncarnation()) {
+		return status.Error(codes.InvalidArgument, "invalid incarnation")
+	}
+	if len(req.GetName()) > maxSubNameBytes || len(req.GetRegion()) > maxSubRegionBytes || len(req.GetVersion()) > maxSubVersionBytes {
+		return status.Error(codes.InvalidArgument, "subscribe metadata exceeds allowed length")
+	}
+	if len(req.GetCapabilities()) > maxSubCaps {
+		return status.Error(codes.InvalidArgument, "too many capabilities")
+	}
+	for _, capName := range req.GetCapabilities() {
+		if len(capName) > maxSubCapBytes {
+			return status.Error(codes.InvalidArgument, "capability name too long")
+		}
+	}
+	if len(req.GetLabels()) > maxSubLabels {
+		return status.Error(codes.InvalidArgument, "too many labels")
+	}
+	for k, v := range req.GetLabels() {
+		if len(k) > maxSubLabelKeyBytes || len(v) > maxSubLabelValBytes {
+			return status.Error(codes.InvalidArgument, "label key or value too long")
+		}
+	}
+	return nil
+}
 
 type resolvedMonitor struct {
 	hash  string
@@ -48,12 +98,19 @@ func (s *Server) Subscribe(req *pb.SubscribeRequest, stream pb.ProbeService_Subs
 	if err != nil {
 		return err
 	}
+	if err := validateSubscribeRequest(req); err != nil {
+		return err
+	}
+	if ok, retryAfter := s.subLimiter.Allow(caller.NodeID); !ok {
+		return status.Errorf(codes.ResourceExhausted, "subscribe rate limited; retry after %s", retryAfter.Round(time.Millisecond))
+	}
 
 	sctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	token := s.sessions.registerSubscribe(caller.NodeID, req.GetIncarnation(), s.now().UnixMilli(), req.GetBuffer(), cancel)
 	defer s.sessions.unregisterSubscribe(caller.NodeID, token)
 	s.sessions.setTrust(caller.NodeID, req.GetCertIssuerFingerprint(), req.GetTrustBundleFingerprints())
+	stream = &revocationStream{ProbeService_SubscribeServer: stream, srv: s, caller: caller}
 
 	if level < cluster.ProbeCommandLevel {
 		s.log.Warn("cluster command level below 10; serving empty assignment to probe", "node_id", caller.NodeID, "level", level)
@@ -123,25 +180,52 @@ func (s *Server) runSubscribeLoop(
 
 	var debounce *time.Timer
 	var debounceC <-chan time.Time
-	scheduleRecompute := func() {
-		debounce, debounceC = resetDebounceTimer(debounce, s.opts.DebounceInterval)
-	}
-	defer func() {
+	var debounceFirst time.Time
+	maxWait := 4 * s.opts.DebounceInterval
+	stopDebounce := func() {
 		if debounce != nil {
-			debounce.Stop()
+			if !debounce.Stop() {
+				select {
+				case <-debounce.C:
+				default:
+				}
+			}
 		}
-	}()
+		debounceC = nil
+		debounceFirst = time.Time{}
+	}
+	runRecompute := func() error {
+		stopDebounce()
+		var err error
+		lastHashes, lastVoters, err = s.handleRecompute(ctx, caller, lastHashes, lastVoters, stream)
+		return err
+	}
+	defer stopDebounce()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-ch:
-			scheduleRecompute()
+			now := s.now()
+			if debounceFirst.IsZero() {
+				debounceFirst = now
+			}
+			elapsed := now.Sub(debounceFirst)
+			if elapsed >= maxWait {
+				if err := runRecompute(); err != nil {
+					return err
+				}
+				continue
+			}
+			debounce, debounceC = resetDebounceTimer(debounce, min(s.opts.DebounceInterval, maxWait-elapsed))
 		case <-poll.C:
-			scheduleRecompute()
+			if err := runRecompute(); err != nil {
+				return err
+			}
 		case <-debounceC:
 			debounceC = nil
+			debounceFirst = time.Time{}
 			var err error
 			lastHashes, lastVoters, err = s.handleRecompute(ctx, caller, lastHashes, lastVoters, stream)
 			if err != nil {
@@ -196,6 +280,9 @@ func (s *Server) handleRecompute(
 	upserts, removed, nextHashes := diffMonitors(lastHashes, snap.monitors)
 	if len(upserts) == 0 && len(removed) == 0 && len(voterDelta) == 0 {
 		return lastHashes, lastVoters, nil
+	}
+	if len(removed) > 0 {
+		s.sessions.recordRemoved(caller.NodeID, removed, s.now())
 	}
 	if err := s.sendDeltas(ctx, snap.revision, upserts, removed, voterDelta, stream); err != nil {
 		return lastHashes, lastVoters, err
@@ -253,6 +340,11 @@ func (s *Server) syncProbeRegistration(ctx context.Context, caller pki.Identity,
 	if same || s.opts.Cluster == nil {
 		return
 	}
+	now := s.now()
+	if existing.Incarnation == req.GetIncarnation() && !s.allowRegSync(caller.NodeID, now) {
+		return
+	}
+	s.recordRegSync(caller.NodeID, now)
 	cmd := cluster.NewRegisterProbe(uuid.NewString(), store.Node{
 		ID:            caller.NodeID,
 		Name:          req.GetName(),
@@ -358,6 +450,53 @@ func (s *Server) addAssignedMonitor(ctx context.Context, caller pki.Identity, m 
 	out.totalRate += rate
 }
 
+type probeChunkWriter struct {
+	revision   uint64
+	baseSize   int
+	cur        *pb.SubscribeResponse
+	chunkBytes int
+	sentFirst  bool
+	stream     pb.ProbeService_SubscribeServer
+}
+
+func newProbeChunkWriter(revision uint64, first *pb.SubscribeResponse, stream pb.ProbeService_SubscribeServer) *probeChunkWriter {
+	return &probeChunkWriter{
+		revision:   revision,
+		baseSize:   proto.Size(&pb.SubscribeResponse{Revision: revision}),
+		cur:        first,
+		chunkBytes: proto.Size(first),
+		stream:     stream,
+	}
+}
+
+func (w *probeChunkWriter) flush() error {
+	if err := w.stream.Send(w.cur); err != nil {
+		return err
+	}
+	w.sentFirst = true
+	w.cur = &pb.SubscribeResponse{Revision: w.revision}
+	w.chunkBytes = w.baseSize
+	return nil
+}
+
+func (w *probeChunkWriter) maybeFlush(itemCount, maxCount, itemBytes int) error {
+	hasItems := len(w.cur.Upserts) > 0 || len(w.cur.RemovedMonitorIds) > 0
+	if hasItems && (itemCount >= maxCount || w.chunkBytes+itemBytes > maxWireChunkBytes) {
+		return w.flush()
+	}
+	if !hasItems && !w.sentFirst && w.chunkBytes+itemBytes > maxWireChunkBytes {
+		return w.flush()
+	}
+	return nil
+}
+
+func (w *probeChunkWriter) finish() error {
+	if !w.sentFirst || len(w.cur.RemovedMonitorIds) > 0 || len(w.cur.Upserts) > 0 {
+		return w.flush()
+	}
+	return nil
+}
+
 func (s *Server) sendSnapshot(
 	ctx context.Context,
 	nodeID, incarnation string,
@@ -368,40 +507,23 @@ func (s *Server) sendSnapshot(
 ) error {
 	pos := s.streamPositionFor(ctx, nodeID, incarnation)
 	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
-	nowMs := s.now().UnixMilli()
+	w := newProbeChunkWriter(revision, &pb.SubscribeResponse{
+		Revision:                revision,
+		FullSnapshot:            true,
+		StreamPosition:          pos,
+		Voters:                  voters,
+		ServerTimeMs:            s.now().UnixMilli(),
+		ActiveCaFingerprint:     activeCA,
+		ActiveCaAlgorithm:       algorithm,
+		TrustBundleFingerprints: bundleFPs,
+	}, stream)
 
-	if len(upserts) == 0 {
-		return stream.Send(&pb.SubscribeResponse{
-			Revision:                revision,
-			FullSnapshot:            true,
-			StreamPosition:          pos,
-			Voters:                  voters,
-			ServerTimeMs:            nowMs,
-			ActiveCaFingerprint:     activeCA,
-			ActiveCaAlgorithm:       algorithm,
-			TrustBundleFingerprints: bundleFPs,
-		})
-	}
-	for i := 0; i < len(upserts); i += maxSnapshotChunk {
-		end := min(i+maxSnapshotChunk, len(upserts))
-		resp := &pb.SubscribeResponse{
-			Revision: revision,
-			Upserts:  upserts[i:end],
-		}
-		if i == 0 {
-			resp.FullSnapshot = true
-			resp.StreamPosition = pos
-			resp.Voters = voters
-			resp.ServerTimeMs = nowMs
-			resp.ActiveCaFingerprint = activeCA
-			resp.ActiveCaAlgorithm = algorithm
-			resp.TrustBundleFingerprints = bundleFPs
-		}
-		if err := stream.Send(resp); err != nil {
+	for _, pm := range upserts {
+		if err := s.appendProbeUpsert(w, pm, nodeID); err != nil {
 			return err
 		}
 	}
-	return nil
+	return w.finish()
 }
 
 func (s *Server) sendDeltas(
@@ -413,36 +535,57 @@ func (s *Server) sendDeltas(
 	stream pb.ProbeService_SubscribeServer,
 ) error {
 	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
-	nowMs := s.now().UnixMilli()
-	if len(upserts) == 0 {
-		return stream.Send(&pb.SubscribeResponse{
-			Revision:                revision,
-			RemovedMonitorIds:       removed,
-			Voters:                  voters,
-			ServerTimeMs:            nowMs,
-			ActiveCaFingerprint:     activeCA,
-			ActiveCaAlgorithm:       algorithm,
-			TrustBundleFingerprints: bundleFPs,
-		})
-	}
-	for i := 0; i < len(upserts); i += maxSnapshotChunk {
-		end := min(i+maxSnapshotChunk, len(upserts))
-		resp := &pb.SubscribeResponse{
-			Revision: revision,
-			Upserts:  upserts[i:end],
-		}
-		if i == 0 {
-			resp.RemovedMonitorIds = removed
-			resp.Voters = voters
-			resp.ServerTimeMs = nowMs
-			resp.ActiveCaFingerprint = activeCA
-			resp.ActiveCaAlgorithm = algorithm
-			resp.TrustBundleFingerprints = bundleFPs
-		}
-		if err := stream.Send(resp); err != nil {
+	w := newProbeChunkWriter(revision, &pb.SubscribeResponse{
+		Revision:                revision,
+		Voters:                  voters,
+		ServerTimeMs:            s.now().UnixMilli(),
+		ActiveCaFingerprint:     activeCA,
+		ActiveCaAlgorithm:       algorithm,
+		TrustBundleFingerprints: bundleFPs,
+	}, stream)
+
+	for _, id := range removed {
+		if err := s.appendProbeRemoved(w, id); err != nil {
 			return err
 		}
 	}
+	for _, pm := range upserts {
+		if err := s.appendProbeUpsert(w, pm, ""); err != nil {
+			return err
+		}
+	}
+	return w.finish()
+}
+
+func (s *Server) appendProbeRemoved(w *probeChunkWriter, id string) error {
+	itemBytes := proto.Size(&pb.SubscribeResponse{RemovedMonitorIds: []string{id}})
+	if w.baseSize+itemBytes > maxWireChunkBytes {
+		s.log.Error("skipping oversized removed monitor ID in probe delta", "bytes", itemBytes)
+		return nil
+	}
+	if err := w.maybeFlush(len(w.cur.RemovedMonitorIds), maxRemovedChunk, itemBytes); err != nil {
+		return err
+	}
+	w.cur.RemovedMonitorIds = append(w.cur.RemovedMonitorIds, id)
+	w.chunkBytes += itemBytes
+	return nil
+}
+
+func (s *Server) appendProbeUpsert(w *probeChunkWriter, pm *pb.ProbeMonitor, nodeID string) error {
+	itemBytes := proto.Size(&pb.SubscribeResponse{Upserts: []*pb.ProbeMonitor{pm}})
+	if w.baseSize+itemBytes > maxWireChunkBytes {
+		if nodeID != "" {
+			s.log.Error("skipping oversized monitor in probe snapshot", "node_id", nodeID, "monitor_id", pm.GetId(), "bytes", itemBytes)
+		} else {
+			s.log.Error("skipping oversized monitor in probe delta", "monitor_id", pm.GetId(), "bytes", itemBytes)
+		}
+		return nil
+	}
+	if err := w.maybeFlush(len(w.cur.Upserts), maxSnapshotChunk, itemBytes); err != nil {
+		return err
+	}
+	w.cur.Upserts = append(w.cur.Upserts, pm)
+	w.chunkBytes += itemBytes
 	return nil
 }
 
@@ -461,16 +604,11 @@ func (s *Server) streamPositionFor(ctx context.Context, nodeID, incarnation stri
 	if s.opts.Metrics == nil || incarnation == "" {
 		return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation}
 	}
-	positions, err := s.opts.Metrics.StreamPositions(ctx)
-	if err != nil {
+	seq, found, err := s.opts.Metrics.StreamPosition(ctx, nodeID, incarnation)
+	if err != nil || !found {
 		return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation}
 	}
-	for _, p := range positions {
-		if p.NodeID == nodeID && p.Incarnation == incarnation {
-			return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation, Seq: p.Seq}
-		}
-	}
-	return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation}
+	return &pb.StreamPosition{NodeId: nodeID, Incarnation: incarnation, Seq: seq}
 }
 
 func (s *Server) currentVoters() []*pb.NodeInfo {

@@ -31,8 +31,22 @@ import (
 // version 11 the public node URL of voters (ADR 0036), version 12 RecordBackup
 // (ADR 0038), version 13 the CA rotation and the record of issued certificates
 // (ADR 0039), version 14 push monitors (ADR 0045), version 15 cluster CAs with
-// ML-DSA-65 (ADR 0048), version 16 public status pages (ADR 0046).
-const CommandVersion = 16
+// ML-DSA-65 (ADR 0048), version 16 public status pages (ADR 0046), version 17
+// security audit hardening (ADR 0049).
+const CommandVersion = 17
+
+// HardeningCommandLevel is the command level of the ADR 0049 security audit
+// hardening rules (FSM caps, revision/org/CA checks, leaf fingerprints,
+// push token pinning, slug tombstones, KEK rotation, template secrets).
+const HardeningCommandLevel = 17
+
+// MaxMaintenanceWindowsPerTenant caps maintenance windows per tenant in the
+// FSM at HardeningCommandLevel, matching the API cap (audit #34, #113).
+const MaxMaintenanceWindowsPerTenant = 100
+
+// MaxResolvedIncidentsPerMonitor caps retained resolved incidents per monitor
+// in the FSM at HardeningCommandLevel so replicated state stays bounded (ADR 0049).
+const MaxResolvedIncidentsPerMonitor = 1000
 
 // StatusPageCommandLevel is the command level of the status page commands
 // (ADR 0046). Below it the FSM rejects them, and the table status_pages is not
@@ -217,14 +231,15 @@ type MonitorDocument struct {
 // encrypts URLEnc and the header values before proposing (ADR 0011, 0014);
 // the FSM rejects plaintext.
 type ChannelDocument struct {
-	Name            string            `json:"name"`
-	Kind            string            `json:"kind"`
-	URLEnc          string            `json:"urlEnc"`
-	WebhookMethod   string            `json:"webhookMethod,omitempty"`
-	WebhookHeaders  map[string]string `json:"webhookHeaders,omitempty"`
-	WebhookTemplate string            `json:"webhookTemplate,omitempty"`
-	Events          []string          `json:"events"`
-	IsDefault       bool              `json:"isDefault,omitempty"`
+	Name                   string            `json:"name"`
+	Kind                   string            `json:"kind"`
+	URLEnc                 string            `json:"urlEnc"`
+	WebhookMethod          string            `json:"webhookMethod,omitempty"`
+	WebhookHeaders         map[string]string `json:"webhookHeaders,omitempty"`
+	WebhookTemplate        string            `json:"webhookTemplate,omitempty"`
+	WebhookTemplateSecrets map[string]string `json:"webhookTemplateSecrets,omitempty"`
+	Events                 []string          `json:"events"`
+	IsDefault              bool              `json:"isDefault,omitempty"`
 }
 
 // AlertPayload is the content of an alert, built by the FSM from replicated
@@ -359,7 +374,16 @@ func NewPutSecretKey(requestID, keyID string, doc SecretKeyDocument) (*pb.Comman
 
 // NewPutChannel builds a command that creates (expectedRevision 0) or replaces a channel.
 func NewPutChannel(requestID, tenantID, channelID string, doc ChannelDocument, expectedRevision uint64) (*pb.Command, error) {
-	return newPut(requestID, tenantID, pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL, channelID, doc, expectedRevision)
+	cmd, err := newPut(requestID, tenantID, pb.EntityKind_ENTITY_KIND_NOTIFICATION_CHANNEL, channelID, doc, expectedRevision)
+	if err != nil {
+		return nil, err
+	}
+	// Older voters ignore the field instead of rejecting it, so the command
+	// itself has to need the level.
+	if len(doc.WebhookTemplateSecrets) > 0 {
+		cmd.Version = HardeningCommandLevel
+	}
+	return cmd, nil
 }
 
 // NewDeleteChannel builds a command that deletes a channel.
@@ -405,6 +429,8 @@ type DeliveryOutcome struct {
 	NextAttemptMs int64
 }
 
+const utf8Replacement = "\uFFFD"
+
 // NewAckAlertDelivery builds the command that records a delivery attempt.
 func NewAckAlertDelivery(a store.AlertDelivery, attempt uint32, o DeliveryOutcome) *pb.Command {
 	return stamp(&pb.Command{
@@ -413,7 +439,7 @@ func NewAckAlertDelivery(a store.AlertDelivery, attempt uint32, o DeliveryOutcom
 		Actor:     &pb.Actor{Kind: pb.Actor_KIND_SYSTEM},
 		Payload: &pb.Command_AckAlertDelivery{AckAlertDelivery: &pb.AckAlertDelivery{
 			AlertKey: a.AlertKey, ChannelId: a.ChannelID, Delivered: o.Delivered, PermanentFailure: o.Permanent,
-			Error: o.Error, NextAttemptMs: o.NextAttemptMs, Attempt: attempt, GiveUp: o.GiveUp,
+			Error: strings.ToValidUTF8(o.Error, utf8Replacement), NextAttemptMs: o.NextAttemptMs, Attempt: attempt, GiveUp: o.GiveUp,
 		}},
 	})
 }
@@ -477,7 +503,7 @@ func NewSetMonitorState(c StateChange) *pb.Command {
 	if c.Incident != nil {
 		set.Incident = &pb.IncidentStart{
 			IncidentId:      c.Incident.ID,
-			Cause:           c.Incident.Cause,
+			Cause:           strings.ToValidUTF8(c.Incident.Cause, utf8Replacement),
 			ErrorClass:      ErrorClassToProto(c.Incident.ErrorClass),
 			AffectedNodeIds: c.Incident.AffectedNodes,
 		}
@@ -562,7 +588,7 @@ func NewRecordMonitorHistory(tenantID, monitorID string, expected store.MonitorS
 	entries := make([]*pb.HistoryEntry, 0, len(changes))
 	for _, c := range changes {
 		entries = append(entries, &pb.HistoryEntry{
-			SinceMs: c.SinceMs, Status: string(c.Status), IncidentId: c.IncidentID, Cause: c.Cause, ErrorClass: c.ErrorClass,
+			SinceMs: c.SinceMs, Status: string(c.Status), IncidentId: c.IncidentID, Cause: strings.ToValidUTF8(c.Cause, utf8Replacement), ErrorClass: c.ErrorClass,
 		})
 	}
 	return stamp(&pb.Command{

@@ -32,13 +32,47 @@ const maxScryptWorkFactor = 20
 
 // Errors of the encryption layer.
 var (
-	ErrNoRecipients    = errors.New("backup: at least one recipient is required")
-	ErrShortPassphrase = fmt.Errorf("backup: passphrase must have at least %d characters", MinPassphraseLen)
-	ErrRecipientType   = errors.New("backup: only X25519 or hybrid age recipients are allowed")
-	ErrMixedRecipients = errors.New("backup: hybrid (age1pq1…) and classic (age1…) recipients cannot be mixed")
-	ErrDecrypt         = errors.New("backup: cannot decrypt (wrong identity or passphrase, or damaged file)")
-	ErrNoIdentities    = errors.New("backup: at least one identity is required")
+	ErrNoRecipients         = errors.New("backup: at least one recipient is required")
+	ErrShortPassphrase      = fmt.Errorf("backup: passphrase must have at least %d characters", MinPassphraseLen)
+	ErrRecipientType        = errors.New("backup: only X25519 or hybrid age recipients are allowed")
+	ErrMixedRecipients      = errors.New("backup: hybrid (age1pq1…) and classic (age1…) recipients cannot be mixed")
+	ErrDecrypt              = errors.New("backup: cannot decrypt (wrong identity or passphrase, or damaged file)")
+	ErrNoIdentities         = errors.New("backup: at least one identity is required")
+	ErrDecompressedTooLarge = errors.New("backup: decompressed stream exceeds size limit")
 )
+
+// maxDecompressedBytes caps the decompressed NDJSON stream size so a small
+// crafted gzip stream cannot exhaust memory during verification. It is a var
+// so unit tests can lower it without allocating gigabytes.
+var maxDecompressedBytes int64 = 64 << 30
+
+type boundedReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (b *boundedReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if b.remaining <= 0 {
+		var probe [1]byte
+		n, err := b.r.Read(probe[:])
+		if n > 0 {
+			return 0, ErrDecompressedTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	if int64(len(p)) > b.remaining {
+		p = p[:b.remaining]
+	}
+	n, err := b.r.Read(p)
+	b.remaining -= int64(n)
+	return n, err
+}
 
 // Recipients is the parsed set of public-key recipients of a backup together
 // with their canonical string form (age1…), used for the audit fingerprints.
@@ -238,5 +272,5 @@ func (o Opener) Open(src io.Reader) (io.Reader, error) {
 		return nil, fmt.Errorf("backup: gzip: %w", err)
 	}
 	gz.Multistream(false)
-	return gz, nil
+	return &boundedReader{r: gz, remaining: maxDecompressedBytes}, nil
 }

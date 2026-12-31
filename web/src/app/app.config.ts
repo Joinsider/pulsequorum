@@ -10,7 +10,7 @@ import {
 } from '@angular/core';
 import { provideHttpClient, withFetch, withInterceptors } from '@angular/common/http';
 import { provideRouter, withComponentInputBinding } from '@angular/router';
-import { provideTransloco } from '@jsverse/transloco';
+import { provideTransloco, provideTranslocoTranspiler } from '@jsverse/transloco';
 import {
   AbstractSecurityStorage,
   StsConfigHttpLoader,
@@ -28,6 +28,7 @@ import { SplitSecurityStorage } from './core/auth/split-security-storage';
 import { toOpenIdConfiguration } from './core/auth/oidc-config';
 import { ConfigService } from './core/config/config.service';
 import { HttpTranslocoLoader } from './core/i18n/transloco-loader';
+import { SinglePassTranspiler } from './core/i18n/single-pass-transpiler';
 import { LANGUAGES, initialLanguage } from './core/i18n/language';
 
 export const appConfig: ApplicationConfig = {
@@ -79,5 +80,6 @@ export const appConfig: ApplicationConfig = {
       },
       loader: HttpTranslocoLoader,
     }),
+    provideTranslocoTranspiler(SinglePassTranspiler),
   ],
 };

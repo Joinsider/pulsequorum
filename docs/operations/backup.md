@@ -168,7 +168,7 @@ Open incidents are closed at the cut-off `cutoff_ms` of the backup and marked in
 
 **5. Let further voters join.** The nodes join as **new** nodes with an empty `DATA_DIR` and a new join token, as described in [cluster.md](cluster.md#adding-a-voter). They receive the state via the Raft snapshot transfer (InstallSnapshot). After each voter has joined, run the metrics import if the backup contained measurement data.
 
-**6. Inform users.** All users sign in again. API tokens remain valid; refresh sessions no longer exist.
+**6. Inform users.** All users sign in again. API tokens remain valid; refresh sessions no longer exist. Restored status pages keep the `published` state from the backup; review and unpublish any page that was withdrawn or deleted after the backup was taken.
 
 ## 6. Measurement data per voter
 

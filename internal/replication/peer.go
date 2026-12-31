@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/joinsider/pulsequorum/internal/backoff"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
@@ -20,6 +21,9 @@ import (
 
 // rpcTimeout bounds every anti-entropy RPC.
 const rpcTimeout = 30 * time.Second
+
+// maxPushBatchBytes bounds a single StreamHeartbeatsRequest below the 4 MiB gRPC limit.
+const maxPushBatchBytes = 3 << 20
 
 // streamKey identifies a heartbeat stream.
 type streamKey struct {
@@ -198,13 +202,38 @@ func (w *worker) pushStream(ctx context.Context, client pb.ReplicationServiceCli
 		case err := <-recvErr:
 			return false, fmt.Errorf("push receive: %w", err)
 		case batch := <-w.batches:
-			req := &pb.StreamHeartbeatsRequest{Heartbeats: heartbeatsToPB(batch)}
-			if err := stream.Send(req); err != nil {
-				w.dropped.Add(1)
-				return false, fmt.Errorf("push send: %w", err)
+			if err := w.sendHeartbeatBatch(stream, batch); err != nil {
+				return false, err
 			}
 		}
 	}
+}
+
+func (w *worker) sendHeartbeatBatch(stream pb.ReplicationService_StreamHeartbeatsClient, batch []store.Heartbeat) error {
+	pbs := heartbeatsToPB(batch)
+	for i := 0; i < len(pbs); {
+		end := nextPushBatchEnd(pbs, i)
+		if err := stream.Send(&pb.StreamHeartbeatsRequest{Heartbeats: pbs[i:end]}); err != nil {
+			w.dropped.Add(1)
+			return fmt.Errorf("push send: %w", err)
+		}
+		i = end
+	}
+	return nil
+}
+
+func nextPushBatchEnd(pbs []*pb.Heartbeat, start int) int {
+	end := start
+	used := 0
+	for end < len(pbs) && end-start < maxPushBatch {
+		sz := proto.Size(&pb.StreamHeartbeatsRequest{Heartbeats: []*pb.Heartbeat{pbs[end]}})
+		if end > start && used+sz > maxPushBatchBytes {
+			break
+		}
+		used += sz
+		end++
+	}
+	return end
 }
 
 func (w *worker) antiEntropyLoop(ctx context.Context, client pb.ReplicationServiceClient) {
@@ -259,19 +288,30 @@ func (w *worker) catchUp(ctx context.Context, client pb.ReplicationServiceClient
 		have[streamKey{node: p.NodeID, inc: p.Incarnation}] = p.Seq
 	}
 	own := m.Incarnation()
+	var firstErr error
 	for _, rp := range wm.GetPositions() {
 		key := streamKey{node: rp.GetNodeId(), inc: rp.GetIncarnation()}
-		if key.node == "" || key.inc == "" || (key.node == w.r.opts.NodeID && key.inc == own) {
+		if key.node == "" || key.inc == "" || len(key.inc) > maxIncarnationBytes || (key.node == w.r.opts.NodeID && key.inc == own) {
+			continue
+		}
+		if w.r.opts.IsRevokedNode != nil && w.r.opts.IsRevokedNode(ctx, key.node) {
 			continue
 		}
 		if rp.GetSeq() <= have[key] {
 			continue
 		}
 		if err := w.fetchStream(ctx, client, key, have[key], rp.GetSeq()); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return err
+			}
+			if firstErr == nil {
+				firstErr = err
+			}
+			w.log.Warn("anti-entropy stream failed, continuing", "node", key.node, "inc", key.inc, "err", err)
+			continue
 		}
 	}
-	return nil
+	return firstErr
 }
 
 // fetchStream pages through (after, until] of one stream and stores each page

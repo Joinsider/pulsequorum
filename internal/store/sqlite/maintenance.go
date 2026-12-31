@@ -100,6 +100,14 @@ func (t *stateTx) DeleteMaintenanceWindow(ctx context.Context, tenantID, id stri
 	return nil
 }
 
+func (t *stateTx) CountTenantMaintenanceWindows(ctx context.Context, tenantID string) (int, error) {
+	n, err := t.q.CountTenantMaintenanceWindows(ctx, tenantID)
+	if err != nil {
+		return 0, mapErr(err)
+	}
+	return int(n), nil
+}
+
 func getMaintenanceWindow(ctx context.Context, q *statedb.Queries, tenantID, id string) (store.MaintenanceWindow, error) {
 	r, err := q.GetMaintenanceWindow(ctx, statedb.GetMaintenanceWindowParams{TenantID: tenantID, ID: id})
 	if err != nil {

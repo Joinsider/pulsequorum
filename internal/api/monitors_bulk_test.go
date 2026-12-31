@@ -5,16 +5,22 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
+	openapi_types "github.com/oapi-codegen/runtime/types"
 
 	"github.com/joinsider/pulsequorum/internal/api/gen"
+	"github.com/joinsider/pulsequorum/internal/auth"
 	"github.com/joinsider/pulsequorum/internal/cluster"
 	pb "github.com/joinsider/pulsequorum/internal/pb/pulsequorum/v1"
+	"github.com/joinsider/pulsequorum/internal/ratelimit"
 )
 
 const bulkPath = "/api/v1/monitors/bulk"
@@ -363,5 +369,73 @@ func TestBulkTenantAndRoles(t *testing.T) {
 	}
 	if res := e.do("POST", bulkPath, "", body); res.code != http.StatusUnauthorized {
 		t.Errorf("anonymous = %d, want 401", res.code)
+	}
+}
+
+func TestWriteRateLimitAndBulkCost(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	p := auth.Principal{UserID: "u1", TenantID: "t1", Roles: []auth.Role{auth.RoleTenantEditor}}
+	h := &Handlers{
+		writePrincipalLimiter: &ratelimit.Limiter{Rate: 0.5, Burst: 3, Limit: 100, Now: func() time.Time { return now }},
+		writeTenantLimiter:    &ratelimit.Limiter{Rate: 1, Burst: 10, Limit: 100, Now: func() time.Time { return now }},
+	}
+
+	// Middleware charges 1 per authenticated write, skips GET and exempt ops.
+	mw := h.rateLimitWrites(func(context.Context, http.ResponseWriter, *http.Request, any) (any, error) {
+		return "ok", nil
+	}, "UpdateMonitor")
+	ctx := auth.WithPrincipal(t.Context(), p)
+	getReq := httptest.NewRequest(http.MethodGet, "/api/v1/monitors", nil)
+	if _, err := mw(ctx, httptest.NewRecorder(), getReq, nil); err != nil {
+		t.Fatalf("GET was rate limited: %v", err)
+	}
+	postReq := httptest.NewRequest(http.MethodPost, "/api/v1/monitors", nil)
+	if _, err := mw(ctx, httptest.NewRecorder(), postReq, nil); err != nil {
+		t.Fatalf("first write denied: %v", err)
+	}
+	// Exempt operation does not consume tokens.
+	exempt := h.rateLimitWrites(func(context.Context, http.ResponseWriter, *http.Request, any) (any, error) {
+		return "ok", nil
+	}, "CreateStreamTicket")
+	if _, err := exempt(ctx, httptest.NewRecorder(), postReq, nil); err != nil {
+		t.Fatalf("exempt op denied: %v", err)
+	}
+	// Draining remaining 2 tokens leaves 0; next write fails with 429 and Retry-After.
+	if err := h.checkWriteLimit(p, 2); err != nil {
+		t.Fatalf("checkWriteLimit(2) denied: %v", err)
+	}
+	err := h.checkWriteLimit(p, 1)
+	var prob *Problem
+	if !errors.As(err, &prob) || prob.Status != http.StatusTooManyRequests || prob.RetryAfter < 1 {
+		t.Fatalf("expected 429 with Retry-After >= 1, got %v", err)
+	}
+
+	// BulkMonitors charges 1 write token per operation (extra = len(ops) - 1).
+	e := newEnv(t)
+	raiseCommandLevel(t, e, 9)
+	var ms []gen.Monitor
+	for i := range 6 {
+		ms = append(ms, makeMonitor(t, e, editor, "b"+string(rune('0'+i)), nil))
+	}
+	bulkIDs := make([]openapi_types.UUID, 0, len(ms))
+	for _, m := range ms {
+		bulkIDs = append(bulkIDs, m.Id)
+	}
+	bh := &Handlers{
+		deps:                  Deps{State: e.state, Cluster: e.node},
+		writePrincipalLimiter: &ratelimit.Limiter{Rate: 0.1, Burst: 5, Limit: 100, Now: func() time.Time { return now }},
+		writeTenantLimiter:    &ratelimit.Limiter{Rate: 1, Burst: 10, Limit: 100, Now: func() time.Time { return now }},
+	}
+	// Consume 1 token leaving 4; extra = 6 - 1 = 5 must be denied.
+	if err := bh.checkWriteLimit(auth.Principal{UserID: "u1", TenantID: "default"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	bctx := auth.WithPrincipal(t.Context(), auth.Principal{UserID: "u1", TenantID: "default", Roles: []auth.Role{auth.RoleTenantEditor}})
+	_, err = bh.BulkMonitors(bctx, gen.BulkMonitorsRequestObject{
+		Body: &gen.BulkMonitorsInput{Action: gen.Pause, Ids: bulkIDs},
+	})
+	if !errors.As(err, &prob) || prob.Status != http.StatusTooManyRequests || prob.RetryAfter < 1 {
+		t.Fatalf("BulkMonitors expected 429 with Retry-After >= 1, got %v", err)
 	}
 }

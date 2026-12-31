@@ -22,11 +22,13 @@ import (
 )
 
 const (
-	maxUploadBatch  = 500
-	maxMessageBytes = 1024
-	maxDetailsBytes = 16 << 10
-	maxFutureSkew   = 5 * time.Minute
-	pastWindowGrace = time.Hour
+	maxUploadBatch     = 500
+	maxMessageBytes    = 1024
+	maxDetailsBytes    = 16 << 10
+	maxStreamsPerProbe = 8
+	seqWalkPageSize    = 1000
+	maxFutureSkew      = 5 * time.Minute
+	pastWindowGrace    = time.Hour
 )
 
 // UploadHeartbeats receives buffered and live heartbeats from a probe,
@@ -44,8 +46,6 @@ func (s *Server) UploadHeartbeats(stream pb.ProbeService_UploadHeartbeatsServer)
 	token := s.sessions.registerUpload(caller.NodeID, s.now().UnixMilli(), cancel)
 	defer s.sessions.unregisterUpload(caller.NodeID, token)
 
-	probeBucket := newTokenBucket(max(defaultPerProbeMinRate, 2*s.sessions.expectedRate(caller.NodeID)), float64(s.opts.PerProbeBurst), s.opts.Clock)
-
 	for {
 		req, err := stream.Recv()
 		if errors.Is(err, io.EOF) {
@@ -58,14 +58,13 @@ func (s *Server) UploadHeartbeats(stream pb.ProbeService_UploadHeartbeatsServer)
 		if len(hbs) > maxUploadBatch {
 			return status.Errorf(codes.InvalidArgument, "batch of %d heartbeats exceeds %d", len(hbs), maxUploadBatch)
 		}
-		if len(hbs) > 0 {
-			probeBucket.setRate(max(defaultPerProbeMinRate, 2*s.sessions.expectedRate(caller.NodeID)))
-			if err := probeBucket.wait(sctx, len(hbs)); err != nil {
-				return err
-			}
-			if err := s.global.wait(sctx, len(hbs)); err != nil {
-				return err
-			}
+		cost := max(len(hbs), 1)
+		rate := max(defaultPerProbeMinRate, 2*s.sessions.expectedRate(caller.NodeID))
+		if err := s.probeBucket(caller.NodeID, rate).wait(sctx, cost); err != nil {
+			return err
+		}
+		if err := s.global.wait(sctx, cost); err != nil {
+			return err
 		}
 
 		resp, err := s.processBatch(sctx, caller, req)
@@ -90,18 +89,35 @@ func (s *Server) processBatch(ctx context.Context, caller pki.Identity, req *pb.
 	maxTs := nowMs + maxFutureSkew.Milliseconds()
 
 	var (
-		valid     = make([]store.Heartbeat, 0, len(req.GetHeartbeats()))
-		discarded []seqRef
-		batchInc  = s.sessions.incarnation(caller.NodeID)
+		valid      = make([]store.Heartbeat, 0, len(req.GetHeartbeats()))
+		discarded  []seqRef
+		sessionInc = s.sessions.incarnation(caller.NodeID)
+		batchInc   = sessionInc
+		registry   []store.Node
 	)
+	if len(req.GetHeartbeats()) > 0 {
+		var err error
+		registry, err = s.opts.State.ListNodes(ctx)
+		if err != nil {
+			return nil, status.Errorf(codes.Unavailable, "list nodes: %v", err)
+		}
+	}
 
 	for _, p := range req.GetHeartbeats() {
-		hb, disc, err := s.validateUploadedHeartbeat(ctx, caller, p, minTs, maxTs)
-		if err != nil {
-			return nil, err
+		if !validIncarnation(p.GetIncarnation()) {
+			return nil, status.Error(codes.InvalidArgument, "heartbeat requires valid incarnation")
+		}
+		if sessionInc != "" && p.GetIncarnation() != sessionInc {
+			return nil, status.Error(codes.InvalidArgument, "heartbeat incarnation does not match subscribed session")
 		}
 		if batchInc == "" {
 			batchInc = p.GetIncarnation()
+		} else if p.GetIncarnation() != batchInc {
+			return nil, status.Error(codes.InvalidArgument, "heartbeat batch mixes incarnations")
+		}
+		hb, disc, err := s.validateUploadedHeartbeat(ctx, caller, p, registry, minTs, maxTs)
+		if err != nil {
+			return nil, err
 		}
 		if disc != nil {
 			discarded = append(discarded, *disc)
@@ -119,14 +135,14 @@ func (s *Server) processBatch(ctx context.Context, caller pki.Identity, req *pb.
 	}, nil
 }
 
-func (s *Server) validateUploadedHeartbeat(ctx context.Context, caller pki.Identity, p *pb.Heartbeat, minTs, maxTs int64) (store.Heartbeat, *seqRef, error) {
+func (s *Server) validateUploadedHeartbeat(ctx context.Context, caller pki.Identity, p *pb.Heartbeat, registry []store.Node, minTs, maxTs int64) (store.Heartbeat, *seqRef, error) {
 	if err := checkBatchIdentity(caller, p); err != nil {
 		s.rejected("upload_identity")
 		s.log.Warn("probe upload batch rejected: identity or tenant violation", "node_id", caller.NodeID, "cert_tenant", caller.TenantID, "hb_node", p.GetNodeId(), "hb_tenant", p.GetTenantId())
 		return store.Heartbeat{}, nil, err
 	}
-	if p.GetIncarnation() == "" || p.GetMonitorId() == "" || p.GetSeq() == 0 {
-		return store.Heartbeat{}, nil, status.Error(codes.InvalidArgument, "heartbeat requires incarnation, monitor_id and positive seq")
+	if !validIncarnation(p.GetIncarnation()) || p.GetMonitorId() == "" || p.GetSeq() == 0 {
+		return store.Heartbeat{}, nil, status.Error(codes.InvalidArgument, "heartbeat requires valid incarnation, monitor_id and positive seq")
 	}
 	if p.GetTsMs() < minTs || p.GetTsMs() > maxTs {
 		return store.Heartbeat{}, nil, status.Error(codes.InvalidArgument, "heartbeat timestamp outside allowed window")
@@ -139,13 +155,17 @@ func (s *Server) validateUploadedHeartbeat(ctx context.Context, caller pki.Ident
 		return store.Heartbeat{}, nil, status.Error(codes.InvalidArgument, "heartbeat message or details invalid or too large")
 	}
 
-	if _, err := s.opts.State.GetMonitor(ctx, p.GetTenantId(), p.GetMonitorId()); err != nil {
+	m, err := s.opts.State.GetMonitor(ctx, p.GetTenantId(), p.GetMonitorId())
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			// ADR 0035 D4: deleted monitors are silently discarded while still
 			// advancing the stream position so the buffer does not stall.
 			return store.Heartbeat{}, &seqRef{inc: p.GetIncarnation(), seq: p.GetSeq()}, nil
 		}
 		return store.Heartbeat{}, nil, status.Errorf(codes.Unavailable, "check monitor: %v", err)
+	}
+	if (m.Paused || !s.opts.Assigner.Runs(m, registry, caller.NodeID)) && !s.sessions.wasRecentlyRemoved(caller.NodeID, m.ID, s.now()) {
+		return store.Heartbeat{}, &seqRef{inc: p.GetIncarnation(), seq: p.GetSeq()}, nil
 	}
 
 	return store.Heartbeat{
@@ -163,30 +183,94 @@ func (s *Server) validateUploadedHeartbeat(ctx context.Context, caller pki.Ident
 	}, nil, nil
 }
 
-func (s *Server) commitUploadedBatch(ctx context.Context, nodeID, batchInc string, lost uint64, valid []store.Heartbeat, discarded []seqRef) error {
-	if lost > 1 && batchInc != "" {
-		// Scoped strictly to caller.NodeID (ADR 0034 section 6, ADR 0035 D4).
-		if err := s.opts.Metrics.AdvanceStreamPosition(ctx, store.StreamPosition{
-			NodeID:      nodeID,
-			Incarnation: batchInc,
-			Seq:         lost - 1,
-		}); err != nil {
-			return status.Errorf(codes.Unavailable, "advance lost position: %v", err)
+func (s *Server) ensureStreamQuota(ctx context.Context, nodeID, inc string) error {
+	positions, err := s.opts.Metrics.NodeStreamPositions(ctx, nodeID)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "list node streams: %v", err)
+	}
+	for _, p := range positions {
+		if p.Incarnation == inc {
+			return nil
 		}
 	}
-	if len(valid) > 0 {
-		if _, err := s.opts.Metrics.InsertHeartbeats(ctx, valid); err != nil {
-			return status.Errorf(codes.Unavailable, "store heartbeats: %v", err)
+	if len(positions) < maxStreamsPerProbe {
+		return nil
+	}
+	remaining := len(positions)
+	for _, p := range positions {
+		if remaining < maxStreamsPerProbe {
+			break
 		}
-		if s.opts.OnStored != nil {
-			s.opts.OnStored(valid)
+		has, err := s.opts.Metrics.StreamHasHeartbeats(ctx, nodeID, p.Incarnation)
+		if err != nil {
+			return status.Errorf(codes.Unavailable, "check stream heartbeats: %v", err)
 		}
-		if s.opts.Publish != nil {
-			s.opts.Publish(valid)
+		if has {
+			continue
 		}
+		if err := s.opts.Metrics.DeleteStreamPosition(ctx, nodeID, p.Incarnation); err != nil {
+			return status.Errorf(codes.Unavailable, "reclaim empty stream position: %v", err)
+		}
+		remaining--
+	}
+	if remaining >= maxStreamsPerProbe {
+		return status.Errorf(codes.ResourceExhausted, "probe %s reached max %d active streams", nodeID, maxStreamsPerProbe)
+	}
+	return nil
+}
+
+func (s *Server) commitUploadedBatch(ctx context.Context, nodeID, batchInc string, lost uint64, valid []store.Heartbeat, discarded []seqRef) error {
+	if batchInc != "" && (lost > 1 || len(valid) > 0 || len(discarded) > 0) {
+		if err := s.ensureStreamQuota(ctx, nodeID, batchInc); err != nil {
+			return err
+		}
+	}
+	if err := s.advanceLostPosition(ctx, nodeID, batchInc, lost); err != nil {
+		return err
+	}
+	if err := s.storeAndPublishBatch(ctx, valid); err != nil {
+		return err
 	}
 	if err := s.advanceDiscarded(ctx, nodeID, discarded); err != nil {
 		return status.Errorf(codes.Unavailable, "advance discarded positions: %v", err)
+	}
+	return nil
+}
+
+func (s *Server) advanceLostPosition(ctx context.Context, nodeID, batchInc string, lost uint64) error {
+	if lost <= 1 || batchInc == "" {
+		return nil
+	}
+	if lost-1 <= s.streamPositionFor(ctx, nodeID, batchInc).GetSeq() {
+		return nil
+	}
+	// Scoped strictly to caller.NodeID (ADR 0034 section 6, ADR 0035 D4).
+	if err := s.opts.Metrics.AdvanceStreamPosition(ctx, store.StreamPosition{
+		NodeID:      nodeID,
+		Incarnation: batchInc,
+		Seq:         lost - 1,
+	}); err != nil {
+		return status.Errorf(codes.Unavailable, "advance lost position: %v", err)
+	}
+	return nil
+}
+
+func (s *Server) storeAndPublishBatch(ctx context.Context, valid []store.Heartbeat) error {
+	if len(valid) == 0 {
+		return nil
+	}
+	inserted, err := s.opts.Metrics.InsertHeartbeats(ctx, valid)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "store heartbeats: %v", err)
+	}
+	if inserted == 0 {
+		return nil
+	}
+	if s.opts.OnStored != nil {
+		s.opts.OnStored(valid)
+	}
+	if s.opts.Publish != nil {
+		s.opts.Publish(valid)
 	}
 	return nil
 }
@@ -228,12 +312,12 @@ func (s *Server) advanceDiscardedForIncarnation(ctx context.Context, nodeID, inc
 	if err != nil {
 		return err
 	}
+	if next == cur {
+		return nil
+	}
 	next, err = s.walkTrailingStoredSeqs(ctx, nodeID, inc, next)
 	if err != nil {
 		return err
-	}
-	if next <= cur {
-		return nil
 	}
 	return s.opts.Metrics.AdvanceStreamPosition(ctx, store.StreamPosition{
 		NodeID:      nodeID,
@@ -252,11 +336,19 @@ func (s *Server) walkDiscardedSeqs(ctx context.Context, nodeID, inc string, next
 			continue
 		}
 		// There might be stored heartbeats between next and seq.
-		hbs, _, err := s.opts.Metrics.HeartbeatsAfter(ctx, nodeID, inc, next, seq-1, int(min(seq-next-1, 5000)))
-		if err != nil {
-			return 0, err
+		for next < seq-1 {
+			limit := int(min(seq-next-1, seqWalkPageSize))
+			found, more, err := s.opts.Metrics.StreamSeqsAfter(ctx, nodeID, inc, next, seq-1, limit)
+			if err != nil {
+				return 0, err
+			}
+			var contiguous bool
+			prev := next
+			next, contiguous = advanceContiguousSeq(next, found)
+			if !contiguous || !more || next == prev {
+				break
+			}
 		}
-		next, _ = advanceContiguousSeq(next, hbs)
 		if seq != next+1 {
 			break
 		}
@@ -269,25 +361,25 @@ func (s *Server) walkTrailingStoredSeqs(ctx context.Context, nodeID, inc string,
 	// Advance past any contiguous stored heartbeats immediately following the
 	// discarded sequence numbers (e.g. [1 stored, 2 deleted, 3 stored] -> 3).
 	for {
-		hbs, more, err := s.opts.Metrics.HeartbeatsAfter(ctx, nodeID, inc, next, 0, 5000)
+		seqs, more, err := s.opts.Metrics.StreamSeqsAfter(ctx, nodeID, inc, next, 0, seqWalkPageSize)
 		if err != nil {
 			return 0, err
 		}
 		var fullBatch bool
 		prev := next
-		next, fullBatch = advanceContiguousSeq(next, hbs)
+		next, fullBatch = advanceContiguousSeq(next, seqs)
 		if !more || !fullBatch || next == prev {
 			return next, nil
 		}
 	}
 }
 
-func advanceContiguousSeq(next uint64, hbs []store.Heartbeat) (uint64, bool) {
-	for _, h := range hbs {
-		if h.Seq != next+1 {
+func advanceContiguousSeq(next uint64, seqs []uint64) (uint64, bool) {
+	for _, s := range seqs {
+		if s != next+1 {
 			return next, false
 		}
-		next = h.Seq
+		next = s
 	}
 	return next, true
 }

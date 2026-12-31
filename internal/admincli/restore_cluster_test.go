@@ -54,7 +54,7 @@ func TestRunRestoreYesStreamsBackup(t *testing.T) {
 	}
 	out := stdout.String()
 	for _, want := range []string{
-		"restored backup " + restoreTestBackupID + " from " + in + " (source node n1, applied index 7)",
+		`restored backup "` + restoreTestBackupID + `" from "` + in + `" (source node "n1", applied index 7)`,
 		"  plan                         2",
 		"next steps:",
 		"all users must sign in again",
@@ -96,7 +96,7 @@ func TestRunRestoreYesPassphraseWithMetrics(t *testing.T) {
 		t.Errorf("start message = %v, want the passphrase", start)
 	}
 	out := stdout.String()
-	for _, want := range []string{"scope:           metrics from all", "on each voter run: pulsequorum admin restore-metrics --in " + in} {
+	for _, want := range []string{"scope:           metrics from all", `on each voter run: pulsequorum admin restore-metrics --in "` + in + `"`} {
 		if !strings.Contains(out, want) {
 			t.Errorf("stdout lacks %q:\n%s", want, out)
 		}

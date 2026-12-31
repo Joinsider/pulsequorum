@@ -41,7 +41,7 @@ type Server struct {
 // New creates a server. ui serves the single-page application for all
 // non-API paths.
 func New(cfg config.Config, log *slog.Logger, ui http.Handler) *Server {
-	return &Server{cfg: cfg, log: log, ui: ui, limits: newLimits(), closing: make(chan struct{})}
+	return &Server{cfg: cfg, log: log, ui: ui, limits: newLimits(cfg.TrustedProxies), closing: make(chan struct{})}
 }
 
 // WithAPI provides the services behind the REST API. It must be called before Run.
@@ -77,7 +77,18 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.AuthMode == config.AuthOIDC {
 		issuer = s.cfg.OIDC.Issuer
 	}
-	return s.recoverPanics(securityHeaders(cors(s.cfg.CORSOrigins, s.api.PublicNodes, s.limits.middleware(mux)), issuer, s.api.PublicNodes))
+	return s.recoverPanics(maxRequestBody(maxRequestBodyBytes, securityHeaders(cors(s.cfg.CORSOrigins, s.api.PublicNodes, s.limits.middleware(mux)), issuer, s.api.PublicNodes)))
+}
+
+const maxRequestBodyBytes = 1 << 20
+
+func maxRequestBody(limit int64, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Run serves HTTP on cfg.HTTPAddr until ctx is cancelled, then shuts down

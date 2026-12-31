@@ -315,6 +315,7 @@ Columns: **ID** · **Requirement** · **P**riority · **Ph**ase · **Acceptance 
 | FA-CHK-14 **[refined]** | TLS: verify the validity of the chain including hostname (SNI); expiry warning N days in advance (default 14) as its own status **DEGRADED**. With "Ignore certificate errors," the chain is nevertheless checked separately and the expiry date is determined. | M | P1 | Tests with expired, self-signed, and nearly expiring certificates. |
 | FA-CHK-15 | IPv4/IPv6 selectable (`auto`, `ipv4`, `ipv6`). | S | P1 | Test. |
 | FA-CHK-16 | HTTP monitors can send a client certificate (mTLS) if the server requests one; only to the host of the monitor URL; private key encrypted and masked (FA-SEC-SEC). | S | P6 | Tests with a server that requires client certificates; leak test (ADR 0042). |
+| FA-CHK-17 **[new]** | `${{Name}}` in the body of an HTTP monitor is replaced with a secret from `bodySecrets` (at most 20, 4096 bytes each); encrypted and masked, bound to the origin of the URL, replaced in a single pass, never sent to another origin. | S | P6 | Tests for redirects, masking, and a server that returns the body (ADR 0049). |
 
 **TCP**
 
@@ -336,6 +337,7 @@ Columns: **ID** · **Requirement** · **P**riority · **Ph**ase · **Acceptance 
 |----|-------------|---|----|----------------------|
 | FA-CHK-40 | Record types A, AAAA, CNAME, MX, TXT, NS, SOA, SRV, CAA; expected value; own resolver (IP:port) or system resolver. | M | P1 | Tests against an embedded test DNS server. |
 | FA-CHK-41 **[new]** | If a response is truncated (TC bit), an automatic retry over TCP. Comparison of multiple responses is **order-independent** (set comparison), modes "contains" and "equals". | M | P1 | Tests. (PF-18) |
+| FA-CHK-42 **[new]** | Own resolver also over DNS over TLS (`dot`) and DNS over HTTPS (`doh`, RFC 8484); certificate always verified, no redirects, answers up to 64 KiB. | S | P6 | Tests with local TLS servers (ADR 0049). |
 | FA-CHK-42 | AD bit is shown as a detail; DNSSEC validation is not an error criterion in 1.0. | K | P6 | – |
 
 **Push** (applies once ADR 0045 is accepted)
@@ -400,7 +402,7 @@ Columns: **ID** · **Requirement** · **P**riority · **Ph**ase · **Acceptance 
 | FA-ALR-04 **[new]** | Rate limit per target (token bucket); HTTP 429 with `retry_after` is respected; multiple simultaneous status changes of a tenant are bundled into one message (default window 30 s, can be switched off). | M | P3 | Test with simulated 429. (PF-26) |
 | FA-ALR-05 **[new]** | Permanent errors (HTTP 401/403/404, invalid URL) are **not** retried; the channel is marked as faulty and the `tenant-admin` is informed (UI + possibly another channel). | M | P3 | Test. (PF-26) |
 | FA-ALR-06 **[new]** | Flapping detection: more than N changes within window T (default 6 in 30 min) → status "flapping," individual alerts suppressed, one summary. | S | P3 | Test. |
-| FA-ALR-07 **[refined]** | Webhook templates produce **valid JSON**: values are inserted JSON-encoded (no string concatenation); template functions are restricted; an invalid template is rejected when saved. | M | P1 | Test with monitor names containing `"`, `\`, and line breaks. (PF-27) |
+| FA-ALR-07 **[refined]** | Webhook templates produce **valid JSON**: values are inserted JSON-encoded (no string concatenation); template functions are restricted; an invalid template is rejected when saved. `${{Name}}` inserts a secret from `templateSecrets` under the same rules (ADR 0049). | M | P1 | Test with monitor names containing `"`, `\`, and line breaks. (PF-27) |
 | FA-ALR-08 | Test dispatch per channel (`POST /notifications/{id}/test`). | M | P1 | Test. |
 | FA-ALR-09 | Channel URLs contain secrets: stored encrypted (FA-SEC-SEC), masked in the UI and in logs. | M | P1 | Test. |
 | FA-ALR-10 | Degraded mode (E8): without a quorum, each minority partition has its reachable voter with the lowest ID send the alerts, marked "⚠ unconfirmed – cluster degraded (x/n nodes)"; local dispatch log; after the quorum returns, reconciliation and, if needed, correction ("false alarm"/"confirmed"). | M | P3 | Partition test. (PF-28) |
@@ -572,7 +574,7 @@ Based on concept 6.5, with the following **refinements**:
 |----|-------------|---|----|
 | NFA-SEC-01 | mTLS for all inter-node communication (FA-PKI); TLS 1.3 with hybrid key exchange (elliptic curve and ML-KEM), without classical fallback (ADR 0048). | M | P2 |
 | NFA-SEC-02 | Strict tenant separation (FA-TEN-01/02), secured by automated isolation tests in CI. | M | P1 |
-| **FA-SEC-SSRF** **[refined]** | SSRF protection for checks, DNS resolvers, and notification targets: check of the **actually connected IP at dial time** (`net.Dialer.Control`), so that DNS rebinding and redirects are covered. Blocked ranges (fixed list; the protection can be switched via `SSRF_PROTECTION` and is on by default in multi-tenant operation on public nodes, ADR 0030): loopback, RFC 1918, link-local including cloud metadata (169.254.169.254), CGNAT 100.64/10, ULA fc00::/7, unspecified, multicast, broadcast, as well as IPv6 embeddings of IPv4 (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`, `::/96`). Non-canonical IP notations (octal, hex, decimal, abbreviated) and IPv6 zones are always rejected when saving; IP literals in blocked ranges are likewise rejected when the protection is active; names are checked only when the connection is established. DNS checks with A/AAAA responses in blocked ranges fail with `ssrf_blocked` when the protection is active, without showing the responses. Private probes of a tenant are exempt. | M | P4 (enforcement), P1 (hook) |
+| **FA-SEC-SSRF** **[refined]** | SSRF protection for checks, DNS resolvers, and notification targets: check of the **actually connected IP at dial time** (`net.Dialer.Control`), so that DNS rebinding and redirects are covered. Blocked ranges (fixed list; the protection can be switched via `SSRF_PROTECTION` and is on by default in multi-tenant operation on public nodes, ADR 0030): loopback, RFC 1918, link-local including cloud metadata (169.254.169.254), CGNAT 100.64/10, ULA fc00::/7, unspecified, multicast, broadcast, as well as IPv6 embeddings of IPv4 (`::ffff:0:0/96`, `64:ff9b::/96`, `2002::/16`, `::/96`). Non-canonical IP notations (octal, hex, decimal, abbreviated) and IPv6 zones are always rejected when saving; IP literals in blocked ranges are likewise rejected when the protection is active; names are checked only when the connection is established. DNS checks with A/AAAA responses in blocked ranges fail with `ssrf_blocked` when the protection is active, without showing the responses; other record types then need a public resolver (monitor or `DNS_PUBLIC_RESOLVER`, ADR 0049). Private probes of a tenant are exempt. | M | P4 (enforcement), P1 (hook) |
 | **FA-SEC-SEC** **[refined]** | Secrets (channel URLs, webhook headers, signing keys, credentials, and private keys of client certificates in monitor configurations = fields with `writeOnly` in the type schema, ADR 0015) are stored with **envelope encryption**: AES-256-GCM with a random nonce, data key (DEK) per rotation epoch, wrapped with a master key (KEK) that is **not** stored in the database (env/file/KMS). Every ciphertext carries a `key_id`; context (table + object ID) as additional data. Rotation via Raft with background re-encryption. | M | P1 |
 | NFA-SEC-03 | Passwords: Argon2id according to OWASP; no plaintext password in logs, API responses, or the Raft log. | M | P1 |
 | NFA-SEC-04 | Tokens in the SPA **only in memory**, not in `localStorage`; refresh mechanism according to the ADR. | M | P1 |
@@ -668,6 +670,7 @@ Protobuf definitions in `proto/`:
 | `STORAGE_BACKEND` | `embedded` | `embedded` \| `postgres` |
 | `DATABASE_URL` | – | PostgreSQL |
 | `MASTER_KEY_FILE` / `MASTER_KEY` | – | KEK for secrets (mandatory from P1; can be generated on first start) |
+| `MASTER_KEY_PREVIOUS_FILE` / `MASTER_KEY_PREVIOUS` | – | KEK that is being replaced, only during a rotation (ADR 0049) |
 | `RAW_COMPACTION` | `true` | Compaction |
 | `RETENTION_RAW_DAYS` | `30` | Retention of heartbeats and latency minutes in days (at least 3) |
 | `RETENTION_HOURLY_DAYS` | `365` | Retention of hourly rollups in days |
@@ -678,6 +681,7 @@ Protobuf definitions in `proto/`:
 | `DEGRADED_AFTER` | `15s` | Duration without a known leader after which a voter enters degraded mode and sends unconfirmed alerts; `0` disables sending in degraded mode (FA-ALR-10, ADR 0024) |
 | `ICMP_MODE` | `auto` | `auto` \| `privileged` \| `unprivileged` \| `off` |
 | `SSRF_PROTECTION` | `auto` | `off` \| `on` \| `auto` (on in Zitadel mode) |
+| `DNS_PUBLIC_RESOLVER` | `https://cloudflare-dns.com/dns-query,https://dns.google/dns-query,1.1.1.1,8.8.8.8` | Comma-separated public resolvers (IP, `udp://`, `tcp://`, `tls://`, `https://`) for DNS checks other than A/AAAA with active SSRF protection, or `off` to disable (ADR 0049) |
 | `CORS_ORIGINS` | – | Additional allowed frontend origins; the `public_url` of all voters are automatically allowed (ADR 0036) |
 | `FRONTEND_NODES` | – | Only `pulsequorum frontend` and `pulsequorum-web`: comma-separated voter origins for `config.json` and CSP (mandatory, ADR 0036) |
 | `FRONTEND_LISTEN` | `:8080` | Only `pulsequorum frontend`: listen address |

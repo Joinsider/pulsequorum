@@ -72,7 +72,7 @@ func TestRateLimit(t *testing.T) {
 // budget (ADR 0046); the web interface route /status is not limited.
 func TestLimiterForStatusPages(t *testing.T) {
 	t.Parallel()
-	l := newLimits()
+	l := newLimits(nil)
 	tests := []struct {
 		name, method, path string
 		want               *ratelimit.Limiter
@@ -84,6 +84,7 @@ func TestLimiterForStatusPages(t *testing.T) {
 		{"authenticated status pages", http.MethodGet, "/api/v1/status-pages", nil},
 		{"public status without slug", http.MethodGet, "/api/v1/public/status", nil},
 		{"login keeps its own limiter", http.MethodPost, "/api/v1/auth/login", l.auth},
+		{"password change uses auth limiter", http.MethodPut, "/api/v1/me/password", l.auth},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

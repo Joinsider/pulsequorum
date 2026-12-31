@@ -68,6 +68,27 @@ message SubscribeResponse {
   // Algorithm of the active CA, which the probe's next key has to use. Sent
   // together with active_ca_fingerprint.
   CAAlgorithm active_ca_algorithm = 10;
+  // Revoked voters so probes reject removed voters even if their CA cert is
+  // still valid (ADR 0049).
+  repeated RevokedVoter revoked_voters = 11;
+  // Revoked certificate serials so probes reject revoked voter certificates
+  // without learning the owning node ID (ADR 0049).
+  repeated RevokedCert revoked_certs = 12;
+}
+
+// RevokedVoter identifies a voter whose certificates issued at or before
+// revoked_ms must be rejected by probes (ADR 0049).
+message RevokedVoter {
+  string node_id = 1;
+  int64 revoked_ms = 2;
+  // Expiry of the voter's latest known certificate, Unix milliseconds (0 = unknown).
+  int64 not_after_ms = 3;
+}
+
+// RevokedCert identifies a revoked certificate serial (ADR 0049).
+message RevokedCert {
+  string serial = 1;
+  int64 not_after_ms = 2;
 }
 
 // ProbeMonitor is the subset of a monitor a probe needs to run its check.

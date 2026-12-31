@@ -22,7 +22,7 @@ type BlockedError struct {
 }
 
 func (e *BlockedError) Error() string {
-	return fmt.Sprintf("connection to %s blocked by SSRF protection (%s)", e.Addr, e.Reason)
+	return fmt.Sprintf("blocked by SSRF protection (%s)", e.Reason)
 }
 
 // Is makes errors.Is(err, ErrSSRFBlocked) work.
@@ -127,11 +127,16 @@ var blockedPrefixes = func() []struct {
 	out := make([]struct {
 		prefix netip.Prefix
 		reason string
-	}, len(list))
+	}, len(list)+1)
 	for i, e := range list {
 		out[i].prefix = netip.MustParsePrefix(e.cidr)
 		out[i].reason = e.reason
 	}
+	// 168.63.129.16/32 (Azure cloud platform service)
+	out[len(list)] = struct {
+		prefix netip.Prefix
+		reason string
+	}{prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{168, 63, 129, 16}), 32), reason: "cloud platform service"}
 	return out
 }()
 

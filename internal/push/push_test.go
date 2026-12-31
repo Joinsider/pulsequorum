@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,7 +33,7 @@ func (f *fakeCluster) Apply(ctx context.Context, cmd *pb.Command) (cluster.Apply
 	var pushes []store.Push
 	for _, p := range cmd.GetRecordPushes().GetPushes() {
 		pushes = append(pushes, store.Push{TenantID: p.GetTenantId(), MonitorID: p.GetMonitorId(),
-			ReceivedMs: p.GetReceivedMs(), Down: p.GetDown(), Message: p.GetMessage()})
+			ReceivedMs: p.GetReceivedMs(), Down: p.GetDown(), Message: p.GetMessage(), TokenHash: p.GetTokenHash()})
 	}
 	f.mu.Lock()
 	call := len(f.calls)
@@ -72,10 +73,28 @@ func (f fakeState) GetPushMonitor(context.Context, string, string) (store.PushMo
 	return f.pm, f.err
 }
 
+// levelState answers CommandLevel; failures is the number of failed reads first.
+type levelState struct {
+	store.State
+	level    uint32
+	failures atomic.Int32
+}
+
+func (l *levelState) CommandLevel(context.Context) (uint32, error) {
+	if l.failures.Add(-1) >= 0 {
+		return 0, errors.New("state read failed")
+	}
+	return l.level, nil
+}
+
 // startCollector runs a collector that flushes every few milliseconds. The
 // returned stop ends Run and waits for it.
 func startCollector(cl *fakeCluster) (*Collector, func()) {
-	c := New(Options{Cluster: cl, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), FlushInterval: 2 * time.Millisecond})
+	return startCollectorWith(cl, &levelState{level: cluster.HardeningCommandLevel})
+}
+
+func startCollectorWith(cl *fakeCluster, state store.State) (*Collector, func()) {
+	c := New(Options{Cluster: cl, State: state, Logger: slog.New(slog.NewTextHandler(io.Discard, nil)), FlushInterval: 2 * time.Millisecond})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
@@ -393,5 +412,44 @@ func TestPushStateWithoutPushMonitor(t *testing.T) {
 	c = New(Options{Cluster: &fakeCluster{}, State: fakeState{err: boom}})
 	if _, err := c.PushState(context.Background(), "t1", "m1"); !errors.Is(err, boom) {
 		t.Errorf("PushState error = %v, want %v", err, boom)
+	}
+}
+
+// TestFlushPinsTheTokenFromLevel17 covers audit #118: from the level on, a push
+// names the token it arrived with. Below it, older voters would not know the field.
+func TestFlushPinsTheTokenFromLevel17(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		level    uint32
+		failures int32
+		want     string
+	}{
+		{"below the level", cluster.HardeningCommandLevel - 1, 0, ""},
+		{"at the level", cluster.HardeningCommandLevel, 0, "hash-1"},
+		{"never without the pin after a failed level read", cluster.HardeningCommandLevel, 1, "hash-1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			cl := &fakeCluster{leader: true}
+			st := &levelState{level: tt.level}
+			st.failures.Store(tt.failures)
+			c, stop := startCollectorWith(cl, st)
+			defer stop()
+			p := pushAt("m1", 1000)
+			p.TokenHash = "hash-1"
+			if stored := <-acceptAsync(c, p); stored != (tt.failures == 0) {
+				t.Errorf("Accept = %v with %d failed reads", stored, tt.failures)
+			}
+			deadline := time.Now().Add(5 * time.Second)
+			for len(cl.batches()) == 0 && time.Now().Before(deadline) {
+				time.Sleep(time.Millisecond)
+			}
+			got := cl.batches()
+			if len(got) != 1 || len(got[0]) != 1 || got[0][0].TokenHash != tt.want {
+				t.Fatalf("batches = %+v, want one push with token hash %q", got, tt.want)
+			}
+		})
 	}
 }

@@ -42,7 +42,7 @@ func TestValidateTemplate(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := ValidateTemplate(tt.tpl)
+			err := ValidateTemplate(tt.tpl, nil)
 			switch {
 			case tt.wantErr == "" && err != nil:
 				t.Fatalf("error = %v, want none", err)
@@ -54,7 +54,7 @@ func TestValidateTemplate(t *testing.T) {
 }
 
 func TestRenderTypedPlaceholders(t *testing.T) {
-	out, err := Render(`{"reminder":"{{reminder}}","confirmed":"{{confirmed}}","since":"{{sinceMs}}"}`, testPayload("web"))
+	out, err := Render(`{"reminder":"{{reminder}}","confirmed":"{{confirmed}}","since":"{{sinceMs}}"}`, testPayload("web"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestRenderTextPlaceholders(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			out, err := Render(tt.tpl, testPayload("web"))
+			out, err := Render(tt.tpl, testPayload("web"), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -105,7 +105,7 @@ func TestRenderMonitorNameRoundTrip(t *testing.T) {
 	}
 	for _, name := range names {
 		t.Run(name, func(t *testing.T) {
-			out, err := Render(DefaultTemplate, testPayload(name))
+			out, err := Render(DefaultTemplate, testPayload(name), nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -127,11 +127,11 @@ func TestRenderMonitorNameRoundTrip(t *testing.T) {
 
 func TestRenderEmptyTemplateUsesDefault(t *testing.T) {
 	p := testPayload("web")
-	fromEmpty, err := Render("  ", p)
+	fromEmpty, err := Render("  ", p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	fromDefault, err := Render(DefaultTemplate, p)
+	fromDefault, err := Render(DefaultTemplate, p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestRenderEmptyTemplateUsesDefault(t *testing.T) {
 }
 
 func TestRenderInvalidTemplate(t *testing.T) {
-	if _, err := Render(`{"a":`, testPayload("web")); err == nil {
+	if _, err := Render(`{"a":`, testPayload("web"), nil); err == nil {
 		t.Error("invalid template rendered")
 	}
 }

@@ -31,6 +31,9 @@ var (
 	// ErrUnknownOutcome means the command may or may not have been committed;
 	// a retry with the same request ID is safe thanks to deduplication.
 	ErrUnknownOutcome = errors.New("command outcome unknown")
+	// ErrEncodeCommand marks a command that failed protobuf marshaling (for
+	// example due to invalid UTF-8) and will never succeed if retried as-is.
+	ErrEncodeCommand = errors.New("encode command")
 )
 
 // Defaults from ADR 0005 point 5.
@@ -457,7 +460,7 @@ func (n *Node) ApplyAsLeader(ctx context.Context, cmd *pb.Command) (ApplyResult,
 	cmd.IssuedAtMs = n.now().UnixMilli()
 	data, err := proto.Marshal(cmd)
 	if err != nil {
-		return ApplyResult{}, fmt.Errorf("%w: encode command: %w", ErrNotApplied, err)
+		return ApplyResult{}, fmt.Errorf("%w: %w: %w", ErrNotApplied, ErrEncodeCommand, err)
 	}
 
 	timeout := defaultApplyTimeout
