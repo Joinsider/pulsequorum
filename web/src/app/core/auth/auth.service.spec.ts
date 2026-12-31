@@ -217,6 +217,72 @@ describe('AuthService', () => {
     await auth.sessionExpired();
     expect(dialog.closeAll).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps the pending logout marker when retryPendingLogout fails', async () => {
+    localStorage.setItem('uc.local-logout-pending', '1');
+    const restored = auth.restore();
+    http.expectOne('/api/v1/auth/logout').flush({}, { status: 503, statusText: 'Unavailable' });
+    await restored;
+    expect(auth.status()).toBe('anonymous');
+    expect(localStorage.getItem('uc.local-logout-pending')).toBe('1');
+  });
+
+  it('ignores localStorage errors during restore, login, and logout', async () => {
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    const rmSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new Error('blocked');
+    });
+    try {
+      const done = auth.login('alice', 'secret-secret');
+      http.expectOne('/api/v1/auth/login').flush(token('a1'));
+      await flushMe();
+      await done;
+
+      const out = auth.logout();
+      http.expectOne('/api/v1/auth/logout').flush({}, { status: 500, statusText: 'Error' });
+      await out;
+      expect(auth.status()).toBe('anonymous');
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+      rmSpy.mockRestore();
+    }
+  });
+
+  it('discards a failed refresh and stale getMe when logout happens in flight', async () => {
+    const login = auth.login('alice', 'secret-secret');
+    http.expectOne('/api/v1/auth/login').flush(token('a1'));
+    await flushMe();
+    await login;
+
+    const refreshDone = auth.refresh();
+    const refreshReq = http.expectOne('/api/v1/auth/refresh');
+    const logoutDone = auth.logout();
+    http.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await logoutDone;
+    refreshReq.flush({}, { status: 401, statusText: 'Unauthorized' });
+    expect(await refreshDone).toBe(false);
+    expect(auth.status()).toBe('anonymous');
+
+    // Stale getMe resolved after logout during login.
+    const navSpy = vi.spyOn(router, 'navigateByUrl').mockResolvedValue(true);
+    const login2 = auth.login('alice', 'secret-secret');
+    http.expectOne('/api/v1/auth/login').flush(token('a2'));
+    await Promise.resolve();
+    const meReq = http.expectOne('/api/v1/me');
+    const logout2 = auth.logout();
+    http.expectOne('/api/v1/auth/logout').flush(null, { status: 204, statusText: 'No Content' });
+    await logout2;
+    meReq.flush(ME);
+    await login2;
+    expect(auth.authenticated()).toBe(false);
+    navSpy.mockRestore();
+  });
 });
 
 describe('safeReturnUrl', () => {
