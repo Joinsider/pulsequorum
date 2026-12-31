@@ -76,24 +76,8 @@ func (r *seriesResolver) id(ctx context.Context, tenantID, monitorID, nodeID str
 		return 0, errors.New("series: empty tenant or monitor ID")
 	}
 	k := seriesKey{tenantID, monitorID, nodeID}
-	if id, ok := r.cache.get(k); ok {
-		// Verify the cached series row still belongs to (tenant, monitor, node)
-		// inside this write transaction so a purge race can never reuse a
-		// deleted or reassigned ID (audit #151).
-		cur, err := r.q.GetSeries(ctx, metricsdb.GetSeriesParams{TenantID: tenantID, MonitorID: monitorID, NodeID: nodeID})
-		if err == nil && cur == id {
-			return id, nil
-		}
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return 0, fmt.Errorf("series: %w", mapErr(err))
-		}
-		if err == nil {
-			if r.created == nil {
-				r.created = map[seriesKey]int64{}
-			}
-			r.created[k] = cur
-			return cur, nil
-		}
+	if id, ok, err := r.verifyCached(ctx, k); err != nil || ok {
+		return id, err
 	}
 	if id, ok := r.created[k]; ok {
 		return id, nil
@@ -105,11 +89,35 @@ func (r *seriesResolver) id(ctx context.Context, tenantID, monitorID, nodeID str
 	if err != nil {
 		return 0, fmt.Errorf("series: %w", mapErr(err))
 	}
+	r.recordCreated(k, id)
+	return id, nil
+}
+
+// verifyCached confirms a cached series row still belongs to k inside this
+// write transaction so a purge race can never reuse a deleted or reassigned ID (audit #151).
+func (r *seriesResolver) verifyCached(ctx context.Context, k seriesKey) (int64, bool, error) {
+	id, ok := r.cache.get(k)
+	if !ok {
+		return 0, false, nil
+	}
+	cur, err := r.q.GetSeries(ctx, metricsdb.GetSeriesParams{TenantID: k.tenant, MonitorID: k.monitor, NodeID: k.node})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("series: %w", mapErr(err))
+	}
+	if cur != id {
+		r.recordCreated(k, cur)
+	}
+	return cur, true, nil
+}
+
+func (r *seriesResolver) recordCreated(k seriesKey, id int64) {
 	if r.created == nil {
 		r.created = map[seriesKey]int64{}
 	}
 	r.created[k] = id
-	return id, nil
 }
 
 // writeSeries runs fn in a write transaction with a series resolver and

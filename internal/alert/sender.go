@@ -98,34 +98,37 @@ func NewSender(dialer *checker.Dialer, log *slog.Logger) *Sender {
 		ForceAttemptHTTP2:     true,
 	}
 	client := &http.Client{
-		Transport: transport,
-		Timeout:   SendTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
-			}
-			if len(via) > 0 {
-				orig := via[0].URL
-				for _, prev := range via {
-					if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-						return errors.New("refusing redirect from https to http")
-					}
-				}
-				if !strings.EqualFold(orig.Hostname(), req.URL.Hostname()) {
-					return errors.New("refusing cross-host redirect")
-				}
-				origScheme := strings.ToLower(orig.Scheme)
-				nextScheme := strings.ToLower(req.URL.Scheme)
-				origPort, nextPort := effectiveURLPort(orig), effectiveURLPort(req.URL)
-				defaultUpgrade := origScheme == "http" && nextScheme == "https" && origPort == "80" && nextPort == "443"
-				if !defaultUpgrade && origPort != nextPort {
-					return errors.New("refusing cross-port redirect")
-				}
-			}
-			return nil
-		},
+		Transport:     transport,
+		Timeout:       SendTimeout,
+		CheckRedirect: checkWebhookRedirect,
 	}
 	return &Sender{dialer: dialer, client: client, log: log, now: time.Now}
+}
+
+func checkWebhookRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return errors.New("too many redirects")
+	}
+	if len(via) == 0 {
+		return nil
+	}
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
+			return errors.New("refusing redirect from https to http")
+		}
+	}
+	orig := via[0].URL
+	if !strings.EqualFold(orig.Hostname(), req.URL.Hostname()) {
+		return errors.New("refusing cross-host redirect")
+	}
+	origScheme := strings.ToLower(orig.Scheme)
+	nextScheme := strings.ToLower(req.URL.Scheme)
+	origPort, nextPort := effectiveURLPort(orig), effectiveURLPort(req.URL)
+	defaultUpgrade := origScheme == "http" && nextScheme == "https" && origPort == "80" && nextPort == "443"
+	if !defaultUpgrade && origPort != nextPort {
+		return errors.New("refusing cross-port redirect")
+	}
+	return nil
 }
 
 func effectiveURLPort(u *url.URL) string {

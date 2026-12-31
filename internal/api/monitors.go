@@ -468,13 +468,16 @@ func (h *Handlers) TestMonitor(ctx context.Context, req gen.TestMonitorRequestOb
 	return gen.TestMonitor200JSONResponse(toAPICheckResult(res, h.deps.NodeID, started)), nil
 }
 
-const maxConcurrentMonitorTestsPerTenant = 2
+const (
+	maxConcurrentMonitorTestsPerTenant = 2
+	problemTitleTooManyRequests        = "Too Many Requests"
+)
 
 func (h *Handlers) acquireTestMonitorSlot(tenantID string) (func(), error) {
 	if h.testMonitorLimiter != nil {
 		if ok, retryAfter := h.testMonitorLimiter.Allow(tenantID); !ok {
 			secs := max(1, int((retryAfter+time.Second-1)/time.Second))
-			return nil, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+			return nil, &Problem{Status: http.StatusTooManyRequests, Title: problemTitleTooManyRequests,
 				Detail: "too many monitor test requests", RetryAfter: secs}
 		}
 	}
@@ -482,7 +485,7 @@ func (h *Handlers) acquireTestMonitorSlot(tenantID string) (func(), error) {
 		select {
 		case h.testMonitorSem <- struct{}{}:
 		default:
-			return nil, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+			return nil, &Problem{Status: http.StatusTooManyRequests, Title: problemTitleTooManyRequests,
 				Detail: "too many concurrent monitor tests", RetryAfter: 1}
 		}
 	}
@@ -495,7 +498,7 @@ func (h *Handlers) acquireTestMonitorSlot(tenantID string) (func(), error) {
 		if h.testMonitorSem != nil {
 			<-h.testMonitorSem
 		}
-		return nil, &Problem{Status: http.StatusTooManyRequests, Title: "Too Many Requests",
+		return nil, &Problem{Status: http.StatusTooManyRequests, Title: problemTitleTooManyRequests,
 			Detail: "too many concurrent monitor tests for this tenant", RetryAfter: 1}
 	}
 	h.testMonitorActive[tenantID]++

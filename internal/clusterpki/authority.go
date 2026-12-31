@@ -573,82 +573,125 @@ func (a *Authority) Renew(ctx context.Context, peer pki.Identity, current *x509.
 		return Issued{}, err
 	}
 	if current == nil {
-		if len(bundle) > 1 {
-			return Issued{}, ErrUntrustedLeaf
-		}
-		level, err := a.State.CommandLevel(ctx)
-		if err != nil {
-			return Issued{}, fmt.Errorf("read command level: %w", err)
-		}
-		if level >= cluster.HardeningCommandLevel {
-			return Issued{}, ErrUntrustedLeaf
-		}
-		return a.issue(ctx, csrDER, peer)
+		return a.renewWithoutCurrent(ctx, peer, bundle, csrDER)
 	}
-	if id, err := pki.IdentityOf(current); err != nil || id != peer {
+	issuer, err := a.verifyCurrentForRenew(ctx, peer, current, bundle)
+	if err != nil {
+		return Issued{}, err
+	}
+	if err := a.checkRenewPolicy(ctx, peer, current, issuer, bundle[0]); err != nil {
+		return Issued{}, err
+	}
+	return a.issue(ctx, csrDER, peer)
+}
+
+func (a *Authority) renewWithoutCurrent(ctx context.Context, peer pki.Identity, bundle []*x509.Certificate, csrDER []byte) (Issued, error) {
+	if len(bundle) > 1 {
 		return Issued{}, ErrUntrustedLeaf
+	}
+	level, err := a.State.CommandLevel(ctx)
+	if err != nil {
+		return Issued{}, fmt.Errorf("read command level: %w", err)
+	}
+	if level >= cluster.HardeningCommandLevel {
+		return Issued{}, ErrUntrustedLeaf
+	}
+	return a.issue(ctx, csrDER, peer)
+}
+
+func (a *Authority) verifyCurrentForRenew(ctx context.Context, peer pki.Identity, current *x509.Certificate, bundle []*x509.Certificate) (*x509.Certificate, error) {
+	if id, err := pki.IdentityOf(current); err != nil || id != peer {
+		return nil, ErrUntrustedLeaf
 	}
 	issuer := pki.IssuerOf(current, bundle)
 	if issuer == nil {
-		return Issued{}, ErrUntrustedLeaf
+		return nil, ErrUntrustedLeaf
 	}
 	if err := a.AcceptLeaf(ctx, current); err != nil {
-		return Issued{}, err
+		return nil, err
 	}
-	// Outside emergency mode, refuse to renew an unrecorded leaf when this
-	// node already has an unexpired recorded certificate from the same CA, so
-	// a holder of a leaked CA key cannot launder a forged certificate into a
-	// recorded one before an emergency rotation (audit #52). Also cap unexpired
-	// active-CA certificates on premature renewals to bound issued_certs growth
-	// (audit #58) while leaving room for CA rotation bundle cleanup.
+	return issuer, nil
+}
+
+// checkRenewPolicy prevents forging an unrecorded leaf into a recorded one
+// outside emergency rotation (audit #52), refuses repeated renewals of legacy
+// fingerprint-less records, and caps premature active-CA renewals (audit #58).
+func (a *Authority) checkRenewPolicy(ctx context.Context, peer pki.Identity, current, issuer, active *x509.Certificate) error {
 	now := a.now()
-	notDue := now.Before(pki.RenewAt(current)) && issuer.Equal(bundle[0])
+	notDue := now.Before(pki.RenewAt(current)) && issuer.Equal(active)
 	rec, getErr := a.State.GetIssuedCert(ctx, pki.SerialString(current))
 	unrecorded := errors.Is(getErr, store.ErrNotFound)
 	if getErr != nil && !unrecorded {
-		return Issued{}, fmt.Errorf("read issued certificate: %w", getErr)
+		return fmt.Errorf("read issued certificate: %w", getErr)
 	}
 	// A forged certificate that copies a recorded serial gets no real one.
 	if getErr == nil {
 		if err := matchRecord(rec, current); err != nil {
-			return Issued{}, err
+			return err
 		}
 	}
 	// A record without a fingerprint does not prove the certificate either. It
 	// is good for the renewal that replaces it, not for another one later.
 	level, err := a.State.CommandLevel(ctx)
 	if err != nil {
-		return Issued{}, fmt.Errorf("read command level: %w", err)
+		return fmt.Errorf("read command level: %w", err)
 	}
 	unproven := !unrecorded && level >= cluster.HardeningCommandLevel && rec.CertFingerprint == ""
-	if unrecorded || unproven || notDue {
-		all, listErr := a.State.ListIssuedCerts(ctx)
-		if listErr != nil {
-			return Issued{}, fmt.Errorf("read issued certificates: %w", listErr)
+	if !unrecorded && !unproven && !notDue {
+		return nil
+	}
+	return a.checkNodeIssuedCerts(ctx, renewCheck{
+		nodeID:     peer.NodeID,
+		nowMs:      now.UnixMilli(),
+		issuerFP:   pki.Fingerprint(issuer),
+		activeFP:   pki.Fingerprint(active),
+		unrecorded: unrecorded,
+		unproven:   unproven,
+		notDue:     notDue,
+	})
+}
+
+type renewCheck struct {
+	nodeID     string
+	nowMs      int64
+	issuerFP   string
+	activeFP   string
+	unrecorded bool
+	unproven   bool
+	notDue     bool
+}
+
+func (a *Authority) checkNodeIssuedCerts(ctx context.Context, rc renewCheck) error {
+	all, listErr := a.State.ListIssuedCerts(ctx)
+	if listErr != nil {
+		return fmt.Errorf("read issued certificates: %w", listErr)
+	}
+	activeCount := 0
+	for _, c := range all {
+		if c.NodeID != rc.nodeID || c.NotAfterMs <= rc.nowMs {
+			continue
 		}
-		nowMs := now.UnixMilli()
-		issuerFP := pki.Fingerprint(issuer)
-		activeFP := pki.Fingerprint(bundle[0])
-		activeCount := 0
-		for _, c := range all {
-			if c.NodeID != peer.NodeID || c.NotAfterMs <= nowMs {
-				continue
-			}
-			if unrecorded && c.CAFingerprint == issuerFP {
-				return Issued{}, ErrUntrustedLeaf
-			}
-			if unproven && c.CertFingerprint != "" && c.IssuedMs <= nowMs-renewalRetryWindow.Milliseconds() {
-				return Issued{}, ErrUntrustedLeaf
-			}
-			if c.CAFingerprint == activeFP {
-				activeCount++
-			}
+		if err := checkIssuedCertForRenew(c, rc); err != nil {
+			return err
 		}
-		if notDue && activeCount >= maxActiveUnexpiredCertsPerNode {
-			return Issued{}, ErrRenewalLimitExceeded
+		if c.CAFingerprint == rc.activeFP {
+			activeCount++
 		}
 	}
-	return a.issue(ctx, csrDER, peer)
+	if rc.notDue && activeCount >= maxActiveUnexpiredCertsPerNode {
+		return ErrRenewalLimitExceeded
+	}
+	return nil
+}
+
+func checkIssuedCertForRenew(c store.IssuedCert, rc renewCheck) error {
+	if rc.unrecorded && c.CAFingerprint == rc.issuerFP {
+		return ErrUntrustedLeaf
+	}
+	if rc.unproven && c.CertFingerprint != "" && c.IssuedMs <= rc.nowMs-renewalRetryWindow.Milliseconds() {
+		return ErrUntrustedLeaf
+	}
+	return nil
 }
 
 // Revoke adds a certificate to the revocation list (FA-PKI-04).

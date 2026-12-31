@@ -85,41 +85,12 @@ func NewRevokedVoters(dataDir string) (*RevokedVoters, error) {
 func (r *RevokedVoters) Add(list []*pb.RevokedVoter, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	next := maps.Clone(r.nodes)
-	if next == nil {
-		next = map[string]int64{}
-	}
-	nextNotAfter := maps.Clone(r.nodeNotAfter)
-	if nextNotAfter == nil {
-		nextNotAfter = map[string]int64{}
-	}
+	next := cloneOrEmpty(r.nodes)
+	nextNotAfter := cloneOrEmpty(r.nodeNotAfter)
 	nowMs := now.UnixMilli()
 	cutoff := nowMs - revokedExpiryGrace.Milliseconds()
-	for id, na := range nextNotAfter {
-		if na > 0 && na <= cutoff {
-			delete(next, id)
-			delete(nextNotAfter, id)
-		}
-	}
-	for _, v := range list {
-		id, at, na := v.GetNodeId(), min(v.GetRevokedMs(), nowMs), v.GetNotAfterMs()
-		if id == "" || len(id) > maxNodeIDBytes || at <= 0 {
-			continue
-		}
-		if na > 0 && na <= cutoff {
-			continue
-		}
-		_, exists := next[id]
-		if !exists && len(next) >= maxRevokedVoters {
-			continue
-		}
-		if at > next[id] {
-			next[id] = at
-		}
-		if na > nextNotAfter[id] {
-			nextNotAfter[id] = na
-		}
-	}
+	pruneExpiredVoters(next, nextNotAfter, cutoff)
+	mergeRevokedVoters(next, nextNotAfter, list, nowMs, cutoff)
 	if maps.Equal(next, r.nodes) && maps.Equal(nextNotAfter, r.nodeNotAfter) {
 		return nil
 	}
@@ -134,22 +105,63 @@ func (r *RevokedVoters) Add(list []*pb.RevokedVoter, now time.Time) error {
 func (r *RevokedVoters) AddCerts(list []*pb.RevokedCert, now time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	nextCerts := maps.Clone(r.certs)
-	if nextCerts == nil {
-		nextCerts = map[string]int64{}
-	}
+	nextCerts := cloneOrEmpty(r.certs)
 	cutoff := now.UnixMilli() - revokedExpiryGrace.Milliseconds()
-	for serial, na := range nextCerts {
+	pruneExpiredEntries(nextCerts, cutoff)
+	mergeRevokedCerts(nextCerts, list, cutoff)
+	if maps.Equal(nextCerts, r.certs) {
+		return nil
+	}
+	r.certs = nextCerts
+	return r.persistLocked()
+}
+
+func cloneOrEmpty(src map[string]int64) map[string]int64 {
+	if src == nil {
+		return map[string]int64{}
+	}
+	return maps.Clone(src)
+}
+
+func pruneExpiredVoters(nodes, notAfter map[string]int64, cutoff int64) {
+	for id, na := range notAfter {
 		if na > 0 && na <= cutoff {
-			delete(nextCerts, serial)
+			delete(nodes, id)
+			delete(notAfter, id)
 		}
 	}
+}
+
+func pruneExpiredEntries(entries map[string]int64, cutoff int64) {
+	for k, na := range entries {
+		if na > 0 && na <= cutoff {
+			delete(entries, k)
+		}
+	}
+}
+
+func mergeRevokedVoters(next, nextNotAfter map[string]int64, list []*pb.RevokedVoter, nowMs, cutoff int64) {
 	for _, v := range list {
-		serial, na := v.GetSerial(), v.GetNotAfterMs()
-		if serial == "" || len(serial) > maxSerialBytes {
+		id, at, na := v.GetNodeId(), min(v.GetRevokedMs(), nowMs), v.GetNotAfterMs()
+		if id == "" || len(id) > maxNodeIDBytes || at <= 0 || (na > 0 && na <= cutoff) {
 			continue
 		}
-		if na > 0 && na <= cutoff {
+		if _, exists := next[id]; !exists && len(next) >= maxRevokedVoters {
+			continue
+		}
+		if at > next[id] {
+			next[id] = at
+		}
+		if na > nextNotAfter[id] {
+			nextNotAfter[id] = na
+		}
+	}
+}
+
+func mergeRevokedCerts(nextCerts map[string]int64, list []*pb.RevokedCert, cutoff int64) {
+	for _, v := range list {
+		serial, na := v.GetSerial(), v.GetNotAfterMs()
+		if serial == "" || len(serial) > maxSerialBytes || (na > 0 && na <= cutoff) {
 			continue
 		}
 		cur, exists := nextCerts[serial]
@@ -160,11 +172,6 @@ func (r *RevokedVoters) AddCerts(list []*pb.RevokedCert, now time.Time) error {
 			nextCerts[serial] = na
 		}
 	}
-	if maps.Equal(nextCerts, r.certs) {
-		return nil
-	}
-	r.certs = nextCerts
-	return r.persistLocked()
 }
 
 func (r *RevokedVoters) persistLocked() error {

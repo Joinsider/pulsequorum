@@ -149,12 +149,20 @@ func (h *Handlers) revalidate(ctx context.Context, p auth.Principal) bool {
 		return false
 	}
 	if p.ViaToken {
-		tok, err := h.deps.State.GetAPIToken(ctx, p.TenantID, p.UserID)
-		if err != nil || !h.deps.Now().Before(time.UnixMilli(tok.ExpiresMs)) {
-			return false
-		}
-		return auth.Principal{TenantID: tok.TenantID, Roles: []auth.Role{auth.Role(tok.Role)}}.CanRead()
+		return h.revalidateToken(ctx, p)
 	}
+	return h.revalidateUser(ctx, p)
+}
+
+func (h *Handlers) revalidateToken(ctx context.Context, p auth.Principal) bool {
+	tok, err := h.deps.State.GetAPIToken(ctx, p.TenantID, p.UserID)
+	if err != nil || !h.deps.Now().Before(time.UnixMilli(tok.ExpiresMs)) {
+		return false
+	}
+	return auth.Principal{TenantID: tok.TenantID, Roles: []auth.Role{auth.Role(tok.Role)}}.CanRead()
+}
+
+func (h *Handlers) revalidateUser(ctx context.Context, p auth.Principal) bool {
 	if h.deps.Local == nil {
 		return true
 	}

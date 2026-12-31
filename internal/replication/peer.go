@@ -202,27 +202,38 @@ func (w *worker) pushStream(ctx context.Context, client pb.ReplicationServiceCli
 		case err := <-recvErr:
 			return false, fmt.Errorf("push receive: %w", err)
 		case batch := <-w.batches:
-			pbs := heartbeatsToPB(batch)
-			for i := 0; i < len(pbs); {
-				end := i
-				used := 0
-				for end < len(pbs) && end-i < maxPushBatch {
-					sz := proto.Size(&pb.StreamHeartbeatsRequest{Heartbeats: []*pb.Heartbeat{pbs[end]}})
-					if end > i && used+sz > maxPushBatchBytes {
-						break
-					}
-					used += sz
-					end++
-				}
-				req := &pb.StreamHeartbeatsRequest{Heartbeats: pbs[i:end]}
-				if err := stream.Send(req); err != nil {
-					w.dropped.Add(1)
-					return false, fmt.Errorf("push send: %w", err)
-				}
-				i = end
+			if err := w.sendHeartbeatBatch(stream, batch); err != nil {
+				return false, err
 			}
 		}
 	}
+}
+
+func (w *worker) sendHeartbeatBatch(stream pb.ReplicationService_StreamHeartbeatsClient, batch []store.Heartbeat) error {
+	pbs := heartbeatsToPB(batch)
+	for i := 0; i < len(pbs); {
+		end := nextPushBatchEnd(pbs, i)
+		if err := stream.Send(&pb.StreamHeartbeatsRequest{Heartbeats: pbs[i:end]}); err != nil {
+			w.dropped.Add(1)
+			return fmt.Errorf("push send: %w", err)
+		}
+		i = end
+	}
+	return nil
+}
+
+func nextPushBatchEnd(pbs []*pb.Heartbeat, start int) int {
+	end := start
+	used := 0
+	for end < len(pbs) && end-start < maxPushBatch {
+		sz := proto.Size(&pb.StreamHeartbeatsRequest{Heartbeats: []*pb.Heartbeat{pbs[end]}})
+		if end > start && used+sz > maxPushBatchBytes {
+			break
+		}
+		used += sz
+		end++
+	}
+	return end
 }
 
 func (w *worker) antiEntropyLoop(ctx context.Context, client pb.ReplicationServiceClient) {

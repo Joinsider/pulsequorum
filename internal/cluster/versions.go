@@ -23,6 +23,53 @@ var ErrIncompatibleVersion = errors.New("incompatible command version")
 // the payload of cmd the way it is applied now (ADR 0018). Every payload has
 // an entry, and a test enforces it. A nil or unknown payload returns 0.
 func minVersion(cmd *pb.Command) uint32 {
+	if v, ok := hardeningMinVersion(cmd); ok {
+		return v
+	}
+	return baseMinVersion(cmd)
+}
+
+func hardeningMinVersion(cmd *pb.Command) (uint32, bool) {
+	switch cmd.GetPayload().(type) {
+	case *pb.Command_DeleteEntity:
+		return levelIf(cmd.GetDeleteEntity().GetExpectedRevision() > 0, HardeningCommandLevel, 1), true
+	case *pb.Command_CreateSession:
+		cs := cmd.GetCreateSession()
+		return levelIf(cs.GetExpectedUserRevision() > 0 || cs.GetExpectedPasswordHash() != "", HardeningCommandLevel, 1), true
+	case *pb.Command_RevokeNode:
+		rn := cmd.GetRevokeNode()
+		return levelIf(rn.GetRole() != "" || rn.GetNotAfterMs() > 0, HardeningCommandLevel, 1), true
+	case *pb.Command_CreateApiToken:
+		return levelIf(cmd.GetCreateApiToken().GetExpectedOrgId() != "", HardeningCommandLevel, AuditCommandLevel), true
+	case *pb.Command_PruneAudit:
+		return levelIf(cmd.GetPruneAudit().GetIncidentsResolvedBeforeMs() > 0, HardeningCommandLevel, AuditCommandLevel), true
+	case *pb.Command_RecordIssuedCertificate:
+		return levelIf(cmd.GetRecordIssuedCertificate().GetCertFingerprint() != "", HardeningCommandLevel, CARotationCommandLevel), true
+	case *pb.Command_RecordPushes:
+		return recordPushesMinVersion(cmd.GetRecordPushes()), true
+	case *pb.Command_RotateSecretKeys, *pb.Command_ReencryptSecrets:
+		return HardeningCommandLevel, true
+	}
+	return 0, false
+}
+
+func levelIf(cond bool, whenTrue, whenFalse uint32) uint32 {
+	if cond {
+		return whenTrue
+	}
+	return whenFalse
+}
+
+func recordPushesMinVersion(rp *pb.RecordPushes) uint32 {
+	for _, p := range rp.GetPushes() {
+		if p.GetTokenHash() != "" {
+			return HardeningCommandLevel
+		}
+	}
+	return PushCommandLevel
+}
+
+func baseMinVersion(cmd *pb.Command) uint32 {
 	switch cmd.GetPayload().(type) {
 	case *pb.Command_PutEntity,
 		*pb.Command_SetMonitorState,
@@ -32,21 +79,6 @@ func minVersion(cmd *pb.Command) uint32 {
 		*pb.Command_RevokeSessions,
 		*pb.Command_RedeemJoinToken,
 		*pb.Command_RevokeCertificate:
-		return 1
-	case *pb.Command_DeleteEntity:
-		if cmd.GetDeleteEntity().GetExpectedRevision() > 0 {
-			return HardeningCommandLevel
-		}
-		return 1
-	case *pb.Command_CreateSession:
-		if cs := cmd.GetCreateSession(); cs.GetExpectedUserRevision() > 0 || cs.GetExpectedPasswordHash() != "" {
-			return HardeningCommandLevel
-		}
-		return 1
-	case *pb.Command_RevokeNode:
-		if rn := cmd.GetRevokeNode(); rn.GetRole() != "" || rn.GetNotAfterMs() > 0 {
-			return HardeningCommandLevel
-		}
 		return 1
 	case *pb.Command_RegisterNode,
 		*pb.Command_SetNodeHealth,
@@ -73,16 +105,6 @@ func minVersion(cmd *pb.Command) uint32 {
 		*pb.Command_PutPlan,
 		*pb.Command_DeletePlan:
 		return TenantAdminCommandLevel
-	case *pb.Command_CreateApiToken:
-		if cmd.GetCreateApiToken().GetExpectedOrgId() != "" {
-			return HardeningCommandLevel
-		}
-		return AuditCommandLevel
-	case *pb.Command_PruneAudit:
-		if cmd.GetPruneAudit().GetIncidentsResolvedBeforeMs() > 0 {
-			return HardeningCommandLevel
-		}
-		return AuditCommandLevel
 	case *pb.Command_RevokeApiToken,
 		*pb.Command_Batch:
 		return AuditCommandLevel
@@ -96,26 +118,12 @@ func minVersion(cmd *pb.Command) uint32 {
 	case *pb.Command_ActivateClusterCa,
 		*pb.Command_RemoveClusterCa:
 		return CARotationCommandLevel
-	case *pb.Command_RecordIssuedCertificate:
-		if cmd.GetRecordIssuedCertificate().GetCertFingerprint() != "" {
-			return HardeningCommandLevel
-		}
-		return CARotationCommandLevel
 	case *pb.Command_SetPushToken:
-		return PushCommandLevel
-	case *pb.Command_RecordPushes:
-		for _, p := range cmd.GetRecordPushes().GetPushes() {
-			if p.GetTokenHash() != "" {
-				return HardeningCommandLevel
-			}
-		}
 		return PushCommandLevel
 	case *pb.Command_PutStatusPage,
 		*pb.Command_SetStatusPagePublished,
 		*pb.Command_DeleteStatusPage:
 		return StatusPageCommandLevel
-	case *pb.Command_RotateSecretKeys, *pb.Command_ReencryptSecrets:
-		return HardeningCommandLevel
 	}
 	return 0
 }

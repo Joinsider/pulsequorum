@@ -61,32 +61,44 @@ func (t *Throttle) Reserve(key string, now time.Time) time.Duration {
 		t.entries = map[string]*throttleEntry{}
 	}
 	e := t.entries[key]
-	if e != nil {
-		if now.Before(e.until) {
-			return e.until.Sub(now)
-		}
-		if e.inFlight == 0 && !e.last.IsZero() && now.Sub(e.last) > t.Max {
-			*e = throttleEntry{}
-		}
-		if e.failures >= t.Free {
-			if e.inFlight > 0 {
-				return t.Base
-			}
-		} else if e.failures+e.inFlight >= t.Free {
-			return t.Base
-		}
-	} else {
-		if t.Free <= 0 {
-			return t.Base
-		}
-		if len(t.entries) >= t.Limit {
-			t.evict(now)
-		}
-		e = &throttleEntry{}
-		t.entries[key] = e
+	if e == nil {
+		return t.reserveNewLocked(key, now)
+	}
+	if wait := t.checkExistingLocked(e, now); wait > 0 {
+		return wait
 	}
 	e.inFlight++
 	e.last = now
+	return 0
+}
+
+func (t *Throttle) reserveNewLocked(key string, now time.Time) time.Duration {
+	if t.Free <= 0 {
+		return t.Base
+	}
+	if len(t.entries) >= t.Limit {
+		t.evict(now)
+	}
+	t.entries[key] = &throttleEntry{inFlight: 1, last: now}
+	return 0
+}
+
+func (t *Throttle) checkExistingLocked(e *throttleEntry, now time.Time) time.Duration {
+	if now.Before(e.until) {
+		return e.until.Sub(now)
+	}
+	if e.inFlight == 0 && !e.last.IsZero() && now.Sub(e.last) > t.Max {
+		*e = throttleEntry{}
+	}
+	if e.failures >= t.Free {
+		if e.inFlight > 0 {
+			return t.Base
+		}
+		return 0
+	}
+	if e.failures+e.inFlight >= t.Free {
+		return t.Base
+	}
 	return 0
 }
 

@@ -206,53 +206,71 @@ func applyUpdateTenant(ctx context.Context, tx store.StateTx, cmd *pb.Command, u
 	if err != nil {
 		return nil, storeError(err)
 	}
+	oldOrgID := tn.ZitadelOrgID
+	if err := applyTenantUpdates(ctx, tx, id, u, &tn); err != nil {
+		return nil, err
+	}
+	tn.UpdatedMs = cmd.GetIssuedAtMs()
+	if err := tx.PutTenant(ctx, tn); err != nil {
+		return nil, storeError(err)
+	}
+	if err := revokeTokensOnOrgRebind(ctx, tx, id, oldOrgID, tn.ZitadelOrgID); err != nil {
+		return nil, err
+	}
+	return json.Marshal(TenantResult{TenantID: id})
+}
+
+func applyTenantUpdates(ctx context.Context, tx store.StateTx, id string, u *pb.UpdateTenant, tn *store.Tenant) error {
 	if u.Name != nil {
 		if !tenant.ValidName(u.GetName()) {
-			return nil, invalid("tenant name must be 1 to 100 characters without control characters or surrounding spaces")
+			return invalid("tenant name must be 1 to 100 characters without control characters or surrounding spaces")
 		}
 		tn.Name = u.GetName()
 	}
 	if u.PlanId != nil {
 		if err := checkAssignablePlan(ctx, tx, u.GetPlanId()); err != nil {
-			return nil, err
+			return err
 		}
 		tn.Plan = u.GetPlanId()
 	}
 	if u.LimitsJson != nil {
 		limits, err := canonicalOverrides(u.GetLimitsJson())
 		if err != nil {
-			return nil, err
+			return err
 		}
 		tn.Limits = limits
 	}
-	oldOrgID := tn.ZitadelOrgID
-	if u.OrgId != nil && u.GetOrgId() != tn.ZitadelOrgID {
-		if id == tenant.DefaultTenantID {
-			return nil, invalid("the organization of the default tenant is set by the server configuration")
-		}
-		if u.GetOrgId() != "" {
-			if err := checkOrgFree(ctx, tx, id, u.GetOrgId()); err != nil {
-				return nil, err
-			}
-		}
-		tn.ZitadelOrgID = u.GetOrgId()
+	return applyTenantOrgUpdate(ctx, tx, id, u, tn)
+}
+
+func applyTenantOrgUpdate(ctx context.Context, tx store.StateTx, id string, u *pb.UpdateTenant, tn *store.Tenant) error {
+	if u.OrgId == nil || u.GetOrgId() == tn.ZitadelOrgID {
+		return nil
 	}
-	tn.UpdatedMs = cmd.GetIssuedAtMs()
-	if err := tx.PutTenant(ctx, tn); err != nil {
-		return nil, storeError(err)
+	if id == tenant.DefaultTenantID {
+		return invalid("the organization of the default tenant is set by the server configuration")
 	}
-	if oldOrgID != "" && tn.ZitadelOrgID != oldOrgID {
-		level, err := currentCommandLevel(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		if level >= HardeningCommandLevel {
-			if err := tx.DeleteTenantAPITokens(ctx, id); err != nil {
-				return nil, storeError(err)
-			}
+	if u.GetOrgId() != "" {
+		if err := checkOrgFree(ctx, tx, id, u.GetOrgId()); err != nil {
+			return err
 		}
 	}
-	return json.Marshal(TenantResult{TenantID: id})
+	tn.ZitadelOrgID = u.GetOrgId()
+	return nil
+}
+
+func revokeTokensOnOrgRebind(ctx context.Context, tx store.StateTx, id, oldOrgID, newOrgID string) error {
+	if oldOrgID == "" || newOrgID == oldOrgID {
+		return nil
+	}
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil || level < HardeningCommandLevel {
+		return err
+	}
+	if err := tx.DeleteTenantAPITokens(ctx, id); err != nil {
+		return storeError(err)
+	}
+	return nil
 }
 
 // applySetTenantSuspended suspends or resumes a tenant (ADR 0029). The system
@@ -320,50 +338,74 @@ func applyDeleteTenant(ctx context.Context, tx store.StateTx, cmd *pb.Command, d
 	if level >= ProbeCommandLevel {
 		// Revoke and unregister every private probe owned by the tenant in the
 		// same FSM step (ADR 0035 D8); join_tokens and probe_alerts go with DeleteTenant.
-		nodes, err := tx.ListNodes(ctx)
-		if err != nil {
-			return nil, storeError(err)
-		}
-		for _, n := range nodes {
-			if n.Role == store.NodeRoleProbe && n.OwnerTenantID == id {
-				rn := store.RevokedNode{NodeID: n.ID, RevokedMs: now}
-				if level >= HardeningCommandLevel {
-					rn.Role = store.NodeRoleProbe
-					notAfter, err := tx.MaxIssuedCertNotAfter(ctx, n.ID)
-					if err != nil {
-						return nil, storeError(err)
-					}
-					if notAfter == 0 {
-						notAfter = now + revokedProbeFallbackTTLMs
-					}
-					rn.NotAfterMs = notAfter
-				}
-				if err := tx.PutRevokedNode(ctx, rn); err != nil {
-					return nil, storeError(err)
-				}
-				if err := tx.DeleteNode(ctx, n.ID); err != nil {
-					return nil, storeError(err)
-				}
-			}
+		if err := revokeTenantProbes(ctx, tx, id, level, now); err != nil {
+			return nil, err
 		}
 	}
 	if level >= HardeningCommandLevel {
-		pages, err := tx.ListStatusPages(ctx, id)
-		if err != nil {
-			return nil, storeError(err)
-		}
-		for _, sp := range pages {
-			if sp.Published {
-				if err := reserveSlug(ctx, tx, sp.Slug, id, now); err != nil {
-					return nil, err
-				}
-			}
+		if err := reserveTenantStatusPageSlugs(ctx, tx, id, now); err != nil {
+			return nil, err
 		}
 	}
 	if err := tx.DeleteTenant(ctx, id, now); err != nil {
 		return nil, storeError(err)
 	}
 	return json.Marshal(TenantResult{TenantID: id})
+}
+
+func revokeTenantProbes(ctx context.Context, tx store.StateTx, tenantID string, level uint32, now int64) error {
+	nodes, err := tx.ListNodes(ctx)
+	if err != nil {
+		return storeError(err)
+	}
+	for _, n := range nodes {
+		if n.Role != store.NodeRoleProbe || n.OwnerTenantID != tenantID {
+			continue
+		}
+		rn, err := buildTenantProbeRevocation(ctx, tx, n.ID, level, now)
+		if err != nil {
+			return err
+		}
+		if err := tx.PutRevokedNode(ctx, rn); err != nil {
+			return storeError(err)
+		}
+		if err := tx.DeleteNode(ctx, n.ID); err != nil {
+			return storeError(err)
+		}
+	}
+	return nil
+}
+
+func buildTenantProbeRevocation(ctx context.Context, tx store.StateTx, nodeID string, level uint32, now int64) (store.RevokedNode, error) {
+	rn := store.RevokedNode{NodeID: nodeID, RevokedMs: now}
+	if level < HardeningCommandLevel {
+		return rn, nil
+	}
+	rn.Role = store.NodeRoleProbe
+	notAfter, err := tx.MaxIssuedCertNotAfter(ctx, nodeID)
+	if err != nil {
+		return store.RevokedNode{}, storeError(err)
+	}
+	if notAfter == 0 {
+		notAfter = now + revokedProbeFallbackTTLMs
+	}
+	rn.NotAfterMs = notAfter
+	return rn, nil
+}
+
+func reserveTenantStatusPageSlugs(ctx context.Context, tx store.StateTx, tenantID string, now int64) error {
+	pages, err := tx.ListStatusPages(ctx, tenantID)
+	if err != nil {
+		return storeError(err)
+	}
+	for _, sp := range pages {
+		if sp.Published {
+			if err := reserveSlug(ctx, tx, sp.Slug, tenantID, now); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // applyPutPlan creates or replaces a plan (ADR 0029). The system plan is fixed.

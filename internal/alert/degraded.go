@@ -257,11 +257,32 @@ func (d *LocalDispatcher) dispatchDue(ctx context.Context, now time.Time) *sync.
 	d.dispatchMu.Lock()
 	defer d.dispatchMu.Unlock()
 
+	keys, due, tenants, dropped := d.snapshotDue(now)
+	for _, e := range dropped {
+		finishLocal(e.del, LocalOutcomeFailed, errTenantSuspended)
+	}
+	tenantCap := localTenantCap(len(tenants))
+	var roundWg sync.WaitGroup
+	for _, k := range keys {
+		if ctx.Err() != nil {
+			break
+		}
+		st, ok := d.claimLocalChannel(k, now, tenantCap)
+		if !ok {
+			continue
+		}
+		d.spawnLocalChannel(ctx, now, &roundWg, k, st, due[k])
+	}
+	return &roundWg
+}
+
+func (d *LocalDispatcher) snapshotDue(now time.Time) ([]channelKey, map[channelKey][]*localEntry, map[string]bool, []*localEntry) {
 	d.chMu.Lock()
 	busyAtStart := maps.Clone(d.busy)
 	d.chMu.Unlock()
 
 	d.mu.Lock()
+	defer d.mu.Unlock()
 	var keys []channelKey
 	due := make(map[channelKey][]*localEntry)
 	tenants := make(map[string]bool)
@@ -277,68 +298,68 @@ func (d *LocalDispatcher) dispatchDue(ctx context.Context, now time.Time) *sync.
 		due[k] = append(due[k], e)
 		tenants[k.tenant] = true
 	}
-	d.mu.Unlock()
-	for _, e := range dropped {
-		finishLocal(e.del, LocalOutcomeFailed, errTenantSuspended)
-	}
+	return keys, due, tenants, dropped
+}
 
-	tenantCap := defaultConcurrency
-	if defaultConcurrency > 1 {
-		if len(tenants) > 1 {
-			tenantCap = max(1, defaultConcurrency/2)
-		} else {
-			tenantCap = max(1, defaultConcurrency-1)
-		}
+func localTenantCap(tenantCount int) int {
+	if defaultConcurrency <= 1 {
+		return defaultConcurrency
 	}
-	var roundWg sync.WaitGroup
-	for _, k := range keys {
-		if ctx.Err() != nil {
-			break
-		}
-		capForTenant := tenantCap
-		if k.tenant == store.SystemTenantID {
-			capForTenant = defaultConcurrency
-		}
-		select {
-		case d.sem <- struct{}{}:
-		default:
-			continue
-		}
-		d.chMu.Lock()
-		if d.busy[k] || d.tenantActive[k.tenant] >= capForTenant {
-			d.chMu.Unlock()
-			<-d.sem
-			continue
-		}
-		st := d.channels[k]
-		if st == nil {
-			st = &channelState{tokens: rateBurst, last: now}
-			d.channels[k] = st
-		}
-		d.busy[k] = true
-		d.tenantActive[k.tenant]++
+	if tenantCount > 1 {
+		return max(1, defaultConcurrency/2)
+	}
+	return max(1, defaultConcurrency-1)
+}
+
+func (d *LocalDispatcher) claimLocalChannel(k channelKey, now time.Time, tenantCap int) (*channelState, bool) {
+	capForTenant := tenantCap
+	if k.tenant == store.SystemTenantID {
+		capForTenant = defaultConcurrency
+	}
+	select {
+	case d.sem <- struct{}{}:
+	default:
+		return nil, false
+	}
+	d.chMu.Lock()
+	if d.busy[k] || d.tenantActive[k.tenant] >= capForTenant {
 		d.chMu.Unlock()
-
-		entries := due[k]
-		roundWg.Add(1)
-		d.workersWg.Add(1)
-		go func(k channelKey, st *channelState, entries []*localEntry) {
-			defer func() {
-				d.chMu.Lock()
-				delete(d.busy, k)
-				d.tenantActive[k.tenant]--
-				if d.tenantActive[k.tenant] <= 0 {
-					delete(d.tenantActive, k.tenant)
-				}
-				d.chMu.Unlock()
-				<-d.sem
-				roundWg.Done()
-				d.workersWg.Done()
-			}()
-			d.runChannel(ctx, now, st, entries)
-		}(k, st, entries)
+		<-d.sem
+		return nil, false
 	}
-	return &roundWg
+	st := d.channels[k]
+	if st == nil {
+		st = &channelState{tokens: rateBurst, last: now}
+		d.channels[k] = st
+	}
+	d.busy[k] = true
+	d.tenantActive[k.tenant]++
+	d.chMu.Unlock()
+	return st, true
+}
+
+func (d *LocalDispatcher) spawnLocalChannel(ctx context.Context, now time.Time, roundWg *sync.WaitGroup, k channelKey, st *channelState, entries []*localEntry) {
+	roundWg.Add(1)
+	d.workersWg.Add(1)
+	go func() {
+		defer func() {
+			d.releaseLocalChannel(k)
+			roundWg.Done()
+			d.workersWg.Done()
+		}()
+		d.runChannel(ctx, now, st, entries)
+	}()
+}
+
+func (d *LocalDispatcher) releaseLocalChannel(k channelKey) {
+	d.chMu.Lock()
+	delete(d.busy, k)
+	d.tenantActive[k.tenant]--
+	if d.tenantActive[k.tenant] <= 0 {
+		delete(d.tenantActive, k.tenant)
+	}
+	d.chMu.Unlock()
+	<-d.sem
 }
 
 // runChannel plans and sends the due entries of one channel at now.

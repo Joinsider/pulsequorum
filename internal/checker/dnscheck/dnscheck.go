@@ -95,6 +95,8 @@ func (*Checker) ConfigSchema() json.RawMessage { return json.RawMessage(schemaJS
 
 var hostnameRE = regexp.MustCompile(`^(?i)[a-z0-9_*]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*\.?$`)
 
+const resolverField = "/resolver"
+
 // Validate implements checker.Checker.
 func (*Checker) Validate(raw json.RawMessage) error {
 	cfg, err := parse(raw)
@@ -108,10 +110,10 @@ func (*Checker) Validate(raw json.RawMessage) error {
 	switch {
 	case cfg.Resolver != "":
 		if _, err := checker.NewDNSResolver(cfg.Transport, cfg.Resolver); err != nil {
-			fields = append(fields, checker.FieldError{Field: "/resolver", Message: err.Error()})
+			fields = append(fields, checker.FieldError{Field: resolverField, Message: err.Error()})
 		}
 	case cfg.Transport == checker.DNSOverTLS || cfg.Transport == checker.DNSOverHTTPS:
-		fields = append(fields, checker.FieldError{Field: "/resolver", Message: "required for transport " + cfg.Transport})
+		fields = append(fields, checker.FieldError{Field: resolverField, Message: "required for transport " + cfg.Transport})
 	}
 	if cfg.MatchMode == "equals" && len(cfg.Expected) == 0 {
 		fields = append(fields, checker.FieldError{Field: "/expected", Message: "required for matchMode equals"})
@@ -134,7 +136,7 @@ func (*Checker) Targets(raw json.RawMessage) ([]checker.Target, error) {
 	if cfg.Resolver == "" {
 		return nil, nil
 	}
-	return []checker.Target{{Field: "/resolver", Host: resolverHost(cfg.Transport, cfg.Resolver)}}, nil
+	return []checker.Target{{Field: resolverField, Host: resolverHost(cfg.Transport, cfg.Resolver)}}, nil
 }
 
 // resolverHost returns the host part of a resolver without checking it.
@@ -388,21 +390,28 @@ func (c *Checker) resolvers(cfg *Config, env *checker.Env) (resolvers, error) {
 		return resolvers{}, errors.New("transport " + cfg.Transport + " needs a resolver")
 	}
 	if checker.SSRFActive(env.Dialer) && needsPublicResolver(cfg) {
-		if len(env.DNSPublicResolvers) == 0 {
-			return resolvers{}, errNoPublicResolver
-		}
-		out := resolvers{servers: slices.Clone(env.DNSPublicResolvers), dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}, label: "public"}
-		if c.publicDialer != nil {
-			out.dialer = c.publicDialer
-		}
-		for i := range out.servers {
-			if out.servers[i].Transport == checker.DNSOverUDP {
-				out.servers[i].Transport = cfg.Transport
-			}
-		}
-		return out, nil
+		return c.publicResolvers(cfg, env)
 	}
+	return c.systemResolvers(cfg, env)
+}
 
+func (c *Checker) publicResolvers(cfg *Config, env *checker.Env) (resolvers, error) {
+	if len(env.DNSPublicResolvers) == 0 {
+		return resolvers{}, errNoPublicResolver
+	}
+	out := resolvers{servers: slices.Clone(env.DNSPublicResolvers), dialer: &checker.Dialer{Policy: checker.BlockPrivate{}}, label: "public"}
+	if c.publicDialer != nil {
+		out.dialer = c.publicDialer
+	}
+	for i := range out.servers {
+		if out.servers[i].Transport == checker.DNSOverUDP {
+			out.servers[i].Transport = cfg.Transport
+		}
+	}
+	return out, nil
+}
+
+func (c *Checker) systemResolvers(cfg *Config, env *checker.Env) (resolvers, error) {
 	out := resolvers{dialer: &checker.Dialer{}}
 	// With an address policy, tenants only learn that it was used.
 	if env.Dialer != nil && env.Dialer.Policy != nil {

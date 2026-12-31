@@ -25,26 +25,36 @@ func ClientIP(r *http.Request, trusted []netip.Prefix) string {
 	}
 	selected := peer
 	if isTrusted(peer, trusted) {
-		var hops []string
-		for _, hdr := range r.Header.Values("X-Forwarded-For") {
-			for _, part := range strings.Split(hdr, ",") {
-				if trimmed := strings.TrimSpace(part); trimmed != "" {
-					hops = append(hops, trimmed)
-				}
-			}
-		}
-		for i := len(hops) - 1; i >= 0; i-- {
-			addr, valid := parseNormalizedAddr(hops[i])
-			if !valid {
-				break
-			}
-			selected = addr
-			if !isTrusted(addr, trusted) {
-				break
+		selected = resolveForwardedIP(peer, forwardedHops(r), trusted)
+	}
+	return NormalizeIPKey(selected)
+}
+
+func forwardedHops(r *http.Request) []string {
+	var hops []string
+	for _, hdr := range r.Header.Values("X-Forwarded-For") {
+		for _, part := range strings.Split(hdr, ",") {
+			if trimmed := strings.TrimSpace(part); trimmed != "" {
+				hops = append(hops, trimmed)
 			}
 		}
 	}
-	return NormalizeIPKey(selected)
+	return hops
+}
+
+func resolveForwardedIP(peer netip.Addr, hops []string, trusted []netip.Prefix) netip.Addr {
+	selected := peer
+	for i := len(hops) - 1; i >= 0; i-- {
+		addr, valid := parseNormalizedAddr(hops[i])
+		if !valid {
+			break
+		}
+		selected = addr
+		if !isTrusted(addr, trusted) {
+			break
+		}
+	}
+	return selected
 }
 
 // NormalizeIPKey returns the rate-limit key for ip: IPv4 verbatim (after

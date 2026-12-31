@@ -429,6 +429,8 @@ type DeliveryOutcome struct {
 	NextAttemptMs int64
 }
 
+const utf8Replacement = "\uFFFD"
+
 // NewAckAlertDelivery builds the command that records a delivery attempt.
 func NewAckAlertDelivery(a store.AlertDelivery, attempt uint32, o DeliveryOutcome) *pb.Command {
 	return stamp(&pb.Command{
@@ -437,7 +439,7 @@ func NewAckAlertDelivery(a store.AlertDelivery, attempt uint32, o DeliveryOutcom
 		Actor:     &pb.Actor{Kind: pb.Actor_KIND_SYSTEM},
 		Payload: &pb.Command_AckAlertDelivery{AckAlertDelivery: &pb.AckAlertDelivery{
 			AlertKey: a.AlertKey, ChannelId: a.ChannelID, Delivered: o.Delivered, PermanentFailure: o.Permanent,
-			Error: strings.ToValidUTF8(o.Error, "\uFFFD"), NextAttemptMs: o.NextAttemptMs, Attempt: attempt, GiveUp: o.GiveUp,
+			Error: strings.ToValidUTF8(o.Error, utf8Replacement), NextAttemptMs: o.NextAttemptMs, Attempt: attempt, GiveUp: o.GiveUp,
 		}},
 	})
 }
@@ -501,7 +503,7 @@ func NewSetMonitorState(c StateChange) *pb.Command {
 	if c.Incident != nil {
 		set.Incident = &pb.IncidentStart{
 			IncidentId:      c.Incident.ID,
-			Cause:           strings.ToValidUTF8(c.Incident.Cause, "\uFFFD"),
+			Cause:           strings.ToValidUTF8(c.Incident.Cause, utf8Replacement),
 			ErrorClass:      ErrorClassToProto(c.Incident.ErrorClass),
 			AffectedNodeIds: c.Incident.AffectedNodes,
 		}
@@ -586,7 +588,7 @@ func NewRecordMonitorHistory(tenantID, monitorID string, expected store.MonitorS
 	entries := make([]*pb.HistoryEntry, 0, len(changes))
 	for _, c := range changes {
 		entries = append(entries, &pb.HistoryEntry{
-			SinceMs: c.SinceMs, Status: string(c.Status), IncidentId: c.IncidentID, Cause: strings.ToValidUTF8(c.Cause, "\uFFFD"), ErrorClass: c.ErrorClass,
+			SinceMs: c.SinceMs, Status: string(c.Status), IncidentId: c.IncidentID, Cause: strings.ToValidUTF8(c.Cause, utf8Replacement), ErrorClass: c.ErrorClass,
 		})
 	}
 	return stamp(&pb.Command{

@@ -183,45 +183,58 @@ func (l *Local) ReloadKeys(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	cached := l.cachedActiveKeys()
+	now := l.opts.Now()
+	keys := make(map[string]signingKey, len(stored))
+	for _, k := range stored {
+		sk, keep, err := l.loadSigningKey(ctx, k, now, cached)
+		if err != nil {
+			return err
+		}
+		if keep {
+			keys[k.KID] = sk
+		}
+	}
+	l.mu.Lock()
+	l.keys, l.lastReload = keys, now
+	l.mu.Unlock()
+	return nil
+}
+
+func (l *Local) cachedActiveKeys() map[string]ed25519.PrivateKey {
 	l.mu.RLock()
+	defer l.mu.RUnlock()
 	cached := make(map[string]ed25519.PrivateKey, len(l.keys))
 	for id, k := range l.keys {
 		if k.retired.IsZero() && k.priv != nil {
 			cached[id] = k.priv
 		}
 	}
-	l.mu.RUnlock()
+	return cached
+}
 
-	now := l.opts.Now()
-	keys := make(map[string]signingKey, len(stored))
-	for _, k := range stored {
-		sk := signingKey{pub: ed25519.PublicKey(k.PublicKey), created: time.UnixMilli(k.CreatedMs)}
-		if k.RetiredMs != 0 {
-			sk.retired = time.UnixMilli(k.RetiredMs)
-			if now.Sub(sk.retired) > keyOverlap {
-				continue
-			}
+func (l *Local) loadSigningKey(ctx context.Context, k store.SigningKey, now time.Time, cached map[string]ed25519.PrivateKey) (signingKey, bool, error) {
+	sk := signingKey{pub: ed25519.PublicKey(k.PublicKey), created: time.UnixMilli(k.CreatedMs)}
+	if k.RetiredMs != 0 {
+		sk.retired = time.UnixMilli(k.RetiredMs)
+		if now.Sub(sk.retired) > keyOverlap {
+			return signingKey{}, false, nil
 		}
-		if sk.retired.IsZero() {
-			if prev, ok := cached[k.KID]; ok {
-				sk.priv = prev
-			} else {
-				priv, err := l.opts.Keyring.Decrypt(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
-				if err != nil {
-					return fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
-				}
-				if len(priv) != ed25519.PrivateKeySize {
-					return fmt.Errorf("signing key %s: wrong private key size", k.KID)
-				}
-				sk.priv = ed25519.PrivateKey(priv)
-			}
-		}
-		keys[k.KID] = sk
+		return sk, true, nil
 	}
-	l.mu.Lock()
-	l.keys, l.lastReload = keys, now
-	l.mu.Unlock()
-	return nil
+	if prev, ok := cached[k.KID]; ok {
+		sk.priv = prev
+		return sk, true, nil
+	}
+	priv, err := l.opts.Keyring.Decrypt(ctx, k.PrivateKeyEnc, privateKeyAAD(k.KID))
+	if err != nil {
+		return signingKey{}, false, fmt.Errorf("decrypt signing key %s: %w", k.KID, err)
+	}
+	if len(priv) != ed25519.PrivateKeySize {
+		return signingKey{}, false, fmt.Errorf("signing key %s: wrong private key size", k.KID)
+	}
+	sk.priv = ed25519.PrivateKey(priv)
+	return sk, true, nil
 }
 
 // active returns the newest active signing key.
@@ -402,41 +415,58 @@ func (l *Local) RunKeyMaintenance(ctx context.Context, isLeader func() bool, int
 		throttle = time.Second
 	}
 	for {
-		var err error
-		if isLeader() {
-			err = l.EnsureSigningKey(ctx)
-		} else {
-			err = l.ReloadKeys(ctx)
+		l.maintainSigningKeysOnce(ctx, isLeader)
+		wait := l.keyMaintenanceWait(isLeader, changes != nil, interval)
+		if !l.waitKeyMaintenance(ctx, wait, throttle, changes) {
+			return
 		}
-		if err != nil && ctx.Err() == nil {
-			l.opts.Logger.Warn("signing key maintenance failed", "err", err)
-		}
-		wait := interval
-		if changes == nil && !isLeader() {
-			wait = min(interval, reloadMinInterval)
-		}
-		if _, _, ok := l.active(); !ok {
-			wait = min(interval, keyRetryInterval)
-		}
-		timer := time.NewTimer(wait)
+	}
+}
+
+func (l *Local) maintainSigningKeysOnce(ctx context.Context, isLeader func() bool) {
+	var err error
+	if isLeader() {
+		err = l.EnsureSigningKey(ctx)
+	} else {
+		err = l.ReloadKeys(ctx)
+	}
+	if err != nil && ctx.Err() == nil {
+		l.opts.Logger.Warn("signing key maintenance failed", "err", err)
+	}
+}
+
+func (l *Local) keyMaintenanceWait(isLeader func() bool, hasChanges bool, interval time.Duration) time.Duration {
+	wait := interval
+	if !hasChanges && !isLeader() {
+		wait = min(interval, reloadMinInterval)
+	}
+	if _, _, ok := l.active(); !ok {
+		wait = min(interval, keyRetryInterval)
+	}
+	return wait
+}
+
+func (l *Local) waitKeyMaintenance(ctx context.Context, wait, throttle time.Duration, changes <-chan struct{}) bool {
+	timer := time.NewTimer(wait)
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return false
+	case <-timer.C:
+		return true
+	case <-changes:
+		timer.Stop()
+		t := time.NewTimer(throttle)
 		select {
 		case <-ctx.Done():
-			timer.Stop()
-			return
-		case <-timer.C:
-		case <-changes:
-			timer.Stop()
-			t := time.NewTimer(throttle)
-			select {
-			case <-ctx.Done():
-				t.Stop()
-				return
-			case <-t.C:
-			}
-			if err := l.ReloadKeys(ctx); err != nil && ctx.Err() == nil {
-				l.opts.Logger.Warn("reloading signing keys after state change failed", "err", err)
-			}
+			t.Stop()
+			return false
+		case <-t.C:
 		}
+		if err := l.ReloadKeys(ctx); err != nil && ctx.Err() == nil {
+			l.opts.Logger.Warn("reloading signing keys after state change failed", "err", err)
+		}
+		return true
 	}
 }
 
@@ -629,7 +659,7 @@ func (l *Local) startSession(ctx context.Context, u store.User) (Tokens, error) 
 	}
 	var cmd *pb.Command
 	if cluster.EffectiveCommandLevel(level) >= cluster.HardeningCommandLevel {
-		cmd = cluster.NewCreateSessionChecked(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli(), u.Revision, u.PasswordHash)
+		cmd = cluster.NewCreateSessionChecked(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli(), cluster.SessionCheck{ExpectedUserRevision: u.Revision, ExpectedPasswordHash: u.PasswordHash})
 	} else {
 		cmd = cluster.NewCreateSession(uuid.NewString(), u.TenantID, u.ID, HashToken(refresh), familyID, expires.UnixMilli())
 	}

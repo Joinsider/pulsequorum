@@ -229,64 +229,24 @@ func applyPutStatusPage(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 	if err := json.Unmarshal(c.GetDocumentJson(), &doc); err != nil {
 		return nil, invalid("status page document: %v", err)
 	}
-	page, err := statusPageFromDocument(tenantID, c.GetId(), doc, cmd.GetIssuedAtMs())
+	now := cmd.GetIssuedAtMs()
+	page, err := statusPageFromDocument(tenantID, c.GetId(), doc, now)
 	if err != nil {
 		return nil, err
 	}
-	for _, g := range page.Groups {
-		for _, e := range g.Entries {
-			_, err := tx.GetMonitor(ctx, tenantID, e.MonitorID)
-			switch {
-			case errors.Is(err, store.ErrNotFound):
-				return nil, invalid("monitor %s is not part of the tenant", e.MonitorID)
-			case err != nil:
-				return nil, storeError(err)
-			}
-		}
+	if err := checkStatusPageMonitors(ctx, tx, tenantID, page); err != nil {
+		return nil, err
 	}
-	other, err := tx.GetStatusPageBySlug(ctx, page.Slug)
-	switch {
-	case err == nil:
-		if other.TenantID != tenantID || other.ID != page.ID {
-			return nil, storeError(fmt.Errorf("status page slug is already in use: %w", store.ErrConflict))
-		}
-	case !errors.Is(err, store.ErrNotFound):
-		return nil, storeError(err)
-	}
-	now := cmd.GetIssuedAtMs()
 	level, err := currentCommandLevel(ctx, tx)
 	if err != nil {
 		return nil, err
 	}
-	if level >= HardeningCommandLevel {
-		if err := tx.PruneStatusPageSlugTombstones(ctx, now); err != nil {
-			return nil, storeError(err)
-		}
-		tb, tbErr := tx.GetStatusPageSlugTombstone(ctx, page.Slug)
-		switch {
-		case tbErr == nil && tb.ExpiresMs > now:
-			// The tombstone stays when its owner uses the slug again: the page can
-			// be deleted unpublished, and old links still point to the slug then.
-			if tb.OwnerTenantID != tenantID {
-				return nil, storeError(fmt.Errorf("status page slug is already in use: %w", store.ErrConflict))
-			}
-		case tbErr != nil && !errors.Is(tbErr, store.ErrNotFound):
-			return nil, storeError(tbErr)
-		}
+	if err := checkStatusPageSlugAvailable(ctx, tx, tenantID, page.ID, page.Slug, level, now); err != nil {
+		return nil, err
 	}
-	var oldPage *store.StatusPage
-	if level >= HardeningCommandLevel && c.GetExpectedRevision() != 0 {
-		existing, err := tx.GetStatusPage(ctx, tenantID, c.GetId())
-		if err == nil {
-			oldPage = &existing
-		} else if !errors.Is(err, store.ErrNotFound) {
-			return nil, storeError(err)
-		}
-	}
-	if c.GetExpectedRevision() == 0 {
-		if err := checkStatusPageLimit(ctx, tx, tenantID); err != nil {
-			return nil, err
-		}
+	oldPage, err := loadExistingStatusPage(ctx, tx, tenantID, c.GetId(), c.GetExpectedRevision(), level)
+	if err != nil {
+		return nil, err
 	}
 	if err := tx.PutStatusPage(ctx, page, c.GetExpectedRevision()); err != nil {
 		return nil, storeError(err)
@@ -297,6 +257,64 @@ func applyPutStatusPage(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 		}
 	}
 	return json.Marshal(PutResult{ID: c.GetId(), Revision: c.GetExpectedRevision() + 1})
+}
+
+func checkStatusPageMonitors(ctx context.Context, tx store.StateTx, tenantID string, page store.StatusPage) error {
+	for _, g := range page.Groups {
+		for _, e := range g.Entries {
+			_, err := tx.GetMonitor(ctx, tenantID, e.MonitorID)
+			if errors.Is(err, store.ErrNotFound) {
+				return invalid("monitor %s is not part of the tenant", e.MonitorID)
+			}
+			if err != nil {
+				return storeError(err)
+			}
+		}
+	}
+	return nil
+}
+
+func checkStatusPageSlugAvailable(ctx context.Context, tx store.StateTx, tenantID, pageID, slug string, level uint32, now int64) error {
+	other, err := tx.GetStatusPageBySlug(ctx, slug)
+	if err == nil && (other.TenantID != tenantID || other.ID != pageID) {
+		return storeError(fmt.Errorf("status page slug is already in use: %w", store.ErrConflict))
+	}
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return storeError(err)
+	}
+	if level < HardeningCommandLevel {
+		return nil
+	}
+	if err := tx.PruneStatusPageSlugTombstones(ctx, now); err != nil {
+		return storeError(err)
+	}
+	tb, tbErr := tx.GetStatusPageSlugTombstone(ctx, slug)
+	// The tombstone stays when its owner uses the slug again: the page can
+	// be deleted unpublished, and old links still point to the slug then.
+	if tbErr == nil && tb.ExpiresMs > now && tb.OwnerTenantID != tenantID {
+		return storeError(fmt.Errorf("status page slug is already in use: %w", store.ErrConflict))
+	}
+	if tbErr != nil && !errors.Is(tbErr, store.ErrNotFound) {
+		return storeError(tbErr)
+	}
+	return nil
+}
+
+func loadExistingStatusPage(ctx context.Context, tx store.StateTx, tenantID, id string, expectedRev uint64, level uint32) (*store.StatusPage, error) {
+	if expectedRev == 0 {
+		return nil, checkStatusPageLimit(ctx, tx, tenantID)
+	}
+	if level < HardeningCommandLevel {
+		return nil, nil
+	}
+	existing, err := tx.GetStatusPage(ctx, tenantID, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, storeError(err)
+	}
+	return &existing, nil
 }
 
 // reserveSlug keeps the slug of a page that was public for its tenant, so that

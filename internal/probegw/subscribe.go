@@ -450,6 +450,53 @@ func (s *Server) addAssignedMonitor(ctx context.Context, caller pki.Identity, m 
 	out.totalRate += rate
 }
 
+type probeChunkWriter struct {
+	revision   uint64
+	baseSize   int
+	cur        *pb.SubscribeResponse
+	chunkBytes int
+	sentFirst  bool
+	stream     pb.ProbeService_SubscribeServer
+}
+
+func newProbeChunkWriter(revision uint64, first *pb.SubscribeResponse, stream pb.ProbeService_SubscribeServer) *probeChunkWriter {
+	return &probeChunkWriter{
+		revision:   revision,
+		baseSize:   proto.Size(&pb.SubscribeResponse{Revision: revision}),
+		cur:        first,
+		chunkBytes: proto.Size(first),
+		stream:     stream,
+	}
+}
+
+func (w *probeChunkWriter) flush() error {
+	if err := w.stream.Send(w.cur); err != nil {
+		return err
+	}
+	w.sentFirst = true
+	w.cur = &pb.SubscribeResponse{Revision: w.revision}
+	w.chunkBytes = w.baseSize
+	return nil
+}
+
+func (w *probeChunkWriter) maybeFlush(itemCount, maxCount, itemBytes int) error {
+	hasItems := len(w.cur.Upserts) > 0 || len(w.cur.RemovedMonitorIds) > 0
+	if hasItems && (itemCount >= maxCount || w.chunkBytes+itemBytes > maxWireChunkBytes) {
+		return w.flush()
+	}
+	if !hasItems && !w.sentFirst && w.chunkBytes+itemBytes > maxWireChunkBytes {
+		return w.flush()
+	}
+	return nil
+}
+
+func (w *probeChunkWriter) finish() error {
+	if !w.sentFirst || len(w.cur.RemovedMonitorIds) > 0 || len(w.cur.Upserts) > 0 {
+		return w.flush()
+	}
+	return nil
+}
+
 func (s *Server) sendSnapshot(
 	ctx context.Context,
 	nodeID, incarnation string,
@@ -460,53 +507,23 @@ func (s *Server) sendSnapshot(
 ) error {
 	pos := s.streamPositionFor(ctx, nodeID, incarnation)
 	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
-	nowMs := s.now().UnixMilli()
-
-	baseSize := proto.Size(&pb.SubscribeResponse{Revision: revision})
-	cur := &pb.SubscribeResponse{
+	w := newProbeChunkWriter(revision, &pb.SubscribeResponse{
 		Revision:                revision,
 		FullSnapshot:            true,
 		StreamPosition:          pos,
 		Voters:                  voters,
-		ServerTimeMs:            nowMs,
+		ServerTimeMs:            s.now().UnixMilli(),
 		ActiveCaFingerprint:     activeCA,
 		ActiveCaAlgorithm:       algorithm,
 		TrustBundleFingerprints: bundleFPs,
-	}
-	chunkBytes := proto.Size(cur)
-	sentFirst := false
-	flush := func() error {
-		if err := stream.Send(cur); err != nil {
-			return err
-		}
-		sentFirst = true
-		cur = &pb.SubscribeResponse{Revision: revision}
-		chunkBytes = baseSize
-		return nil
-	}
+	}, stream)
 
 	for _, pm := range upserts {
-		itemBytes := proto.Size(&pb.SubscribeResponse{Upserts: []*pb.ProbeMonitor{pm}})
-		if baseSize+itemBytes > maxWireChunkBytes {
-			s.log.Error("skipping oversized monitor in probe snapshot", "node_id", nodeID, "monitor_id", pm.GetId(), "bytes", itemBytes)
-			continue
+		if err := s.appendProbeUpsert(w, pm, nodeID); err != nil {
+			return err
 		}
-		if len(cur.Upserts) > 0 && (len(cur.Upserts) >= maxSnapshotChunk || chunkBytes+itemBytes > maxWireChunkBytes) {
-			if err := flush(); err != nil {
-				return err
-			}
-		} else if len(cur.Upserts) == 0 && !sentFirst && chunkBytes+itemBytes > maxWireChunkBytes {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		cur.Upserts = append(cur.Upserts, pm)
-		chunkBytes += itemBytes
 	}
-	if !sentFirst || len(cur.Upserts) > 0 {
-		return flush()
-	}
-	return nil
+	return w.finish()
 }
 
 func (s *Server) sendDeltas(
@@ -518,69 +535,57 @@ func (s *Server) sendDeltas(
 	stream pb.ProbeService_SubscribeServer,
 ) error {
 	activeCA, algorithm, bundleFPs := s.caInfo(ctx)
-	nowMs := s.now().UnixMilli()
-
-	baseSize := proto.Size(&pb.SubscribeResponse{Revision: revision})
-	cur := &pb.SubscribeResponse{
+	w := newProbeChunkWriter(revision, &pb.SubscribeResponse{
 		Revision:                revision,
 		Voters:                  voters,
-		ServerTimeMs:            nowMs,
+		ServerTimeMs:            s.now().UnixMilli(),
 		ActiveCaFingerprint:     activeCA,
 		ActiveCaAlgorithm:       algorithm,
 		TrustBundleFingerprints: bundleFPs,
-	}
-	chunkBytes := proto.Size(cur)
-	sentFirst := false
-	flush := func() error {
-		if err := stream.Send(cur); err != nil {
-			return err
-		}
-		sentFirst = true
-		cur = &pb.SubscribeResponse{Revision: revision}
-		chunkBytes = baseSize
-		return nil
-	}
+	}, stream)
 
 	for _, id := range removed {
-		itemBytes := proto.Size(&pb.SubscribeResponse{RemovedMonitorIds: []string{id}})
-		if baseSize+itemBytes > maxWireChunkBytes {
-			s.log.Error("skipping oversized removed monitor ID in probe delta", "bytes", itemBytes)
-			continue
+		if err := s.appendProbeRemoved(w, id); err != nil {
+			return err
 		}
-		if len(cur.RemovedMonitorIds) > 0 && (len(cur.RemovedMonitorIds) >= maxRemovedChunk || chunkBytes+itemBytes > maxWireChunkBytes) {
-			if err := flush(); err != nil {
-				return err
-			}
-		} else if len(cur.RemovedMonitorIds) == 0 && !sentFirst && chunkBytes+itemBytes > maxWireChunkBytes {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		cur.RemovedMonitorIds = append(cur.RemovedMonitorIds, id)
-		chunkBytes += itemBytes
 	}
 	for _, pm := range upserts {
-		itemBytes := proto.Size(&pb.SubscribeResponse{Upserts: []*pb.ProbeMonitor{pm}})
-		if baseSize+itemBytes > maxWireChunkBytes {
+		if err := s.appendProbeUpsert(w, pm, ""); err != nil {
+			return err
+		}
+	}
+	return w.finish()
+}
+
+func (s *Server) appendProbeRemoved(w *probeChunkWriter, id string) error {
+	itemBytes := proto.Size(&pb.SubscribeResponse{RemovedMonitorIds: []string{id}})
+	if w.baseSize+itemBytes > maxWireChunkBytes {
+		s.log.Error("skipping oversized removed monitor ID in probe delta", "bytes", itemBytes)
+		return nil
+	}
+	if err := w.maybeFlush(len(w.cur.RemovedMonitorIds), maxRemovedChunk, itemBytes); err != nil {
+		return err
+	}
+	w.cur.RemovedMonitorIds = append(w.cur.RemovedMonitorIds, id)
+	w.chunkBytes += itemBytes
+	return nil
+}
+
+func (s *Server) appendProbeUpsert(w *probeChunkWriter, pm *pb.ProbeMonitor, nodeID string) error {
+	itemBytes := proto.Size(&pb.SubscribeResponse{Upserts: []*pb.ProbeMonitor{pm}})
+	if w.baseSize+itemBytes > maxWireChunkBytes {
+		if nodeID != "" {
+			s.log.Error("skipping oversized monitor in probe snapshot", "node_id", nodeID, "monitor_id", pm.GetId(), "bytes", itemBytes)
+		} else {
 			s.log.Error("skipping oversized monitor in probe delta", "monitor_id", pm.GetId(), "bytes", itemBytes)
-			continue
 		}
-		hasItems := len(cur.Upserts) > 0 || len(cur.RemovedMonitorIds) > 0
-		if hasItems && (len(cur.Upserts) >= maxSnapshotChunk || chunkBytes+itemBytes > maxWireChunkBytes) {
-			if err := flush(); err != nil {
-				return err
-			}
-		} else if !hasItems && !sentFirst && chunkBytes+itemBytes > maxWireChunkBytes {
-			if err := flush(); err != nil {
-				return err
-			}
-		}
-		cur.Upserts = append(cur.Upserts, pm)
-		chunkBytes += itemBytes
+		return nil
 	}
-	if !sentFirst || len(cur.RemovedMonitorIds) > 0 || len(cur.Upserts) > 0 {
-		return flush()
+	if err := w.maybeFlush(len(w.cur.Upserts), maxSnapshotChunk, itemBytes); err != nil {
+		return err
 	}
+	w.cur.Upserts = append(w.cur.Upserts, pm)
+	w.chunkBytes += itemBytes
 	return nil
 }
 

@@ -104,31 +104,9 @@ var errMigrationConflict = errors.New("concurrent modification during secret mig
 func migrateMonitor(ctx context.Context, opts MigrationOptions, m store.Monitor) (bool, error) {
 	cur := m
 	for attempt := 0; attempt <= maxMigrationConflictRetries; attempt++ {
-		paths, err := opts.Schemas.Paths(cur.Type)
-		if err != nil || len(paths) == 0 {
-			return false, err
-		}
-		plain, err := HasPlaintext(paths, cur.Config)
-		if err != nil || !plain {
-			return false, err
-		}
-		config, sec, err := Split(opts.Keyring, paths, cur.ID, cur.Config, cur.Secrets)
-		if err != nil {
-			return false, err
-		}
-		doc := cluster.MonitorDocumentFrom(cur)
-		doc.Config, doc.Secrets = config, sec
-		cmd, err := cluster.NewPutMonitor(uuid.NewString(), cur.TenantID, cur.ID, doc, cur.Revision)
-		if err != nil {
-			return false, err
-		}
-		res, err := opts.Cluster.Apply(ctx, cmd)
-		if err == nil {
-			err = res.Err
-		}
-		var cmdErr *cluster.CommandError
-		if !errors.As(err, &cmdErr) || cmdErr.Code != cluster.CodeConflict {
-			return err == nil, err
+		migrated, retry, err := attemptMigrateMonitor(ctx, opts, cur)
+		if !retry {
+			return migrated, err
 		}
 		if attempt == maxMigrationConflictRetries {
 			return false, errMigrationConflict
@@ -143,4 +121,34 @@ func migrateMonitor(ctx context.Context, opts MigrationOptions, m store.Monitor)
 		cur = reloaded
 	}
 	return false, errMigrationConflict
+}
+
+func attemptMigrateMonitor(ctx context.Context, opts MigrationOptions, cur store.Monitor) (migrated, retry bool, err error) {
+	paths, err := opts.Schemas.Paths(cur.Type)
+	if err != nil || len(paths) == 0 {
+		return false, false, err
+	}
+	plain, err := HasPlaintext(paths, cur.Config)
+	if err != nil || !plain {
+		return false, false, err
+	}
+	config, sec, err := Split(opts.Keyring, paths, cur.ID, cur.Config, cur.Secrets)
+	if err != nil {
+		return false, false, err
+	}
+	doc := cluster.MonitorDocumentFrom(cur)
+	doc.Config, doc.Secrets = config, sec
+	cmd, err := cluster.NewPutMonitor(uuid.NewString(), cur.TenantID, cur.ID, doc, cur.Revision)
+	if err != nil {
+		return false, false, err
+	}
+	res, err := opts.Cluster.Apply(ctx, cmd)
+	if err == nil {
+		err = res.Err
+	}
+	var cmdErr *cluster.CommandError
+	if errors.As(err, &cmdErr) && cmdErr.Code == cluster.CodeConflict {
+		return false, true, nil
+	}
+	return err == nil, false, err
 }

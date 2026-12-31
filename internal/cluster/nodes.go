@@ -269,85 +269,15 @@ func applyRegisterProbe(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 	if len(incarnation) > maxNodeIncarnationLen {
 		return nil, invalid("probe incarnation must not exceed %d bytes", maxNodeIncarnationLen)
 	}
-	_, err = tx.GetRevokedNode(ctx, n.ID)
-	switch {
-	case err == nil:
-		return nil, &CommandError{Code: CodeConflict, Message: "node " + n.ID + " is revoked"}
-	case !errors.Is(err, store.ErrNotFound):
+	if err := ensureProbeNotRevoked(ctx, tx, n.ID); err != nil {
 		return nil, err
 	}
 	owner := r.GetOwnerTenantId()
-	if owner != "" {
-		if owner == store.SystemTenantID {
-			return nil, invalid("probes cannot belong to the system tenant")
-		}
-		if _, err := tx.GetTenant(ctx, owner); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return nil, invalid("unknown owner tenant %q", owner)
-			}
-			return nil, err
-		}
-		deleted, err := tx.IsTenantDeleted(ctx, owner)
-		if err != nil {
-			return nil, err
-		}
-		if deleted {
-			return nil, invalid("owner tenant %q is deleted", owner)
-		}
+	if err := validateProbeOwner(ctx, tx, owner); err != nil {
+		return nil, err
 	}
-
 	now := cmd.GetIssuedAtMs()
-	existing, err := tx.GetNode(ctx, n.ID)
-	switch {
-	case err == nil:
-		if existing.Role != store.NodeRoleProbe {
-			return nil, &CommandError{Code: CodeConflict, Message: "node " + n.ID + " is not a probe"}
-		}
-		if existing.OwnerTenantID != owner {
-			return nil, &CommandError{Code: CodeConflict, Message: "probe " + n.ID + " belongs to another tenant"}
-		}
-		n.Healthy = existing.Healthy
-		n.HealthChangedMs = existing.HealthChangedMs
-		n.ConnectivityImpaired = existing.ConnectivityImpaired
-		n.ConnectivityReason = existing.ConnectivityReason
-		n.ConnectivityChangedMs = existing.ConnectivityChangedMs
-		n.RegisteredMs = existing.RegisteredMs
-	case errors.Is(err, store.ErrNotFound):
-		if owner != "" {
-			level, err := currentCommandLevel(ctx, tx)
-			if err != nil {
-				return nil, err
-			}
-			if level >= HardeningCommandLevel {
-				tn, err := tx.GetTenant(ctx, owner)
-				if err != nil {
-					return nil, storeError(err)
-				}
-				if tn.Suspended {
-					return nil, &CommandError{Code: CodeConflict, Message: "owner tenant is suspended"}
-				}
-				lim, err := tenantLimits(ctx, tx, tn)
-				if err != nil {
-					return nil, err
-				}
-				if lim.MaxPrivateProbes != nil {
-					probes, err := tx.CountTenantPrivateProbes(ctx, owner)
-					if err != nil {
-						return nil, storeError(err)
-					}
-					if probes >= *lim.MaxPrivateProbes {
-						return nil, &CommandError{
-							Code:    CodeLimitExceeded,
-							Message: fmt.Sprintf("private probe limit reached: plan %q allows %d private probes", tn.Plan, *lim.MaxPrivateProbes),
-						}
-					}
-				}
-			}
-		}
-		n.Healthy = true
-		n.HealthChangedMs = now
-		n.RegisteredMs = now
-	default:
+	if err := mergeOrAuthorizeProbe(ctx, tx, &n, owner, now); err != nil {
 		return nil, err
 	}
 	n.OwnerTenantID = owner
@@ -358,6 +288,105 @@ func applyRegisterProbe(ctx context.Context, tx store.StateTx, cmd *pb.Command, 
 		return nil, storeError(err)
 	}
 	return json.Marshal(nodeResult(n))
+}
+
+func ensureProbeNotRevoked(ctx context.Context, tx store.StateTx, nodeID string) error {
+	_, err := tx.GetRevokedNode(ctx, nodeID)
+	if err == nil {
+		return &CommandError{Code: CodeConflict, Message: "node " + nodeID + " is revoked"}
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	return nil
+}
+
+func validateProbeOwner(ctx context.Context, tx store.StateTx, owner string) error {
+	if owner == "" {
+		return nil
+	}
+	if owner == store.SystemTenantID {
+		return invalid("probes cannot belong to the system tenant")
+	}
+	if _, err := tx.GetTenant(ctx, owner); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return invalid("unknown owner tenant %q", owner)
+		}
+		return err
+	}
+	deleted, err := tx.IsTenantDeleted(ctx, owner)
+	if err != nil {
+		return err
+	}
+	if deleted {
+		return invalid("owner tenant %q is deleted", owner)
+	}
+	return nil
+}
+
+func mergeOrAuthorizeProbe(ctx context.Context, tx store.StateTx, n *store.Node, owner string, now int64) error {
+	existing, err := tx.GetNode(ctx, n.ID)
+	if err == nil {
+		return mergeExistingProbe(n, existing, owner)
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if err := checkNewPrivateProbeQuota(ctx, tx, owner); err != nil {
+		return err
+	}
+	n.Healthy = true
+	n.HealthChangedMs = now
+	n.RegisteredMs = now
+	return nil
+}
+
+func mergeExistingProbe(n *store.Node, existing store.Node, owner string) error {
+	if existing.Role != store.NodeRoleProbe {
+		return &CommandError{Code: CodeConflict, Message: "node " + n.ID + " is not a probe"}
+	}
+	if existing.OwnerTenantID != owner {
+		return &CommandError{Code: CodeConflict, Message: "probe " + n.ID + " belongs to another tenant"}
+	}
+	n.Healthy = existing.Healthy
+	n.HealthChangedMs = existing.HealthChangedMs
+	n.ConnectivityImpaired = existing.ConnectivityImpaired
+	n.ConnectivityReason = existing.ConnectivityReason
+	n.ConnectivityChangedMs = existing.ConnectivityChangedMs
+	n.RegisteredMs = existing.RegisteredMs
+	return nil
+}
+
+func checkNewPrivateProbeQuota(ctx context.Context, tx store.StateTx, owner string) error {
+	if owner == "" {
+		return nil
+	}
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil || level < HardeningCommandLevel {
+		return err
+	}
+	tn, err := tx.GetTenant(ctx, owner)
+	if err != nil {
+		return storeError(err)
+	}
+	if tn.Suspended {
+		return &CommandError{Code: CodeConflict, Message: "owner tenant is suspended"}
+	}
+	lim, err := tenantLimits(ctx, tx, tn)
+	if err != nil || lim.MaxPrivateProbes == nil {
+		return err
+	}
+	probes, err := tx.CountTenantPrivateProbes(ctx, owner)
+	if err != nil {
+		return storeError(err)
+	}
+	if probes >= *lim.MaxPrivateProbes {
+		return &CommandError{
+			Code:    CodeLimitExceeded,
+			Message: fmt.Sprintf("private probe limit reached: plan %q allows %d private probes", tn.Plan, *lim.MaxPrivateProbes),
+		}
+	}
+	return nil
 }
 
 // applySetNodeHealth records a health change. An unchanged value is a success

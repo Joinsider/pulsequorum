@@ -226,25 +226,7 @@ func (r *renderer) secret(name string) (string, bool) {
 func (r *renderer) substitute(v any) any {
 	switch t := v.(type) {
 	case string:
-		if m := variable.FindStringSubmatch(t); m != nil && m[0] == t {
-			if val, ok := r.vals[m[1]]; ok {
-				return val
-			}
-		}
-		return anyPlaceholder.ReplaceAllStringFunc(t, func(s string) string {
-			m := anyPlaceholder.FindStringSubmatch(s)
-			if v, ok := r.secret(m[1]); ok {
-				return v
-			}
-			val, ok := r.vals[m[1]+m[2]]
-			if !ok {
-				return s
-			}
-			if m[1] != "" { // the older meaning of ${{name}}
-				return "$" + fmt.Sprint(val)
-			}
-			return fmt.Sprint(val)
-		})
+		return r.substituteString(t)
 	case []any:
 		out := make([]any, len(t))
 		for i, e := range t {
@@ -259,6 +241,30 @@ func (r *renderer) substitute(v any) any {
 		return out
 	}
 	return v
+}
+
+func (r *renderer) substituteString(t string) any {
+	if m := variable.FindStringSubmatch(t); m != nil && m[0] == t {
+		if val, ok := r.vals[m[1]]; ok {
+			return val
+		}
+	}
+	return anyPlaceholder.ReplaceAllStringFunc(t, r.replacePlaceholder)
+}
+
+func (r *renderer) replacePlaceholder(s string) string {
+	m := anyPlaceholder.FindStringSubmatch(s)
+	if v, ok := r.secret(m[1]); ok {
+		return v
+	}
+	val, ok := r.vals[m[1]+m[2]]
+	if !ok {
+		return s
+	}
+	if m[1] != "" { // the older meaning of ${{name}}
+		return "$" + fmt.Sprint(val)
+	}
+	return fmt.Sprint(val)
 }
 
 // Text is the human-readable alert used by Shoutrrr and the {{message}} placeholder.

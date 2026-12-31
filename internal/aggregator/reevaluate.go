@@ -28,6 +28,16 @@ type Change struct {
 	Reporters []string
 }
 
+type reevaluateInput struct {
+	w           *watch
+	m           store.Monitor
+	from        store.MonitorStatus
+	fromMs      int64
+	toMs        int64
+	hbs         []store.Heartbeat
+	responsible []string
+}
+
 // Reevaluate replays the slots of m whose start lies in [fromMs, toMs) with the
 // rules of the live evaluation (consensus policy, retries, recovery threshold,
 // slot window k-1 and k, responsible nodes), starting from the status from with
@@ -45,59 +55,63 @@ type Change struct {
 func Reevaluate(m store.Monitor, from store.MonitorStatus, fromMs, toMs int64, hbs []store.Heartbeat, responsible []string, maintenance func(at time.Time) bool) []Change {
 	w := &watch{}
 	w.configure(m, time.Second, defaultReportDelay)
-	return reevaluateWatch(context.Background(), w, m, from, fromMs, toMs, hbs, responsible)(maintenance)
+	return reevaluateWatch(context.Background(), reevaluateInput{
+		w: w, m: m, from: from, fromMs: fromMs, toMs: toMs, hbs: hbs, responsible: responsible,
+	})(maintenance)
 }
 
-func reevaluateWatch(ctx context.Context, w *watch, m store.Monitor, from store.MonitorStatus, fromMs, toMs int64, hbs []store.Heartbeat, responsible []string) func(func(at time.Time) bool) []Change {
+func reevaluateWatch(ctx context.Context, in reevaluateInput) func(func(at time.Time) bool) []Change {
 	return func(maintenance func(at time.Time) bool) []Change {
-		if w.intervalMs <= 0 || toMs <= fromMs {
-			return nil
-		}
-		ids := sortedUniqueIDs(responsible)
-		filtered := filterAndSortHeartbeats(m, hbs)
-		w.hbs = make(map[slotKey]store.Heartbeat)
-		w.ready = false
-
-		t := &tracker{status: from}
-		lastEmitted := from
-		k := firstSlotAtOrAfter(w, fromMs)
-		hiIdx := 0
-		var out []Change
-		afterMaintenance := false
-		for ; w.start(k) < toMs; k++ {
-			if ctx.Err() != nil {
-				return out
-			}
-			w.next = k
-			startMs := w.start(k)
-			winLo, winHi := w.start(k-1), w.start(k+1)
-			for hiIdx < len(filtered) && filtered[hiIdx].TsMs < winHi {
-				hb := filtered[hiIdx]
-				hiIdx++
-				if hb.TsMs >= winLo {
-					w.add(hb)
-				}
-			}
-			w.prune()
-			if maintenance != nil && maintenance(time.UnixMilli(startMs)) {
-				t.resetStreaks()
-				afterMaintenance = true
-				continue
-			}
-			if afterMaintenance {
-				// The controller moved the monitor from MAINTENANCE to PENDING.
-				t.status = store.StatusPending
-				afterMaintenance = false
-			}
-			if c, ok := evaluateSlot(w, t, m, k, startMs, ids); ok {
-				if c.Status != lastEmitted {
-					out = append(out, c)
-					lastEmitted = c.Status
-				}
-			}
-		}
-		return out
+		return runReevaluate(ctx, in, maintenance)
 	}
+}
+
+func runReevaluate(ctx context.Context, in reevaluateInput, maintenance func(at time.Time) bool) []Change {
+	if in.w.intervalMs <= 0 || in.toMs <= in.fromMs {
+		return nil
+	}
+	ids := sortedUniqueIDs(in.responsible)
+	filtered := filterAndSortHeartbeats(in.m, in.hbs)
+	in.w.hbs = make(map[slotKey]store.Heartbeat)
+	in.w.ready = false
+
+	t := &tracker{status: in.from}
+	lastEmitted := in.from
+	hiIdx := 0
+	var out []Change
+	afterMaintenance := false
+	for k := firstSlotAtOrAfter(in.w, in.fromMs); in.w.start(k) < in.toMs && ctx.Err() == nil; k++ {
+		hiIdx = advanceWindow(in.w, k, filtered, hiIdx)
+		if maintenance != nil && maintenance(time.UnixMilli(in.w.start(k))) {
+			t.resetStreaks()
+			afterMaintenance = true
+			continue
+		}
+		if afterMaintenance {
+			// The controller moved the monitor from MAINTENANCE to PENDING.
+			t.status = store.StatusPending
+			afterMaintenance = false
+		}
+		if c, ok := evaluateSlot(in.w, t, in.m, k, in.w.start(k), ids); ok && c.Status != lastEmitted {
+			out = append(out, c)
+			lastEmitted = c.Status
+		}
+	}
+	return out
+}
+
+func advanceWindow(w *watch, k int64, filtered []store.Heartbeat, hiIdx int) int {
+	w.next = k
+	winLo, winHi := w.start(k-1), w.start(k+1)
+	for hiIdx < len(filtered) && filtered[hiIdx].TsMs < winHi {
+		hb := filtered[hiIdx]
+		hiIdx++
+		if hb.TsMs >= winLo {
+			w.add(hb)
+		}
+	}
+	w.prune()
+	return hiIdx
 }
 
 func sortedUniqueIDs(responsible []string) []string {
@@ -202,5 +216,7 @@ func (a *Aggregator) ReevaluateGap(ctx context.Context, m store.Monitor, from st
 	if a.opts.Maintenance != nil {
 		maintenance = func(at time.Time) bool { return a.opts.Maintenance(m, at) }
 	}
-	return reevaluateWatch(ctx, w, m, from, fromMs, toMs, hbs, a.responsible(m, registry))(maintenance), nil
+	return reevaluateWatch(ctx, reevaluateInput{
+		w: w, m: m, from: from, fromMs: fromMs, toMs: toMs, hbs: hbs, responsible: a.responsible(m, registry),
+	})(maintenance), nil
 }

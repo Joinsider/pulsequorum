@@ -225,35 +225,52 @@ func (s *Server) commitUploadedBatch(ctx context.Context, nodeID, batchInc strin
 			return err
 		}
 	}
-	if lost > 1 && batchInc != "" {
-		cur := s.streamPositionFor(ctx, nodeID, batchInc).GetSeq()
-		if lost-1 > cur {
-			// Scoped strictly to caller.NodeID (ADR 0034 section 6, ADR 0035 D4).
-			if err := s.opts.Metrics.AdvanceStreamPosition(ctx, store.StreamPosition{
-				NodeID:      nodeID,
-				Incarnation: batchInc,
-				Seq:         lost - 1,
-			}); err != nil {
-				return status.Errorf(codes.Unavailable, "advance lost position: %v", err)
-			}
-		}
+	if err := s.advanceLostPosition(ctx, nodeID, batchInc, lost); err != nil {
+		return err
 	}
-	if len(valid) > 0 {
-		inserted, err := s.opts.Metrics.InsertHeartbeats(ctx, valid)
-		if err != nil {
-			return status.Errorf(codes.Unavailable, "store heartbeats: %v", err)
-		}
-		if inserted > 0 {
-			if s.opts.OnStored != nil {
-				s.opts.OnStored(valid)
-			}
-			if s.opts.Publish != nil {
-				s.opts.Publish(valid)
-			}
-		}
+	if err := s.storeAndPublishBatch(ctx, valid); err != nil {
+		return err
 	}
 	if err := s.advanceDiscarded(ctx, nodeID, discarded); err != nil {
 		return status.Errorf(codes.Unavailable, "advance discarded positions: %v", err)
+	}
+	return nil
+}
+
+func (s *Server) advanceLostPosition(ctx context.Context, nodeID, batchInc string, lost uint64) error {
+	if lost <= 1 || batchInc == "" {
+		return nil
+	}
+	if lost-1 <= s.streamPositionFor(ctx, nodeID, batchInc).GetSeq() {
+		return nil
+	}
+	// Scoped strictly to caller.NodeID (ADR 0034 section 6, ADR 0035 D4).
+	if err := s.opts.Metrics.AdvanceStreamPosition(ctx, store.StreamPosition{
+		NodeID:      nodeID,
+		Incarnation: batchInc,
+		Seq:         lost - 1,
+	}); err != nil {
+		return status.Errorf(codes.Unavailable, "advance lost position: %v", err)
+	}
+	return nil
+}
+
+func (s *Server) storeAndPublishBatch(ctx context.Context, valid []store.Heartbeat) error {
+	if len(valid) == 0 {
+		return nil
+	}
+	inserted, err := s.opts.Metrics.InsertHeartbeats(ctx, valid)
+	if err != nil {
+		return status.Errorf(codes.Unavailable, "store heartbeats: %v", err)
+	}
+	if inserted == 0 {
+		return nil
+	}
+	if s.opts.OnStored != nil {
+		s.opts.OnStored(valid)
+	}
+	if s.opts.Publish != nil {
+		s.opts.Publish(valid)
 	}
 	return nil
 }

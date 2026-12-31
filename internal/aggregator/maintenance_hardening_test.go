@@ -57,7 +57,9 @@ func TestReevaluateDropsDuplicateStatusAcrossMaintenanceAndHonorsCancel(t *testi
 	cancel()
 	w := &watch{}
 	w.configure(m, time.Second, defaultReportDelay)
-	got := reevaluateWatch(canceledCtx, w, m, store.StatusPending, base, base+100_000, hbs, []string{"n1"})(nil)
+	got := reevaluateWatch(canceledCtx, reevaluateInput{
+		w: w, m: m, from: store.StatusPending, fromMs: base, toMs: base + 100_000, hbs: hbs, responsible: []string{"n1"},
+	})(nil)
 	if len(got) != 0 {
 		t.Fatalf("expected canceled reevaluateWatch to return empty, got %+v", got)
 	}

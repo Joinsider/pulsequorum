@@ -36,33 +36,39 @@ func MaskURL(raw string) string {
 		out += Mask + "@"
 	}
 	if u.Host != "" {
-		if isPublicHostScheme(u.Scheme) {
-			out += u.Host
-		} else {
-			out += Mask
-		}
+		out += maskedHost(u.Scheme, u.Host)
 	}
 	if strings.Trim(u.Path, "/") != "" || u.Opaque != "" {
 		out += "/" + Mask
 	}
 	if len(u.RawQuery) > 0 {
-		q := u.Query()
-		keys := make([]string, 0, len(q))
-		for k := range q {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		parts := make([]string, 0, len(keys))
-		for _, k := range keys {
-			v := Mask
-			if slices.Contains(publicParams, strings.ToLower(k)) {
-				v = q.Get(k)
-			}
-			parts = append(parts, k+"="+v)
-		}
-		out += "?" + strings.Join(parts, "&")
+		out += "?" + maskQuery(u.Query())
 	}
 	return out
+}
+
+func maskedHost(scheme, host string) string {
+	if isPublicHostScheme(scheme) {
+		return host
+	}
+	return Mask
+}
+
+func maskQuery(q url.Values) string {
+	keys := make([]string, 0, len(q))
+	for k := range q {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		v := Mask
+		if slices.Contains(publicParams, strings.ToLower(k)) {
+			v = q.Get(k)
+		}
+		parts = append(parts, k+"="+v)
+	}
+	return strings.Join(parts, "&")
 }
 
 // secretParts returns the parts of a URL that may be credentials: the whole

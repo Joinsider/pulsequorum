@@ -365,20 +365,7 @@ func (c *Client) runSession(ctx context.Context, addr string) (bool, error) {
 
 	watchDone := make(chan struct{})
 	defer close(watchDone)
-	go func() {
-		select {
-		case <-watchDone:
-		case <-sessCtx.Done():
-		case <-watchdog.C:
-			if firstReceived.Load() {
-				c.log.Warn("probe session tick timeout, failing over", "voter", addr, "timeout", c.opts.SessionTimeout)
-			} else {
-				c.log.Warn("probe session initial snapshot timeout, failing over", "voter", addr, "timeout", c.opts.ConnectTimeout)
-			}
-			sessCancel()
-			_ = conn.Close()
-		}
-	}()
+	go c.watchSessionTimeout(sessCtx, addr, conn, watchdog, &firstReceived, watchDone, sessCancel)
 
 	req := c.buildSubscribeRequest(sessCtx)
 	client := pb.NewProbeServiceClient(conn)
@@ -402,10 +389,7 @@ func (c *Client) runSession(ctx context.Context, addr string) (bool, error) {
 	for {
 		resp, err := stream.Recv()
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return established, nil
-			}
-			return established, err
+			return established, nilIfEOF(err)
 		}
 
 		firstReceived.Store(true)
@@ -928,4 +912,26 @@ func resetTimer(t *time.Timer, d time.Duration) {
 		}
 	}
 	t.Reset(d)
+}
+
+func (c *Client) watchSessionTimeout(sessCtx context.Context, addr string, conn *grpc.ClientConn, watchdog *time.Timer, firstReceived *atomic.Bool, watchDone <-chan struct{}, sessCancel context.CancelFunc) {
+	select {
+	case <-watchDone:
+	case <-sessCtx.Done():
+	case <-watchdog.C:
+		if firstReceived.Load() {
+			c.log.Warn("probe session tick timeout, failing over", "voter", addr, "timeout", c.opts.SessionTimeout)
+		} else {
+			c.log.Warn("probe session initial snapshot timeout, failing over", "voter", addr, "timeout", c.opts.ConnectTimeout)
+		}
+		sessCancel()
+		_ = conn.Close()
+	}
+}
+
+func nilIfEOF(err error) error {
+	if errors.Is(err, io.EOF) {
+		return nil
+	}
+	return err
 }

@@ -44,6 +44,15 @@ func TestBlockPrivate(t *testing.T) {
 	if err := p.Check(netip.Addr{}); err == nil {
 		t.Error("invalid address allowed")
 	}
+	foundAzure := false
+	for _, b := range blockedPrefixes {
+		if b.prefix.String() == "168.63.129.16/32" {
+			foundAzure = true
+		}
+	}
+	if !foundAzure {
+		t.Error("blockedPrefixes missing 168.63.129.16/32")
+	}
 }
 
 // FuzzAllowMapped checks that an IPv4 address and its IPv4-mapped IPv6 form

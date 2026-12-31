@@ -147,6 +147,31 @@ const (
 )
 
 func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.NotificationChannelInput, current *store.NotificationChannel, sameKind bool, doc *cluster.ChannelDocument) (alert.Target, bool, error) {
+	target, keepURL, err := parseWebhookTarget(in, sameKind)
+	if err != nil {
+		return alert.Target{}, false, err
+	}
+	allowKeep, originChanged := h.webhookOriginCheck(ctx, current, sameKind, keepURL, target.URL)
+	doc.WebhookMethod, doc.WebhookTemplate = target.Method, target.Template
+	if in.Webhook.Headers != nil {
+		enc, err := h.encryptWebhookHeaders(id, *in.Webhook.Headers, current, allowKeep, originChanged)
+		if err != nil {
+			return alert.Target{}, false, err
+		}
+		doc.WebhookHeaders = enc
+	}
+	if in.Webhook.TemplateSecrets != nil && len(*in.Webhook.TemplateSecrets) > 0 {
+		target.TemplateSecrets = *in.Webhook.TemplateSecrets
+		enc, err := h.encryptTemplateSecrets(id, target.TemplateSecrets, current, allowKeep, originChanged)
+		if err != nil {
+			return alert.Target{}, false, err
+		}
+		doc.WebhookTemplateSecrets = enc
+	}
+	return target, keepURL, nil
+}
+
+func parseWebhookTarget(in *gen.NotificationChannelInput, sameKind bool) (alert.Target, bool, error) {
 	if in.Webhook == nil {
 		return alert.Target{}, false, invalidChannel("webhook settings are required for kind webhook")
 	}
@@ -164,39 +189,24 @@ func (h *Handlers) webhookTarget(ctx context.Context, id string, in *gen.Notific
 		}
 		target.Template = *w.BodyTemplate
 	}
-	keepURL := false
 	if target.URL == "" || strings.Contains(target.URL, alert.Mask) {
 		if !sameKind {
 			return alert.Target{}, false, invalidChannel("webhook.url is required")
 		}
-		keepURL = true
+		return target, true, nil
 	}
-	allowKeepHeaders := sameKind
-	originChanged := false
-	if sameKind && !keepURL {
-		oldURL, err := alert.DecryptURL(ctx, h.deps.Keyring, current.ID, current.URLEnc)
-		if err != nil || !alert.SameURLOrigin(oldURL, target.URL) {
-			allowKeepHeaders = false
-			originChanged = true
-		}
+	return target, false, nil
+}
+
+func (h *Handlers) webhookOriginCheck(ctx context.Context, current *store.NotificationChannel, sameKind, keepURL bool, nextURL string) (allowKeep, originChanged bool) {
+	if !sameKind || keepURL {
+		return sameKind, false
 	}
-	doc.WebhookMethod, doc.WebhookTemplate = target.Method, target.Template
-	if w.Headers != nil {
-		enc, err := h.encryptWebhookHeaders(id, *w.Headers, current, allowKeepHeaders, originChanged)
-		if err != nil {
-			return alert.Target{}, false, err
-		}
-		doc.WebhookHeaders = enc
+	oldURL, err := alert.DecryptURL(ctx, h.deps.Keyring, current.ID, current.URLEnc)
+	if err != nil || !alert.SameURLOrigin(oldURL, nextURL) {
+		return false, true
 	}
-	if w.TemplateSecrets != nil && len(*w.TemplateSecrets) > 0 {
-		target.TemplateSecrets = *w.TemplateSecrets
-		enc, err := h.encryptTemplateSecrets(id, target.TemplateSecrets, current, allowKeepHeaders, originChanged)
-		if err != nil {
-			return alert.Target{}, false, err
-		}
-		doc.WebhookTemplateSecrets = enc
-	}
-	return target, keepURL, nil
+	return true, false
 }
 
 func (h *Handlers) encryptWebhookHeaders(id string, headers map[string]string, current *store.NotificationChannel, allowKeep, originChanged bool) (map[string]string, error) {

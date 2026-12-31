@@ -421,52 +421,79 @@ func applyRevokeNode(ctx context.Context, tx store.StateTx, cmd *pb.Command, r *
 		}
 	}
 	now := cmd.GetIssuedAtMs()
-	rn := store.RevokedNode{NodeID: id, RevokedMs: now}
-	if level >= HardeningCommandLevel {
-		role := r.GetRole()
-		if role == "" && nodeErr == nil {
-			role = existing.Role
-		}
-		notAfter := r.GetNotAfterMs()
-		if notAfter == 0 {
-			maxNotAfter, err := tx.MaxIssuedCertNotAfter(ctx, id)
-			if err != nil {
-				return nil, storeError(err)
-			}
-			notAfter = maxNotAfter
-		}
-		if notAfter == 0 && role == store.NodeRoleProbe {
-			notAfter = now + revokedProbeFallbackTTLMs
-		}
-		rn.Role = role
-		rn.NotAfterMs = notAfter
+	rn, err := buildRevokedNode(ctx, tx, r, existing, nodeErr == nil, level, now)
+	if err != nil {
+		return nil, err
 	}
-	if err := tx.PutRevokedNode(ctx, rn); err != nil {
-		return nil, storeError(err)
+	if err := applyRevokeNodeWrites(ctx, tx, revokeNodeState{
+		id: id, rn: rn, existing: existing, hasExisting: nodeErr == nil, level: level, now: now,
+	}); err != nil {
+		return nil, err
+	}
+	return json.Marshal(RevokeNodeResult{RevokedMs: now})
+}
+
+type revokeNodeState struct {
+	id          string
+	rn          store.RevokedNode
+	existing    store.Node
+	hasExisting bool
+	level       uint32
+	now         int64
+}
+
+func buildRevokedNode(ctx context.Context, tx store.StateTx, r *pb.RevokeNode, existing store.Node, hasExisting bool, level uint32, now int64) (store.RevokedNode, error) {
+	rn := store.RevokedNode{NodeID: r.GetNodeId(), RevokedMs: now}
+	if level < HardeningCommandLevel {
+		return rn, nil
+	}
+	role := r.GetRole()
+	if role == "" && hasExisting {
+		role = existing.Role
+	}
+	notAfter := r.GetNotAfterMs()
+	if notAfter == 0 {
+		maxNotAfter, err := tx.MaxIssuedCertNotAfter(ctx, r.GetNodeId())
+		if err != nil {
+			return store.RevokedNode{}, storeError(err)
+		}
+		notAfter = maxNotAfter
+	}
+	if notAfter == 0 && role == store.NodeRoleProbe {
+		notAfter = now + revokedProbeFallbackTTLMs
+	}
+	rn.Role = role
+	rn.NotAfterMs = notAfter
+	return rn, nil
+}
+
+func applyRevokeNodeWrites(ctx context.Context, tx store.StateTx, st revokeNodeState) error {
+	if err := tx.PutRevokedNode(ctx, st.rn); err != nil {
+		return storeError(err)
 	}
 	// The registry entry goes with the node (ADR 0017).
-	if err := tx.DeleteNode(ctx, id); err != nil {
-		return nil, storeError(err)
+	if err := tx.DeleteNode(ctx, st.id); err != nil {
+		return storeError(err)
 	}
 	// Immediately invalidate local JWT signing keys on voter removal so a
 	// removed voter cannot mint tokens even if the leader restarts before
 	// OnVoterRemoved finishes (ADR 0049, X-dca9be78e0).
-	if level >= HardeningCommandLevel && rn.Role == store.NodeRoleVoter {
+	if st.level >= HardeningCommandLevel && st.rn.Role == store.NodeRoleVoter {
 		if err := tx.RevokeAllSigningKeys(ctx); err != nil {
-			return nil, storeError(err)
+			return storeError(err)
 		}
 	}
-	if level >= ProbeCommandLevel {
-		if err := clearRevokedProbeAlerts(ctx, tx, id, existing, nodeErr == nil, now); err != nil {
-			return nil, err
+	if st.level >= ProbeCommandLevel {
+		if err := clearRevokedProbeAlerts(ctx, tx, st.id, st.existing, st.hasExisting, st.now); err != nil {
+			return err
 		}
 	}
-	if level >= HardeningCommandLevel {
-		if err := tx.PruneRevokedNodes(ctx, now); err != nil {
-			return nil, storeError(err)
+	if st.level >= HardeningCommandLevel {
+		if err := tx.PruneRevokedNodes(ctx, st.now); err != nil {
+			return storeError(err)
 		}
 	}
-	return json.Marshal(RevokeNodeResult{RevokedMs: now})
+	return nil
 }
 
 func checkTenantProbeRevocation(cmd *pb.Command, existing store.Node, nodeErr error) error {

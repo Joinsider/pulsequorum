@@ -75,73 +75,25 @@ func (c *Checker) check(ctx context.Context, env *checker.Env, cfg *Config) chec
 	start := time.Now()
 	ranges, err := parseStatusRanges(cfg.ExpectedStatus)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
+		return internalErrorResult(err)
 	}
-
-	// The client certificate is parsed per check and lives only in this call
-	// (ADR 0042, section 8).
-	certs := &clientCertSession{host: urlHost(cfg.URL)}
-	var certWarning string
-	if cc := cfg.ClientCertificate; cc != nil {
-		cert, err := loadClientCertificate(cc)
-		if err != nil {
-			return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
-		}
-		if certWarning, err = clientCertValidity(cert.Leaf, c.clock(env), *cfg.TLSExpiryWarningDays); err != nil {
-			return checker.Down(err, 0, nil)
-		}
-		certs.cert = cert
+	certs, certWarning, failRes := c.prepareClientCert(env, cfg)
+	if failRes != nil {
+		return *failRes
 	}
-
 	obs := &observer{start: start, now: func() time.Time { return c.clock(env) }}
 	transport := c.transport(env, cfg, obs, certs)
 	defer transport.CloseIdleConnections()
 
 	redirects := 0
 	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if !*cfg.FollowRedirects {
-				return http.ErrUseLastResponse
-			}
-			if len(via) > cfg.MaxRedirects {
-				return &checker.AssertionError{Msg: fmt.Sprintf("stopped after %d redirects", cfg.MaxRedirects)}
-			}
-			if len(via) > 0 {
-				downgraded := false
-				for _, prev := range via {
-					if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https") {
-						downgraded = true
-						break
-					}
-				}
-				if downgraded || !sameRedirectOrigin(via[0].URL, req.URL) {
-					// 307 and 308 send the body again (ADR 0049).
-					if len(cfg.BodySecrets) > 0 {
-						return &checker.AssertionError{Msg: "refusing the redirect to another origin because the body contains secrets"}
-					}
-					req.Header.Del("Authorization")
-					req.Header.Del("Proxy-Authorization")
-					req.Header.Del("Cookie")
-					for name := range cfg.Headers {
-						if strings.EqualFold(name, "Host") {
-							req.Host = ""
-						} else {
-							req.Header.Del(name)
-						}
-					}
-				}
-			}
-			redirects = len(via)
-			return nil
-		},
+		Transport:     transport,
+		CheckRedirect: redirectGuard(cfg, &redirects),
 	}
-
 	req, err := c.request(httptrace.WithClientTrace(ctx, obs.trace()), env, cfg)
 	if err != nil {
-		return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
+		return internalErrorResult(err)
 	}
-
 	resp, err := client.Do(req)
 	if err != nil {
 		details := obs.details(nil, redirects)
@@ -167,12 +119,85 @@ func (c *Checker) check(ctx context.Context, env *checker.Env, cfg *Config) chec
 	if err != nil {
 		return checker.Down(certs.explain(err), latency, details)
 	}
-
 	if err := evaluate(cfg, ranges, resp.StatusCode, body, latency); err != nil {
 		return checker.Down(err, latency, details)
 	}
-
 	res := checker.Result{Status: checker.StatusUp, LatencyMs: latency, Message: formatHTTPStatus(resp.StatusCode), Details: details}
+	c.applyExpiryWarnings(&res, env, cfg, obs, certWarning)
+	return res
+}
+
+func internalErrorResult(err error) checker.Result {
+	return checker.Result{Status: checker.StatusDown, Message: checker.SanitizeMessage(err.Error()), ErrorClass: checker.ClassInternal}
+}
+
+func (c *Checker) prepareClientCert(env *checker.Env, cfg *Config) (*clientCertSession, string, *checker.Result) {
+	// The client certificate is parsed per check and lives only in this call
+	// (ADR 0042, section 8).
+	certs := &clientCertSession{host: urlHost(cfg.URL)}
+	if cfg.ClientCertificate == nil {
+		return certs, "", nil
+	}
+	cert, err := loadClientCertificate(cfg.ClientCertificate)
+	if err != nil {
+		res := internalErrorResult(err)
+		return nil, "", &res
+	}
+	warning, err := clientCertValidity(cert.Leaf, c.clock(env), *cfg.TLSExpiryWarningDays)
+	if err != nil {
+		res := checker.Down(err, 0, nil)
+		return nil, "", &res
+	}
+	certs.cert = cert
+	return certs, warning, nil
+}
+
+func redirectGuard(cfg *Config, redirects *int) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		if !*cfg.FollowRedirects {
+			return http.ErrUseLastResponse
+		}
+		if len(via) > cfg.MaxRedirects {
+			return &checker.AssertionError{Msg: fmt.Sprintf("stopped after %d redirects", cfg.MaxRedirects)}
+		}
+		if len(via) > 0 && isCrossOriginOrDowngrade(via, req.URL) {
+			if err := stripOrRefuseRedirect(req, cfg); err != nil {
+				return err
+			}
+		}
+		*redirects = len(via)
+		return nil
+	}
+}
+
+func isCrossOriginOrDowngrade(via []*http.Request, next *url.URL) bool {
+	for _, prev := range via {
+		if strings.EqualFold(prev.URL.Scheme, "https") && !strings.EqualFold(next.Scheme, "https") {
+			return true
+		}
+	}
+	return !sameRedirectOrigin(via[0].URL, next)
+}
+
+func stripOrRefuseRedirect(req *http.Request, cfg *Config) error {
+	// 307 and 308 send the body again (ADR 0049).
+	if len(cfg.BodySecrets) > 0 {
+		return &checker.AssertionError{Msg: "refusing the redirect to another origin because the body contains secrets"}
+	}
+	req.Header.Del("Authorization")
+	req.Header.Del("Proxy-Authorization")
+	req.Header.Del("Cookie")
+	for name := range cfg.Headers {
+		if strings.EqualFold(name, "Host") {
+			req.Host = ""
+			continue
+		}
+		req.Header.Del(name)
+	}
+	return nil
+}
+
+func (c *Checker) applyExpiryWarnings(res *checker.Result, env *checker.Env, cfg *Config, obs *observer, certWarning string) {
 	if info := obs.tlsInfo(); info != nil && *cfg.TLSExpiryWarningDays > 0 {
 		left := info.notAfter.Sub(c.clock(env)).Hours() / 24
 		if left < float64(*cfg.TLSExpiryWarningDays) {
@@ -180,14 +205,14 @@ func (c *Checker) check(ctx context.Context, env *checker.Env, cfg *Config) chec
 			res.Message = fmt.Sprintf("TLS certificate expires in %.0f days (%s)", left, info.notAfter.UTC().Format(time.DateOnly))
 		}
 	}
-	if certWarning != "" {
-		if res.Status == checker.StatusDegraded {
-			res.Message += "; " + certWarning
-		} else {
-			res.Status, res.Message = checker.StatusDegraded, certWarning
-		}
+	if certWarning == "" {
+		return
 	}
-	return res
+	if res.Status == checker.StatusDegraded {
+		res.Message += "; " + certWarning
+		return
+	}
+	res.Status, res.Message = checker.StatusDegraded, certWarning
 }
 
 // addDetails adds the non-secret facts of the configured client certificate

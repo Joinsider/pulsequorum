@@ -21,16 +21,18 @@ type Keyring interface {
 
 var _ Keyring = (*secrets.Keyring)(nil)
 
+const channelAADPrefix = "notification_channels/"
+
 // The AAD binds each ciphertext to its channel and field, so it cannot be
 // copied to another record (ADR 0011).
-func urlAAD(channelID string) string { return "notification_channels/" + channelID + "/url" }
+func urlAAD(channelID string) string { return channelAADPrefix + channelID + "/url" }
 
 func headerAAD(channelID, name string) string {
-	return "notification_channels/" + channelID + "/header/" + name
+	return channelAADPrefix + channelID + "/header/" + name
 }
 
 func templateSecretAAD(channelID, name string) string {
-	return "notification_channels/" + channelID + "/template-secret/" + name
+	return channelAADPrefix + channelID + "/template-secret/" + name
 }
 
 // EncryptURL encrypts a channel URL for the channel ID.

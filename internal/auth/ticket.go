@@ -106,28 +106,33 @@ func (t *Tickets) enforcePerPrincipalLocked(tenantID, userID string, now time.Ti
 		perPrincipal = DefaultPerPrincipalTickets
 	}
 	for {
-		count := 0
-		var oldestKey [sha256.Size]byte
-		var oldestAt time.Time
-		haveOldest := false
-		for k, e := range t.pending {
-			if e.ticket.Principal.TenantID != tenantID || e.ticket.Principal.UserID != userID {
-				continue
-			}
-			if !now.Before(e.expires) {
-				delete(t.pending, k)
-				continue
-			}
-			count++
-			if !haveOldest || e.issued.Before(oldestAt) {
-				oldestKey, oldestAt, haveOldest = k, e.issued, true
-			}
-		}
+		count, oldestKey, haveOldest := t.findOldestPrincipalTicketLocked(tenantID, userID, now)
 		if count < perPrincipal || !haveOldest {
 			return
 		}
 		delete(t.pending, oldestKey)
 	}
+}
+
+func (t *Tickets) findOldestPrincipalTicketLocked(tenantID, userID string, now time.Time) (int, [sha256.Size]byte, bool) {
+	count := 0
+	var oldestKey [sha256.Size]byte
+	var oldestAt time.Time
+	haveOldest := false
+	for k, e := range t.pending {
+		if e.ticket.Principal.TenantID != tenantID || e.ticket.Principal.UserID != userID {
+			continue
+		}
+		if !now.Before(e.expires) {
+			delete(t.pending, k)
+			continue
+		}
+		count++
+		if !haveOldest || e.issued.Before(oldestAt) {
+			oldestKey, oldestAt, haveOldest = k, e.issued, true
+		}
+	}
+	return count, oldestKey, haveOldest
 }
 
 // Redeem consumes a ticket. Every ticket can be redeemed at most once.

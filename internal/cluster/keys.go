@@ -161,6 +161,21 @@ func applyRotateSecretKeys(ctx context.Context, tx store.StateTx, cmd *pb.Comman
 	if len(entries) == 0 {
 		return nil, invalid("rotate secret keys requires at least one key")
 	}
+	existingByID, err := loadSecretKeysByID(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	targetFP, err := validateRotateSecretKeysEntries(entries, existingByID)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeRotatedSecretKeys(ctx, tx, entries, existingByID); err != nil {
+		return nil, err
+	}
+	return json.Marshal(PutResult{ID: targetFP})
+}
+
+func loadSecretKeysByID(ctx context.Context, tx store.StateTx) (map[string]store.SecretKey, error) {
 	existing, err := tx.ListSecretKeys(ctx)
 	if err != nil {
 		return nil, storeError(err)
@@ -169,45 +184,57 @@ func applyRotateSecretKeys(ctx context.Context, tx store.StateTx, cmd *pb.Comman
 	for _, k := range existing {
 		existingByID[k.KeyID] = k
 	}
+	return existingByID, nil
+}
+
+func validateRotateSecretKeysEntries(entries []*pb.RotateSecretKeys_Entry, existingByID map[string]store.SecretKey) (string, error) {
 	if len(entries) != len(existingByID) {
-		return nil, &CommandError{Code: CodeConflict, Message: "rotate secret keys must include every stored data key"}
+		return "", &CommandError{Code: CodeConflict, Message: "rotate secret keys must include every stored data key"}
 	}
-	seen := make(map[string]bool, len(entries))
 	targetFP := entries[0].GetKekFingerprint()
 	if targetFP == "" {
-		return nil, invalid("rotate secret keys requires a non-empty KEK fingerprint")
+		return "", invalid("rotate secret keys requires a non-empty KEK fingerprint")
 	}
+	seen := make(map[string]bool, len(entries))
+	hasActive := false
 	for _, e := range entries {
 		if e.GetKeyId() == "" || len(e.GetWrappedDek()) == 0 || e.GetKekFingerprint() != targetFP {
-			return nil, invalid("rotate secret keys entry is invalid or has mismatched KEK fingerprint")
+			return "", invalid("rotate secret keys entry is invalid or has mismatched KEK fingerprint")
 		}
-		if _, ok := existingByID[e.GetKeyId()]; !ok || seen[e.GetKeyId()] {
-			return nil, &CommandError{Code: CodeConflict, Message: "rotate secret keys does not match stored data keys"}
+		cur, ok := existingByID[e.GetKeyId()]
+		if !ok || seen[e.GetKeyId()] {
+			return "", &CommandError{Code: CodeConflict, Message: "rotate secret keys does not match stored data keys"}
 		}
 		seen[e.GetKeyId()] = true
+		if e.GetRetiredMs() == 0 && cur.RetiredMs == 0 {
+			hasActive = true
+		}
 	}
-	if !slices.ContainsFunc(entries, func(e *pb.RotateSecretKeys_Entry) bool {
-		return e.GetRetiredMs() == 0 && existingByID[e.GetKeyId()].RetiredMs == 0
-	}) {
-		return nil, invalid("rotate secret keys must leave one data key active")
+	if !hasActive {
+		return "", invalid("rotate secret keys must leave one data key active")
 	}
+	return targetFP, nil
+}
+
+func writeRotatedSecretKeys(ctx context.Context, tx store.StateTx, entries []*pb.RotateSecretKeys_Entry, existingByID map[string]store.SecretKey) error {
 	for _, e := range entries {
 		cur := existingByID[e.GetKeyId()]
 		retiredMs := e.GetRetiredMs()
 		if cur.RetiredMs != 0 && retiredMs == 0 {
 			retiredMs = cur.RetiredMs
 		}
-		if err := tx.PutSecretKey(ctx, store.SecretKey{
+		err := tx.PutSecretKey(ctx, store.SecretKey{
 			KeyID: e.GetKeyId(), WrappedDEK: e.GetWrappedDek(), KEKFingerprint: e.GetKekFingerprint(),
 			CreatedMs: cur.CreatedMs, RetiredMs: retiredMs,
-		}); err != nil {
-			if errors.Is(err, store.ErrNotFound) {
-				return nil, &CommandError{Code: CodeConflict, Message: "data key missing"}
-			}
-			return nil, storeError(err)
+		})
+		if errors.Is(err, store.ErrNotFound) {
+			return &CommandError{Code: CodeConflict, Message: "data key missing"}
+		}
+		if err != nil {
+			return storeError(err)
 		}
 	}
-	return json.Marshal(PutResult{ID: targetFP})
+	return nil
 }
 
 // checkMasterKey rejects a data key wrapped with another master key than the

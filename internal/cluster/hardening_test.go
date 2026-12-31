@@ -69,7 +69,7 @@ func TestCreateSessionPinsTheVerifiedUser(t *testing.T) {
 		{"changed password", u.Revision, u.PasswordHash + "x", CodeConflict},
 	}
 	for i, tt := range tests {
-		cmd := NewCreateSessionChecked(fmt.Sprint("s", i), u.TenantID, u.ID, sha256Hex(tt.name), fmt.Sprint("fam", i), expires, tt.rev, tt.hash)
+		cmd := NewCreateSessionChecked(fmt.Sprint("s", i), u.TenantID, u.ID, sha256Hex(tt.name), fmt.Sprint("fam", i), expires, SessionCheck{ExpectedUserRevision: tt.rev, ExpectedPasswordHash: tt.hash})
 		if cmd.GetVersion() != HardeningCommandLevel {
 			t.Errorf("%s: version = %d", tt.name, cmd.GetVersion())
 		}

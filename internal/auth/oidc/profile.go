@@ -156,23 +156,50 @@ type Provisioner interface {
 
 // Map implements Profile.
 func (z Zitadel) Map(ctx context.Context, claims map[string]json.RawMessage) (Identity, error) {
-	var org string
-	if raw, ok := claims[claimResourceOwner]; ok {
-		if err := json.Unmarshal(raw, &org); err != nil {
-			return Identity{}, fmt.Errorf("%w: malformed organization claim", auth.ErrForbidden)
-		}
+	org, err := zitadelOrg(claims)
+	if err != nil {
+		return Identity{}, err
 	}
-	if org == "" {
-		return Identity{}, fmt.Errorf("%w: the token names no organization; request the scope urn:zitadel:iam:user:resourceowner", auth.ErrForbidden)
-	}
-
 	// Roles first: automatic provisioning needs a role granted in the
 	// organization, which only exists after the Zitadel operator granted the
 	// project to it (ADR 0029). A self-registered organization alone gets no tenant.
+	roles, err := z.zitadelRoles(claims, org)
+	if err != nil {
+		return Identity{}, err
+	}
+	tenantID, err := z.resolveTenant(ctx, org, claims, len(roles) > 0)
+	if err != nil {
+		return Identity{}, err
+	}
+	if len(roles) == 0 {
+		return Identity{}, errNoRole
+	}
+	slices.Sort(roles)
+	orgID := ""
+	if z.Multi {
+		orgID = org
+	}
+	return Identity{TenantID: tenantID, OrgID: orgID, Roles: roles}, nil
+}
+
+func zitadelOrg(claims map[string]json.RawMessage) (string, error) {
+	var org string
+	if raw, ok := claims[claimResourceOwner]; ok {
+		if err := json.Unmarshal(raw, &org); err != nil {
+			return "", fmt.Errorf("%w: malformed organization claim", auth.ErrForbidden)
+		}
+	}
+	if org == "" {
+		return "", fmt.Errorf("%w: the token names no organization; request the scope urn:zitadel:iam:user:resourceowner", auth.ErrForbidden)
+	}
+	return org, nil
+}
+
+func (z Zitadel) zitadelRoles(claims map[string]json.RawMessage, org string) ([]auth.Role, error) {
 	var granted map[string]map[string]json.RawMessage
 	if raw, ok := claims[zitadelRolesClaim(z.ProjectID)]; ok {
 		if err := json.Unmarshal(raw, &granted); err != nil {
-			return Identity{}, fmt.Errorf("%w: malformed roles claim", auth.ErrForbidden)
+			return nil, fmt.Errorf("%w: malformed roles claim", auth.ErrForbidden)
 		}
 	}
 	var roles []auth.Role
@@ -186,45 +213,34 @@ func (z Zitadel) Map(ctx context.Context, claims map[string]json.RawMessage) (Id
 		}
 		roles = addRole(roles, r)
 	}
+	return roles, nil
+}
 
-	var tenantID string
-	switch {
-	case org == z.PlatformOrgID && !z.Multi:
-		tenantID = z.DefaultTenantID
-	case !z.Multi:
-		return Identity{}, fmt.Errorf("%w: organization is not admitted", auth.ErrForbidden)
-	default:
-		t, err := z.Tenants.GetTenantByOrg(ctx, org)
-		switch {
-		case errors.Is(err, store.ErrNotFound) && z.PlatformOrgID != "" && org == z.PlatformOrgID:
-			return Identity{}, fmt.Errorf("%w: platform organization is not bound yet", auth.ErrAuthUnavailable)
-		case errors.Is(err, store.ErrNotFound) && z.Provisioner != nil && len(roles) > 0:
-			id, perr := z.Provisioner.Provision(ctx, org, orgName(claims))
-			if perr != nil {
-				return Identity{}, perr
-			}
-			tenantID = id
-		case errors.Is(err, store.ErrNotFound):
-			return Identity{}, fmt.Errorf("%w: organization is not provisioned", auth.ErrForbidden)
-		case err != nil:
-			return Identity{}, fmt.Errorf("%w: tenant lookup: %w", auth.ErrAuthUnavailable, err)
-		case t.ZitadelOrgID != org:
-			// Defense in depth: the store returns the bound tenant only.
-			return Identity{}, fmt.Errorf("%w: organization is not provisioned", auth.ErrForbidden)
-		default:
-			tenantID = t.ID
+func (z Zitadel) resolveTenant(ctx context.Context, org string, claims map[string]json.RawMessage, hasRoles bool) (string, error) {
+	if !z.Multi {
+		if org == z.PlatformOrgID {
+			return z.DefaultTenantID, nil
 		}
+		return "", fmt.Errorf("%w: organization is not admitted", auth.ErrForbidden)
 	}
-
-	if len(roles) == 0 {
-		return Identity{}, errNoRole
+	t, err := z.Tenants.GetTenantByOrg(ctx, org)
+	if err == nil {
+		if t.ZitadelOrgID != org {
+			// Defense in depth: the store returns the bound tenant only.
+			return "", fmt.Errorf("%w: organization is not provisioned", auth.ErrForbidden)
+		}
+		return t.ID, nil
 	}
-	slices.Sort(roles)
-	orgID := ""
-	if z.Multi {
-		orgID = org
+	if !errors.Is(err, store.ErrNotFound) {
+		return "", fmt.Errorf("%w: tenant lookup: %w", auth.ErrAuthUnavailable, err)
 	}
-	return Identity{TenantID: tenantID, OrgID: orgID, Roles: roles}, nil
+	if z.PlatformOrgID != "" && org == z.PlatformOrgID {
+		return "", fmt.Errorf("%w: platform organization is not bound yet", auth.ErrAuthUnavailable)
+	}
+	if z.Provisioner != nil && hasRoles {
+		return z.Provisioner.Provision(ctx, org, orgName(claims))
+	}
+	return "", fmt.Errorf("%w: organization is not provisioned", auth.ErrForbidden)
 }
 
 // orgName returns the organization name claim, or "" if it is missing or

@@ -207,22 +207,31 @@ func inTapAuthorize(levels map[string]Access, cfg *serverConfig) tap.ServerInHan
 		if err := authorize(ctx, levels, info.FullMethodName, cfg.revoked); err != nil {
 			return nil, err
 		}
-		if levels[info.FullMethodName] == Anonymous {
-			if _, ok := Peer(ctx); !ok {
-				if cfg.joinGlobal != nil {
-					if ok, _ := cfg.joinGlobal.Allow("global"); !ok {
-						return nil, status.Error(codes.ResourceExhausted, "too many join attempts")
-					}
-				}
-				if cfg.joinPerIP != nil {
-					if ok, _ := cfg.joinPerIP.Allow(peerIPKey(ctx)); !ok {
-						return nil, status.Error(codes.ResourceExhausted, "too many join attempts")
-					}
-				}
-			}
+		if err := limitAnonymousJoin(ctx, levels[info.FullMethodName], cfg); err != nil {
+			return nil, err
 		}
 		return ctx, nil
 	}
+}
+
+func limitAnonymousJoin(ctx context.Context, level Access, cfg *serverConfig) error {
+	if level != Anonymous {
+		return nil
+	}
+	if _, ok := Peer(ctx); ok {
+		return nil
+	}
+	if cfg.joinGlobal != nil {
+		if ok, _ := cfg.joinGlobal.Allow("global"); !ok {
+			return status.Error(codes.ResourceExhausted, "too many join attempts")
+		}
+	}
+	if cfg.joinPerIP != nil {
+		if ok, _ := cfg.joinPerIP.Allow(peerIPKey(ctx)); !ok {
+			return status.Error(codes.ResourceExhausted, "too many join attempts")
+		}
+	}
+	return nil
 }
 
 func authorize(ctx context.Context, levels map[string]Access, method string, revoked func(*x509.Certificate) bool) error {

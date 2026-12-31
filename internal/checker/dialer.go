@@ -104,7 +104,6 @@ var blockedPrefixes = func() []struct {
 		{"10.0.0.0/8", "private"},
 		{"100.64.0.0/10", "carrier-grade NAT"},
 		{"127.0.0.0/8", "loopback"},
-		{"168.63.129.16/32", "cloud platform service"},
 		{"169.254.0.0/16", "link-local / cloud metadata"},
 		{"172.16.0.0/12", "private"},
 		{"192.0.0.0/24", "IETF protocol assignments"},
@@ -128,11 +127,16 @@ var blockedPrefixes = func() []struct {
 	out := make([]struct {
 		prefix netip.Prefix
 		reason string
-	}, len(list))
+	}, len(list)+1)
 	for i, e := range list {
 		out[i].prefix = netip.MustParsePrefix(e.cidr)
 		out[i].reason = e.reason
 	}
+	// 168.63.129.16/32 (Azure cloud platform service)
+	out[len(list)] = struct {
+		prefix netip.Prefix
+		reason string
+	}{prefix: netip.PrefixFrom(netip.AddrFrom4([4]byte{168, 63, 129, 16}), 32), reason: "cloud platform service"}
 	return out
 }()
 

@@ -54,7 +54,9 @@ type SessionResult struct {
 	TenantID string `json:"tenantId,omitempty"`
 }
 
-var validRoles = []string{platformAdmin, "tenant-admin", "tenant-editor", "tenant-viewer"}
+const tenantAdmin = "tenant-admin"
+
+var validRoles = []string{platformAdmin, tenantAdmin, "tenant-editor", "tenant-viewer"}
 
 // NewPutUser builds a command that creates (expectedRevision 0) or replaces a user.
 func NewPutUser(requestID, tenantID, userID string, doc UserDocument, expectedRevision uint64) (*pb.Command, error) {
@@ -81,20 +83,27 @@ func NewPutSigningKey(requestID, kid string, doc SigningKeyDocument) (*pb.Comman
 	return newPut(requestID, "", pb.EntityKind_ENTITY_KIND_SIGNING_KEY, kid, doc, 0)
 }
 
+// SessionCheck pins a new session to the user revision and password hash
+// verified during login (ADR 0049, Level 17).
+type SessionCheck struct {
+	ExpectedUserRevision uint64
+	ExpectedPasswordHash string
+}
+
 // NewCreateSession builds the command that starts a token family.
 func NewCreateSession(requestID, tenantID, userID, tokenHash, familyID string, expiresMs int64) *pb.Command {
-	return NewCreateSessionChecked(requestID, tenantID, userID, tokenHash, familyID, expiresMs, 0, "")
+	return NewCreateSessionChecked(requestID, tenantID, userID, tokenHash, familyID, expiresMs, SessionCheck{})
 }
 
 // NewCreateSessionChecked builds a session creation command pinned to the
 // verified user revision and password hash (ADR 0049, Level 17).
-func NewCreateSessionChecked(requestID, tenantID, userID, tokenHash, familyID string, expiresMs int64, expectedUserRevision uint64, expectedPasswordHash string) *pb.Command {
+func NewCreateSessionChecked(requestID, tenantID, userID, tokenHash, familyID string, expiresMs int64, check SessionCheck) *pb.Command {
 	return stamp(&pb.Command{
 		RequestId: requestID, TenantId: tenantID,
 		Actor: &pb.Actor{Kind: pb.Actor_KIND_USER, Id: userID},
 		Payload: &pb.Command_CreateSession{CreateSession: &pb.CreateSession{
 			UserId: userID, TokenHash: tokenHash, FamilyId: familyID, ExpiresMs: expiresMs,
-			ExpectedUserRevision: expectedUserRevision, ExpectedPasswordHash: expectedPasswordHash,
+			ExpectedUserRevision: check.ExpectedUserRevision, ExpectedPasswordHash: check.ExpectedPasswordHash,
 		}},
 	})
 }
@@ -128,74 +137,99 @@ func NewRevokeUserSessions(requestID, tenantID, userID string) *pb.Command {
 }
 
 func applyPutUser(ctx context.Context, tx store.StateTx, cmd *pb.Command, put *pb.PutEntity) (json.RawMessage, error) {
-	var doc UserDocument
-	if err := json.Unmarshal(put.GetDocumentJson(), &doc); err != nil {
-		return nil, invalid("user document: %v", err)
+	tenantID, username, doc, err := parsePutUser(cmd, put)
+	if err != nil {
+		return nil, err
 	}
-	tenantID := cmd.GetTenantId()
-	username := strings.TrimSpace(doc.Username)
-	switch {
-	case tenantID == "":
-		return nil, invalid("user command without tenant")
-	case username == "" || len(username) > 64:
-		return nil, invalid("username must have 1 to 64 characters")
-	case !strings.HasPrefix(doc.PasswordHash, "$argon2id$"):
-		return nil, invalid("password must be an Argon2id hash")
+	if err := checkSetupUser(ctx, tx, doc, put.GetExpectedRevision()); err != nil {
+		return nil, err
 	}
-	if !containsString(validRoles, doc.Role) {
-		return nil, invalid("role %q", doc.Role)
+	revoke, dropJoinTokens, err := checkUserUpdate(ctx, tx, tenantID, put, doc)
+	if err != nil {
+		return nil, err
 	}
 	issuedAt := cmd.GetIssuedAtMs()
-	if doc.Setup {
-		n, err := tx.CountUsers(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if n > 0 || put.GetExpectedRevision() != 0 {
-			return nil, &CommandError{Code: CodeConflict, Message: "setup is already complete"}
-		}
-	}
-
-	// A new password or disabling ends every session of the user (FA-AUTH-03).
-	revoke := false
-	dropJoinTokens := false
-	if put.GetExpectedRevision() != 0 {
-		cur, err := tx.GetUser(ctx, tenantID, put.GetId())
-		if err != nil {
-			return nil, storeError(err)
-		}
-		revoke = doc.Disabled || cur.PasswordHash != doc.PasswordHash
-		demoted := (cur.Role == platformAdmin && doc.Role != platformAdmin) ||
-			(cur.Role == "tenant-admin" && doc.Role != "tenant-admin" && doc.Role != platformAdmin)
-		dropJoinTokens = doc.Disabled || demoted
-		if err := keepPlatformAdmin(ctx, tx, cur, doc.Role != platformAdmin || doc.Disabled); err != nil {
-			return nil, err
-		}
-	}
-	err := tx.PutUser(ctx, store.User{
+	err = tx.PutUser(ctx, store.User{
 		TenantID: tenantID, ID: put.GetId(), Username: username, DisplayName: doc.DisplayName,
 		PasswordHash: doc.PasswordHash, Role: doc.Role, Disabled: doc.Disabled, CreatedMs: issuedAt, UpdatedMs: issuedAt,
 	}, put.GetExpectedRevision())
 	if err != nil {
 		return nil, storeError(err)
 	}
-	if revoke {
-		if err := tx.RevokeUserSessions(ctx, tenantID, put.GetId(), issuedAt); err != nil {
-			return nil, err
-		}
-	}
-	if dropJoinTokens {
-		level, err := currentCommandLevel(ctx, tx)
-		if err != nil {
-			return nil, err
-		}
-		if level >= HardeningCommandLevel {
-			if err := tx.DeleteOpenJoinTokensByCreator(ctx, put.GetId()); err != nil {
-				return nil, err
-			}
-		}
+	if err := applyUserSideEffects(ctx, tx, tenantID, put.GetId(), issuedAt, revoke, dropJoinTokens); err != nil {
+		return nil, err
 	}
 	return json.Marshal(PutResult{ID: put.GetId(), Revision: put.GetExpectedRevision() + 1})
+}
+
+func parsePutUser(cmd *pb.Command, put *pb.PutEntity) (string, string, UserDocument, error) {
+	var doc UserDocument
+	if err := json.Unmarshal(put.GetDocumentJson(), &doc); err != nil {
+		return "", "", UserDocument{}, invalid("user document: %v", err)
+	}
+	tenantID := cmd.GetTenantId()
+	username := strings.TrimSpace(doc.Username)
+	switch {
+	case tenantID == "":
+		return "", "", UserDocument{}, invalid("user command without tenant")
+	case username == "" || len(username) > 64:
+		return "", "", UserDocument{}, invalid("username must have 1 to 64 characters")
+	case !strings.HasPrefix(doc.PasswordHash, "$argon2id$"):
+		return "", "", UserDocument{}, invalid("password must be an Argon2id hash")
+	}
+	if !containsString(validRoles, doc.Role) {
+		return "", "", UserDocument{}, invalid("role %q", doc.Role)
+	}
+	return tenantID, username, doc, nil
+}
+
+func checkSetupUser(ctx context.Context, tx store.StateTx, doc UserDocument, expectedRev uint64) error {
+	if !doc.Setup {
+		return nil
+	}
+	n, err := tx.CountUsers(ctx)
+	if err != nil {
+		return err
+	}
+	if n > 0 || expectedRev != 0 {
+		return &CommandError{Code: CodeConflict, Message: "setup is already complete"}
+	}
+	return nil
+}
+
+func checkUserUpdate(ctx context.Context, tx store.StateTx, tenantID string, put *pb.PutEntity, doc UserDocument) (revoke, dropJoinTokens bool, err error) {
+	if put.GetExpectedRevision() == 0 {
+		return false, false, nil
+	}
+	cur, err := tx.GetUser(ctx, tenantID, put.GetId())
+	if err != nil {
+		return false, false, storeError(err)
+	}
+	// A new password or disabling ends every session of the user (FA-AUTH-03).
+	revoke = doc.Disabled || cur.PasswordHash != doc.PasswordHash
+	demoted := (cur.Role == platformAdmin && doc.Role != platformAdmin) ||
+		(cur.Role == tenantAdmin && doc.Role != tenantAdmin && doc.Role != platformAdmin)
+	dropJoinTokens = doc.Disabled || demoted
+	if err := keepPlatformAdmin(ctx, tx, cur, doc.Role != platformAdmin || doc.Disabled); err != nil {
+		return false, false, err
+	}
+	return revoke, dropJoinTokens, nil
+}
+
+func applyUserSideEffects(ctx context.Context, tx store.StateTx, tenantID, userID string, issuedAt int64, revoke, dropJoinTokens bool) error {
+	if revoke {
+		if err := tx.RevokeUserSessions(ctx, tenantID, userID, issuedAt); err != nil {
+			return err
+		}
+	}
+	if !dropJoinTokens {
+		return nil
+	}
+	level, err := currentCommandLevel(ctx, tx)
+	if err != nil || level < HardeningCommandLevel {
+		return err
+	}
+	return tx.DeleteOpenJoinTokensByCreator(ctx, userID)
 }
 
 const platformAdmin = "platform-admin"
