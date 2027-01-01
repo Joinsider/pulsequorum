@@ -84,6 +84,7 @@ func authenticate(public, tokenOps map[string]bool, authn auth.Authenticator) ge
 			if err != nil {
 				return nil, authProblem(err)
 			}
+			noteCaller(ctx, p)
 			if p.ViaToken && !tokenOps[lowerFirst(operationID)] {
 				return nil, authProblem(auth.ErrTokenNotAllowed)
 			}

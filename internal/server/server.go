@@ -77,7 +77,12 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.AuthMode == config.AuthOIDC {
 		issuer = s.cfg.OIDC.Issuer
 	}
-	return s.recoverPanics(maxRequestBody(maxRequestBodyBytes, securityHeaders(cors(s.cfg.CORSOrigins, s.api.PublicNodes, s.limits.middleware(mux)), issuer, s.api.PublicNodes)))
+	h := securityHeaders(cors(s.cfg.CORSOrigins, s.api.PublicNodes, s.limits.middleware(mux)), issuer, s.api.PublicNodes)
+	if s.cfg.AccessLog {
+		h = s.accessLog(h)
+	}
+	// maxRequestBody stays outside: it needs the original ResponseWriter.
+	return s.recoverPanics(maxRequestBody(maxRequestBodyBytes, h))
 }
 
 const maxRequestBodyBytes = 1 << 20

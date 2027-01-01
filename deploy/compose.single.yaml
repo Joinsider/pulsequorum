@@ -23,6 +23,7 @@ services:
       # Recommended: an external key from a Compose secret (see below).
       # MASTER_KEY_FILE: /run/secrets/master_key
       # LOG_LEVEL: info          # debug | info | warn | error
+      # ACCESS_LOG: "false"      # no line per HTTP request (docs/operations/compose.md)
       LOG_FORMAT: json           # json | text
       # ICMP_MODE: auto          # auto | privileged | unprivileged | off (docs/operations/icmp.md)
       # SSRF_PROTECTION: auto    # auto | on | off; auto is off in local mode

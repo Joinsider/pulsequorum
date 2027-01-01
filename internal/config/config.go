@@ -277,8 +277,10 @@ type Config struct {
 	// offline alert is raised (PROBE_OFFLINE_ALERT, FA-PRB-06, ADR 0035).
 	ProbeOfflineAlert time.Duration
 	LogLevel          slog.Level
-	LogFormat         string
-	ShutdownTimeout   time.Duration
+	// AccessLog writes one line per HTTP request (ACCESS_LOG, default true).
+	AccessLog       bool
+	LogFormat       string
+	ShutdownTimeout time.Duration
 }
 
 func envOrDefault(getenv func(string) string, key, def string) string {
@@ -350,6 +352,14 @@ func loadCore(get func(string, string) string, cfg *Config) []error {
 
 	if cfg.NodeName == "" {
 		errs = append(errs, errors.New("NODE_NAME: must not be empty"))
+	}
+	switch v := get("ACCESS_LOG", "true"); v {
+	case "true":
+		cfg.AccessLog = true
+	case "false":
+		cfg.AccessLog = false
+	default:
+		errs = append(errs, fmt.Errorf("ACCESS_LOG: must be \"true\" or \"false\", got %q", v))
 	}
 	if err := cfg.LogLevel.UnmarshalText([]byte(get("LOG_LEVEL", "info"))); err != nil {
 		errs = append(errs, fmt.Errorf("LOG_LEVEL: %w", err))

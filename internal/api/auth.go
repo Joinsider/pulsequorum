@@ -187,7 +187,9 @@ func (h *Handlers) Login(ctx context.Context, req gen.LoginRequestObject) (gen.L
 	if req.Body == nil {
 		return nil, unauthorized("invalid username or password")
 	}
-	t, err := l.Login(ctx, req.Body.Username, req.Body.Password, h.clientIP(ctx))
+	ip := h.clientIP(ctx)
+	t, err := l.Login(ctx, req.Body.Username, req.Body.Password, ip)
+	h.logLogin(req.Body.Username, ip, err)
 	if err != nil {
 		return nil, authError(err)
 	}
