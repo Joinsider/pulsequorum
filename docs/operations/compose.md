@@ -200,3 +200,17 @@ The container health check calls the same local liveness endpoint via `/pulsequo
 **Secrets no longer readable.** The master key does not match the stored data. Restore the original key from the backup (see Data storage).
 
 **ICMP monitors report DOWN.** See [icmp.md](icmp.md), section "Verification".
+
+## Request and login logs
+
+A voter writes one `http request` line per request with method, path, status, duration, client IP and, for authenticated
+requests, user name, user ID and tenant. Query strings, headers and bodies are never logged, and push tokens are masked.
+Successful health checks and successful requests for the files of the web application are left out. `ACCESS_LOG=false`
+turns these lines off.
+
+With local authentication, every login also writes `login succeeded` or `login failed` (with `reason`:
+`invalid_credentials`, `throttled`, `tenant_suspended` or `error`). These lines are written regardless of `ACCESS_LOG`.
+With OIDC, logins happen at the identity provider and are logged there.
+
+Client IPs and user names are personal data: set the retention of your log store accordingly and mention them in your
+privacy notice. Behind a reverse proxy, set `TRUSTED_PROXIES`, otherwise every line shows the address of the proxy.

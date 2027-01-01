@@ -1298,3 +1298,17 @@ func TestProbeModeAndAllowVoters(t *testing.T) {
 		}
 	}
 }
+
+func TestAccessLogSetting(t *testing.T) {
+	for value, want := range map[string]bool{"": true, "true": true, "false": false} {
+		cfg, _ := Load(func(k string) string {
+			if k == "ACCESS_LOG" {
+				return value
+			}
+			return ""
+		})
+		if cfg.AccessLog != want {
+			t.Errorf("ACCESS_LOG=%q: AccessLog = %v", value, cfg.AccessLog)
+		}
+	}
+}
